@@ -342,15 +342,25 @@ function App() {
         throw new Error("Camera access requires localhost or HTTPS.");
       }
 
+      const videoConstraints = {
+        width: { ideal: 640 },
+        height: { ideal: 480 },
+        frameRate: { ideal: 30, max: 30 },
+        facingMode: "user",
+        resizeMode: { ideal: "none" },
+      } satisfies MediaTrackConstraints & { resizeMode: ConstrainDOMString };
+
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: false,
-        video: {
-          width: { ideal: 640 },
-          height: { ideal: 480 },
-          frameRate: { ideal: 30, max: 30 },
-          facingMode: "user",
-        },
+        video: videoConstraints,
       });
+
+      // Inspect the actual camera stream.
+      const videoTrack = stream.getVideoTracks()[0];
+
+      console.log("Selected camera:", videoTrack.label);
+      console.log("Actual camera settings:", videoTrack.getSettings());
+      console.log("Camera capabilities:", videoTrack.getCapabilities());
 
       streamRef.current = stream;
 
@@ -703,393 +713,399 @@ function App() {
         </div>
       </section>
 
-      <section className="workspace">
-        <div className="camera-panel">
-          <div className="panel-heading">
-            <div>
-              <span className="eyebrow">LIVE INPUT</span>
-              <h3>Camera Feed</h3>
-            </div>
-
-            <span className="resolution">640 × 480 target</span>
-          </div>
-
-          <div className="camera-stage">
-            <video
-              ref={videoRef}
-              autoPlay
-              muted
-              playsInline
-              className="camera-video"
-            />
-
-            <canvas
-              ref={landmarkCanvasRef}
-              className="landmark-canvas"
-            />
-
-            {status !== "running" && (
-              <div className="camera-placeholder">
-                <div className="camera-placeholder-icon">◎</div>
-
-                <strong>
-                  {status === "starting"
-                    ? "Initializing camera and model..."
-                    : "Camera is not active"}
-                </strong>
-
-                <span>
-                  {status === "idle"
-                    ? "Start the camera to begin calibration."
-                    : error}
-                </span>
+      <section className="studio-layout">
+        {/* LEFT: Persistent camera panel */}
+        <aside className="studio-camera-column">
+          <div className="camera-panel">
+            <div className="panel-heading">
+              <div>
+                <span className="eyebrow">LIVE INPUT</span>
+                <h3>Camera Feed</h3>
               </div>
-            )}
-          </div>
 
-          <div className="camera-controls">
-            <button
-              className="primary-button"
-              onClick={startCamera}
-              disabled={status === "starting" || status === "running"}
-            >
-              {status === "starting"
-                ? "Initializing..."
-                : "Start tracking"}
-            </button>
-
-            <button
-              className="secondary-button"
-              onClick={stopCamera}
-              disabled={status !== "running" && status !== "starting"}
-            >
-              Stop camera
-            </button>
-          </div>
-
-          {status === "error" && (
-            <p className="error-message">{error}</p>
-          )}
-
-          <div className="pipeline-card">
-            <span className="eyebrow">LIVE MEASUREMENTS</span>
-
-            <div className="pipeline-step">
-              <span className={`pipeline-indicator ${debug.detected ? "active" : ""}`} />
-              Hand detection
-              <span>{debug.detected ? "Active" : "Waiting"}</span>
+              <span className="resolution">640 × 480 target</span>
             </div>
 
-            <div className="pipeline-step">
-              <span className={`pipeline-indicator ${backgroundCaptured ? "active" : ""}`} />
-              Background reference
-              <span>{backgroundCaptured ? "Captured" : "Not captured"}</span>
-            </div>
+            <div className="camera-stage">
+              <video
+                ref={videoRef}
+                autoPlay
+                muted
+                playsInline
+                className="camera-video"
+              />
 
-            <div className="pipeline-step">
-              <span className={`pipeline-indicator ${calibration ? "active" : ""}`} />
-              Monocular depth
-              <span>{calibration ? "Calibrated" : "Pending"}</span>
-            </div>
-          </div>
-        </div>
+              <canvas
+                ref={landmarkCanvasRef}
+                className="landmark-canvas"
+              />
 
-        <div className="diagnostics-panel">
-          <div className="panel-heading">
-            <div>
-              <span className="eyebrow">TRACKING OUTPUT</span>
-              <h3>Depth Diagnostics</h3>
-            </div>
+              {status !== "running" && (
+                <div className="camera-placeholder">
+                  <div className="camera-placeholder-icon">◎</div>
 
-            <span className={`detection-pill ${debug.detected ? "active" : ""}`}>
-              {debug.detected ? "HAND DETECTED" : "NO HAND"}
-            </span>
-          </div>
+                  <strong>
+                    {status === "starting"
+                      ? "Initializing camera and model..."
+                      : "Camera is not active"}
+                  </strong>
 
-          <div className="metrics-grid">
-            <Metric
-              label="Inference FPS"
-              value={format(debug.fps, 1)}
-              description="Hand detection frequency"
-            />
-
-            <Metric
-              label="Palm Width"
-              value={format(debug.palmWidth)}
-              description="Pixels between palm landmarks"
-            />
-
-            <Metric
-              label="Index X"
-              value={format(debug.x, 3)}
-              description="Normalized image coordinate"
-            />
-
-            <Metric
-              label="Index Y"
-              value={format(debug.y, 3)}
-              description="Normalized image coordinate"
-            />
-
-            <Metric
-              label="Raw Depth"
-              value={
-                debug.rawDepth === null
-                  ? "--"
-                  : `${format(debug.rawDepth, 1)} cm`
-              }
-              description="Unfiltered estimate"
-            />
-
-            <Metric
-              label="Filtered Depth"
-              value={
-                debug.filteredDepth === null
-                  ? "--"
-                  : `${format(debug.filteredDepth, 1)} cm`
-              }
-              description="Smoothed camera-relative estimate"
-            />
-
-            <Metric
-              label="Image Z"
-              value={format(debug.imageZ, 3)}
-              description="Relative landmark depth"
-            />
-
-            <Metric
-              label="Hand-relative Z"
-              value={format(debug.worldZ, 3)}
-              description="Hand-centred depth in metres"
-            />
-
-            <Metric
-              label="Background Difference"
-              value={
-                debug.backgroundDifference === null
-                  ? "--"
-                  : `${format(debug.backgroundDifference, 1)}%`
-              }
-              description="Changed pixels vs. empty scene"
-            />
-
-            <Metric
-              label="Calibration Error"
-              value={
-                calibration
-                  ? `${format(calibration.meanAbsolutePercentError, 1)}%`
-                  : "--"
-              }
-              description={`Quality: ${qualityLabel}`}
-            />
-          </div>
-
-          <div className="technical-note">
-            <strong>
-              {backgroundBoundaryWarning
-                ? "Depth boundary warning"
-                : "Depth measurement status"}
-            </strong>
-
-            <p>
-              {backgroundBoundaryWarning
-                ? "The estimated hand distance is approaching the configured background plane. Check the calibration and physical workspace."
-                : calibration
-                  ? "Camera-relative depth estimation is active. Keep your palm facing the camera for consistent measurements."
-                  : "Complete all three calibration positions to enable camera-relative depth estimation."}
-            </p>
-          </div>
-        </div>
-      </section>
-
-      <section className="calibration-panel">
-        <div className="calibration-heading">
-          <div>
-            <span className="eyebrow">CALIBRATION STEP 01</span>
-            <h3>Map Your Workspace Background</h3>
-
-            <p>
-              Keep your camera fixed. Move yourself and your hands out
-              of the camera view before capturing the empty background.
-            </p>
-          </div>
-
-          <span className={`detection-pill ${backgroundCaptured ? "active" : ""}`}>
-            {backgroundCaptured ? "REFERENCE SAVED" : "NOT MAPPED"}
-          </span>
-        </div>
-
-        <div className="background-row">
-          <div className="calibration-field">
-            <label htmlFor="background-distance">
-              Camera-to-background distance (cm)
-            </label>
-
-            <input
-              id="background-distance"
-              type="number"
-              min="10"
-              max="500"
-              value={backgroundDistance}
-              onChange={(event) => saveBackgroundDistance(event.target.value)}
-              placeholder="Example: 150"
-            />
-
-            <small>
-              Measure from the camera lens to the background wall or reference plane.
-            </small>
-          </div>
-
-          <div className="background-actions">
-            <button
-              className="primary-button"
-              onClick={captureBackground}
-              disabled={status !== "running"}
-            >
-              Capture empty background
-            </button>
-
-            <span className="calibration-hint">
-              {backgroundCaptured
-                ? "Reference captured for this camera session."
-                : "Start the camera first."}
-            </span>
-          </div>
-        </div>
-
-        <div className="technical-note">
-          <strong>Background reference explanation</strong>
-
-          <p>
-            The system compares the current image against the captured
-            empty scene to measure foreground changes. Background distance
-            defines the far workspace boundary. Neither measurement alone
-            provides hand depth; that comes from the measured hand-scale
-            calibration below.
-          </p>
-        </div>
-      </section>
-
-      <section className="calibration-panel">
-        <div className="calibration-heading">
-          <div>
-            <span className="eyebrow">CALIBRATION STEP 02</span>
-            <h3>Three-Point Hand Depth Calibration</h3>
-
-            <p>
-              Measure the distance from the camera lens to the centre
-              of your palm. Keep the palm facing the camera at every position.
-            </p>
-          </div>
-
-          <span className={`detection-pill ${calibration ? "active" : ""}`}>
-            {samples.length}/3 POSITIONS
-          </span>
-        </div>
-
-        <div className="calibration-grid">
-          {SAMPLE_DEFINITIONS.map((definition) => {
-            const saved = samples.find(
-              (sample) => sample.id === definition.id
-            );
-
-            return (
-              <div className="calibration-card" key={definition.id}>
-                <div className="calibration-card-heading">
-                  <strong>{definition.label}</strong>
-
-                  <span className={saved ? "sample-complete" : ""}>
-                    {saved ? "Captured" : "Pending"}
+                  <span>
+                    {status === "idle"
+                      ? "Start the camera to begin calibration."
+                      : error}
                   </span>
                 </div>
+              )}
+            </div>
 
-                <label htmlFor={`distance-${definition.id}`}>
-                  Measured distance (cm)
+            <div className="camera-controls">
+              <button
+                className="primary-button"
+                onClick={startCamera}
+                disabled={status === "starting" || status === "running"}
+              >
+                {status === "starting"
+                  ? "Initializing..."
+                  : "Start tracking"}
+              </button>
+
+              <button
+                className="secondary-button"
+                onClick={stopCamera}
+                disabled={status !== "running" && status !== "starting"}
+              >
+                Stop camera
+              </button>
+            </div>
+
+            {status === "error" && (
+              <p className="error-message">{error}</p>
+            )}
+          </div>
+        </aside>
+
+        {/* RIGHT: Independently scrollable settings */}
+        <div className="studio-settings-column">
+          <div className="diagnostics-panel">
+            <div className="panel-heading">
+              <div>
+                <span className="eyebrow">TRACKING OUTPUT</span>
+                <h3>Depth Diagnostics</h3>
+              </div>
+
+              <span className={`detection-pill ${debug.detected ? "active" : ""}`}>
+                {debug.detected ? "HAND DETECTED" : "NO HAND"}
+              </span>
+            </div>
+
+            <div className="metrics-grid">
+              <Metric
+                label="Inference FPS"
+                value={format(debug.fps, 1)}
+                description="Hand detection frequency"
+              />
+
+              <Metric
+                label="Palm Width"
+                value={format(debug.palmWidth)}
+                description="Pixels between palm landmarks"
+              />
+
+              <Metric
+                label="Index X"
+                value={format(debug.x, 3)}
+                description="Normalized image coordinate"
+              />
+
+              <Metric
+                label="Index Y"
+                value={format(debug.y, 3)}
+                description="Normalized image coordinate"
+              />
+
+              <Metric
+                label="Raw Depth"
+                value={
+                  debug.rawDepth === null
+                    ? "--"
+                    : `${format(debug.rawDepth, 1)} cm`
+                }
+                description="Unfiltered estimate"
+              />
+
+              <Metric
+                label="Filtered Depth"
+                value={
+                  debug.filteredDepth === null
+                    ? "--"
+                    : `${format(debug.filteredDepth, 1)} cm`
+                }
+                description="Smoothed camera-relative estimate"
+              />
+
+              <Metric
+                label="Image Z"
+                value={format(debug.imageZ, 3)}
+                description="Relative landmark depth"
+              />
+
+              <Metric
+                label="Hand-relative Z"
+                value={format(debug.worldZ, 3)}
+                description="Hand-centred depth in metres"
+              />
+
+              <Metric
+                label="Background Difference"
+                value={
+                  debug.backgroundDifference === null
+                    ? "--"
+                    : `${format(debug.backgroundDifference, 1)}%`
+                }
+                description="Changed pixels vs. empty scene"
+              />
+
+              <Metric
+                label="Calibration Error"
+                value={
+                  calibration
+                    ? `${format(calibration.meanAbsolutePercentError, 1)}%`
+                    : "--"
+                }
+                description={`Quality: ${qualityLabel}`}
+              />
+            </div>
+
+            <div className="technical-note">
+              <strong>
+                {backgroundBoundaryWarning
+                  ? "Depth boundary warning"
+                  : "Depth measurement status"}
+              </strong>
+
+              <p>
+                {backgroundBoundaryWarning
+                  ? "The estimated hand distance is approaching the configured background plane. Check the calibration and physical workspace."
+                  : calibration
+                    ? "Camera-relative depth estimation is active. Keep your palm facing the camera for consistent measurements."
+                    : "Complete all three calibration positions to enable camera-relative depth estimation."}
+              </p>
+            </div>
+
+            <div className="pipeline-card">
+              <span className="eyebrow">LIVE MEASUREMENTS</span>
+
+              <div className="pipeline-step">
+                <span className={`pipeline-indicator ${debug.detected ? "active" : ""}`} />
+                Hand detection
+                <span>{debug.detected ? "Active" : "Waiting"}</span>
+              </div>
+
+              <div className="pipeline-step">
+                <span className={`pipeline-indicator ${backgroundCaptured ? "active" : ""}`} />
+                Background reference
+                <span>{backgroundCaptured ? "Captured" : "Not captured"}</span>
+              </div>
+
+              <div className="pipeline-step">
+                <span className={`pipeline-indicator ${calibration ? "active" : ""}`} />
+                Monocular depth
+                <span>{calibration ? "Calibrated" : "Pending"}</span>
+              </div>
+            </div>
+          </div>
+
+          <section className="calibration-panel">
+            <div className="calibration-heading">
+              <div>
+                <span className="eyebrow">CALIBRATION STEP 01</span>
+                <h3>Map Your Workspace Background</h3>
+
+                <p>
+                  Keep your camera fixed. Move yourself and your hands out
+                  of the camera view before capturing the empty background.
+                </p>
+              </div>
+
+              <span className={`detection-pill ${backgroundCaptured ? "active" : ""}`}>
+                {backgroundCaptured ? "REFERENCE SAVED" : "NOT MAPPED"}
+              </span>
+            </div>
+
+            <div className="background-row">
+              <div className="calibration-field">
+                <label htmlFor="background-distance">
+                  Camera-to-background distance (cm)
                 </label>
 
                 <input
-                  id={`distance-${definition.id}`}
+                  id="background-distance"
                   type="number"
                   min="10"
-                  max="300"
-                  value={sampleDistances[definition.id]}
-                  onChange={(event) =>
-                    updateSampleDistance(
-                      definition.id,
-                      event.target.value
-                    )
-                  }
+                  max="500"
+                  value={backgroundDistance}
+                  onChange={(event) => saveBackgroundDistance(event.target.value)}
+                  placeholder="Example: 150"
                 />
 
-                <div className="sample-measurement">
-                  <span>Recorded palm width</span>
-
-                  <strong>
-                    {saved
-                      ? `${saved.palmWidthPx.toFixed(1)} px`
-                      : "--"}
-                  </strong>
-                </div>
-
-                <button
-                  className="secondary-button sample-button"
-                  onClick={() =>
-                    captureCalibrationSample(definition.id)
-                  }
-                  disabled={status !== "running" || !debug.detected}
-                >
-                  {saved ? "Recapture position" : "Capture position"}
-                </button>
+                <small>
+                  Measure from the camera lens to the background wall or reference plane.
+                </small>
               </div>
-            );
-          })}
-        </div>
 
-        <div className="calibration-result">
-          <div>
-            <span className="eyebrow">CALIBRATION RESULT</span>
+              <div className="background-actions">
+                <button
+                  className="primary-button"
+                  onClick={captureBackground}
+                  disabled={status !== "running"}
+                >
+                  Capture empty background
+                </button>
 
-            <h3>
-              {calibration
-                ? `Calibration ${calibration.quality}`
-                : "Awaiting three measurements"}
-            </h3>
+                <span className="calibration-hint">
+                  {backgroundCaptured
+                    ? "Reference captured for this camera session."
+                    : "Start the camera first."}
+                </span>
+              </div>
+            </div>
 
-            <p>{calibrationMessage}</p>
-
-            {calibration && (
-              <p>
-                Calibration error:{" "}
-                {calibration.meanAbsolutePercentError.toFixed(2)}%
-              </p>
-            )}
-          </div>
-
-          <button
-            className="secondary-button"
-            onClick={resetCalibration}
-            disabled={samples.length === 0}
-          >
-            Reset calibration
-          </button>
-        </div>
-
-        {backgroundCaptured &&
-          validBackgroundDistance !== null &&
-          samples.length === 3 &&
-          samples.some(
-            (sample) => sample.distanceCm >= validBackgroundDistance
-          ) && (
             <div className="technical-note">
-              <strong>Check your workspace measurements</strong>
+              <strong>Background reference explanation</strong>
 
               <p>
-                One of the calibration distances reaches or exceeds
-                the background distance. Make sure all calibration
-                positions are in front of the background plane.
+                The system compares the current image against the captured
+                empty scene to measure foreground changes. Background distance
+                defines the far workspace boundary. Neither measurement alone
+                provides hand depth; that comes from the measured hand-scale
+                calibration below.
               </p>
             </div>
-          )}
+          </section>
+
+          <section className="calibration-panel">
+            <div className="calibration-heading">
+              <div>
+                <span className="eyebrow">CALIBRATION STEP 02</span>
+                <h3>Three-Point Hand Depth Calibration</h3>
+
+                <p>
+                  Measure the distance from the camera lens to the centre
+                  of your palm. Keep the palm facing the camera at every position.
+                </p>
+              </div>
+
+              <span className={`detection-pill ${calibration ? "active" : ""}`}>
+                {samples.length}/3 POSITIONS
+              </span>
+            </div>
+
+            <div className="calibration-grid">
+              {SAMPLE_DEFINITIONS.map((definition) => {
+                const saved = samples.find(
+                  (sample) => sample.id === definition.id
+                );
+
+                return (
+                  <div className="calibration-card" key={definition.id}>
+                    <div className="calibration-card-heading">
+                      <strong>{definition.label}</strong>
+
+                      <span className={saved ? "sample-complete" : ""}>
+                        {saved ? "Captured" : "Pending"}
+                      </span>
+                    </div>
+
+                    <label htmlFor={`distance-${definition.id}`}>
+                      Measured distance (cm)
+                    </label>
+
+                    <input
+                      id={`distance-${definition.id}`}
+                      type="number"
+                      min="10"
+                      max="300"
+                      value={sampleDistances[definition.id]}
+                      onChange={(event) =>
+                        updateSampleDistance(
+                          definition.id,
+                          event.target.value
+                        )
+                      }
+                    />
+
+                    <div className="sample-measurement">
+                      <span>Recorded palm width</span>
+
+                      <strong>
+                        {saved
+                          ? `${saved.palmWidthPx.toFixed(1)} px`
+                          : "--"}
+                      </strong>
+                    </div>
+
+                    <button
+                      className="secondary-button sample-button"
+                      onClick={() =>
+                        captureCalibrationSample(definition.id)
+                      }
+                      disabled={status !== "running" || !debug.detected}
+                    >
+                      {saved ? "Recapture position" : "Capture position"}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="calibration-result">
+              <div>
+                <span className="eyebrow">CALIBRATION RESULT</span>
+
+                <h3>
+                  {calibration
+                    ? `Calibration ${calibration.quality}`
+                    : "Awaiting three measurements"}
+                </h3>
+
+                <p>{calibrationMessage}</p>
+
+                {calibration && (
+                  <p>
+                    Calibration error:{" "}
+                    {calibration.meanAbsolutePercentError.toFixed(2)}%
+                  </p>
+                )}
+              </div>
+
+              <button
+                className="secondary-button"
+                onClick={resetCalibration}
+                disabled={samples.length === 0}
+              >
+                Reset calibration
+              </button>
+            </div>
+
+            {backgroundCaptured &&
+              validBackgroundDistance !== null &&
+              samples.length === 3 &&
+              samples.some(
+                (sample) => sample.distanceCm >= validBackgroundDistance
+              ) && (
+                <div className="technical-note">
+                  <strong>Check your workspace measurements</strong>
+
+                  <p>
+                    One of the calibration distances reaches or exceeds
+                    the background distance. Make sure all calibration
+                    positions are in front of the background plane.
+                  </p>
+                </div>
+              )}
+          </section>
+        </div>
       </section>
 
       <footer className="footer">

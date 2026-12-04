@@ -117,12 +117,6 @@
   font-size: 18px;
 }
 
-.workspace {
-  display: grid;
-  grid-template-columns: minmax(0, 1.2fr) minmax(320px, 0.8fr);
-  gap: 20px;
-}
-
 .camera-panel,
 .diagnostics-panel {
   min-width: 0;
@@ -555,5 +549,126 @@ button:disabled {
   .calibration-result {
     align-items: flex-start;
     flex-direction: column;
+  }
+}
+
+
+/* SpatialSketch: persistent camera + independent settings scroll */
+
+.studio-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.12fr) minmax(360px, 0.88fr);
+  gap: 20px;
+  align-items: start;
+
+  height: clamp(560px, calc(100vh - 190px), 860px);
+  min-width: 0;
+}
+
+/* LEFT COLUMN */
+
+.studio-camera-column {
+  position: sticky;
+  top: 16px;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+}
+
+.studio-camera-column .camera-panel {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.studio-camera-column .panel-heading {
+  flex-shrink: 0;
+}
+
+.studio-camera-column .camera-stage {
+  flex: 1;
+  min-height: 250px;
+  aspect-ratio: auto;
+}
+
+.studio-camera-column .camera-controls {
+  flex-shrink: 0;
+}
+
+/* RIGHT COLUMN */
+
+.studio-settings-column {
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+
+  overflow-y: auto;
+  overflow-x: hidden;
+
+  padding-right: 9px;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #40516a #101827;
+}
+
+.studio-settings-column>.diagnostics-panel,
+.studio-settings-column>.calibration-panel {
+  width: 100%;
+  margin: 0 0 16px;
+  min-width: 0;
+}
+
+.studio-settings-column .calibration-grid {
+  grid-template-columns: 1fr;
+}
+
+.studio-settings-column .background-row {
+  grid-template-columns: 1fr;
+}
+
+/* Keep measurements compact in the settings column */
+
+.studio-settings-column .metrics-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.studio-settings-column .pipeline-card {
+  margin-top: 14px;
+}
+
+/* RESPONSIVE FALLBACK */
+
+@media (max-width: 900px) {
+  .studio-layout {
+    grid-template-columns: 1fr;
+    height: auto;
+    min-height: 0;
+  }
+
+  .studio-camera-column {
+    position: static;
+    height: auto;
+  }
+
+  .studio-camera-column .camera-panel {
+    height: auto;
+  }
+
+  .studio-camera-column .camera-stage {
+    aspect-ratio: 4 / 3;
+    flex: none;
+    min-height: 0;
+  }
+
+  .studio-settings-column {
+    height: auto;
+    overflow: visible;
+    padding-right: 0;
+  }
+
+  .studio-settings-column .calibration-grid {
+    grid-template-columns: 1fr;
   }
 }
