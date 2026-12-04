@@ -4,6 +4,8 @@ import type { NormalizedLandmark } from "@mediapipe/tasks-vision";
 import {
   buildDepthCalibration,
   estimateDepthCm,
+  estimatePalmPoseConfidence,
+  getPalmLengthPx,
   getPalmWidthPx,
   median,
   type CalibrationPointId,
@@ -15,8 +17,8 @@ import SpatialPreview from "./vision/SpatialPreview";
 
 import {
   OneEuroFilter3D,
-  estimateFocalLengthPx,
   estimateFingertipDepthCm,
+  estimateFocalLengthPx,
   projectToCameraSpace,
   type SpatialPoint,
 } from "./vision/spatialMapping";
@@ -53,11 +55,13 @@ interface DebugData {
   filteredDepth: number | null;
   backgroundDifference: number | null;
   tipDepthCm: number | null;
+  palmPoseConfidence: number | null;
 }
 
 interface WidthReading {
   timestamp: number;
   width: number;
+  length: number;
 }
 
 const INITIAL_DEBUG: DebugData = {
@@ -72,6 +76,7 @@ const INITIAL_DEBUG: DebugData = {
   filteredDepth: null,
   backgroundDifference: null,
   tipDepthCm: null,
+  palmPoseConfidence: null,
 };
 
 const SAMPLE_DEFINITIONS: Array<{
@@ -148,11 +153,56 @@ function Metric({
   );
 }
 
+function loadSavedCalibration() {
+  try {
+    const saved = localStorage.getItem(STORAGE_KEY);
+
+    if (!saved) {
+      return {
+        calibration: null,
+        backgroundDistance: "",
+        physicalPalmSpanCm: "",
+      };
+    }
+
+    const parsed = JSON.parse(saved) as {
+      samples?: DepthSample[];
+      backgroundDistance?: string;
+    };
+
+    const calibration = Array.isArray(parsed.samples)
+      ? buildDepthCalibration(parsed.samples)
+      : null;
+
+    const savedPalmSpan = localStorage.getItem(
+      PALM_SPAN_STORAGE_KEY
+    );
+
+    return {
+      calibration,
+      backgroundDistance:
+        typeof parsed.backgroundDistance === "string"
+          ? parsed.backgroundDistance
+          : "",
+      physicalPalmSpanCm: savedPalmSpan ?? "",
+    };
+  } catch (cause) {
+    console.warn("Could not restore calibration:", cause);
+
+    return {
+      calibration: null,
+      backgroundDistance: "",
+      physicalPalmSpanCm: "",
+    };
+  }
+}
+
 function App() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const landmarkCanvasRef = useRef<HTMLCanvasElement>(null);
   const samplerCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const calibrationRef = useRef<DepthCalibration | null>(null);
+  const [savedCalibration] = useState(loadSavedCalibration);
 
   const streamRef = useRef<MediaStream | null>(null);
   const landmarkerRef = useRef<
@@ -172,12 +222,16 @@ function App() {
   const [debug, setDebug] = useState(INITIAL_DEBUG);
 
   const [backgroundCaptured, setBackgroundCaptured] = useState(false);
-  const [backgroundDistance, setBackgroundDistance] = useState("");
+  const [backgroundDistance, setBackgroundDistance] = useState(
+    savedCalibration.backgroundDistance
+  );
 
   const [horizontalFovDeg, setHorizontalFovDeg] = useState(65);
 
   // Physical distance between palm landmarks 5 and 17.
-  const [physicalPalmSpanCm, setPhysicalPalmSpanCm] = useState("");
+  const [physicalPalmSpanCm, setPhysicalPalmSpanCm] = useState(
+    savedCalibration.physicalPalmSpanCm
+  );
 
   // Actual camera dimensions.
   const [cameraImageWidth, setCameraImageWidth] = useState(640);
@@ -204,9 +258,11 @@ function App() {
     far: "75",
   });
 
-  const [samples, setSamples] = useState<DepthSample[]>([]);
+  const [samples, setSamples] = useState<DepthSample[]>(
+    savedCalibration.calibration?.samples ?? []
+  );
   const [calibration, setCalibration] =
-    useState<DepthCalibration | null>(null);
+    useState<DepthCalibration | null>(savedCalibration.calibration);
 
   const palmSpanValue = Number(physicalPalmSpanCm);
 
@@ -227,51 +283,15 @@ function App() {
   }, [calibratedFocalLengthPx]);
 
   const [calibrationMessage, setCalibrationMessage] = useState(
-    "Capture three measured hand positions to calibrate depth."
+    savedCalibration.calibration
+      ? "Previous calibration restored."
+      : "Capture three measured hand positions to calibrate depth."
   );
 
   useEffect(() => {
     calibrationRef.current = calibration;
     filteredDepthRef.current = null;
   }, [calibration]);
-
-  // Restore previously saved depth calibration.
-  useEffect(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_KEY);
-
-      if (!saved) return;
-
-      const parsed = JSON.parse(saved) as {
-        samples?: DepthSample[];
-        backgroundDistance?: string;
-      };
-
-      if (Array.isArray(parsed.samples)) {
-        const restored = buildDepthCalibration(parsed.samples);
-
-        if (restored) {
-          setSamples(restored.samples);
-          setCalibration(restored);
-          setCalibrationMessage("Previous calibration restored.");
-        }
-      }
-
-      if (typeof parsed.backgroundDistance === "string") {
-        setBackgroundDistance(parsed.backgroundDistance);
-      }
-
-      const savedPalmSpan = localStorage.getItem(
-        PALM_SPAN_STORAGE_KEY
-      );
-
-      if (savedPalmSpan) {
-        setPhysicalPalmSpanCm(savedPalmSpan);
-      }
-    } catch (cause) {
-      console.warn("Could not restore calibration:", cause);
-    }
-  }, []);
 
   const getSamplerCanvas = useCallback(() => {
     if (!samplerCanvasRef.current) {
@@ -514,16 +534,27 @@ function App() {
           if (imageHand && canvas) {
             drawHand(canvas, imageHand);
 
+            const indexTip = imageHand[8];
+
             palmWidth = getPalmWidthPx(
               imageHand,
               video.videoWidth,
               video.videoHeight
             );
 
-            if (palmWidth !== null) {
+            const palmLength = getPalmLengthPx(
+              imageHand,
+              video.videoWidth,
+              video.videoHeight
+            );
+
+            let palmPoseConfidence: number | null = null;
+
+            if (palmWidth !== null && palmLength !== null) {
               recentWidthsRef.current.push({
                 timestamp: now,
                 width: palmWidth,
+                length: palmLength,
               });
 
               recentWidthsRef.current =
@@ -536,13 +567,25 @@ function App() {
               if (activeCalibration) {
                 rawDepth = estimateDepthCm(
                   palmWidth,
+                  activeCalibration,
+                  palmLength
+                );
+
+                palmPoseConfidence = estimatePalmPoseConfidence(
+                  palmWidth,
+                  palmLength,
                   activeCalibration
                 );
 
-                if (rawDepth !== null) {
-                  // Exponential smoothing. This reduces jitter,
-                  // with a small responsiveness trade-off.
-                  const alpha = 0.40;
+                if (
+                  rawDepth !== null &&
+                  palmPoseConfidence >= 0.45
+                ) {
+                  // More confidence permits faster depth updates.
+                  // Poorly matched palm orientation produces less
+                  // influence on the filtered depth.
+                  const alpha =
+                    0.18 + 0.22 * palmPoseConfidence;
 
                   filteredDepth =
                     filteredDepthRef.current === null
@@ -552,12 +595,14 @@ function App() {
                       (rawDepth - filteredDepthRef.current);
 
                   filteredDepthRef.current = filteredDepth;
+                } else {
+                  // Hold the last trustworthy depth instead of
+                  // converting a palm rotation into false Z motion.
+                  filteredDepth = filteredDepthRef.current;
                 }
               }
             }
 
-
-            const indexTip = imageHand[8];
 
             // Obtain the complete 3D hand landmarks.
             const worldLandmarks = result?.worldLandmarks?.[0];
@@ -629,7 +674,9 @@ function App() {
                 rawDepth,
                 filteredDepth,
                 backgroundDifference,
-                tipDepthCm: fingertipDepth?.depthCm ?? null,
+                tipDepthCm:
+                  fingertipDepth?.depthCm ?? filteredDepth,
+                palmPoseConfidence,
               });
 
               lastUiUpdate = now;
@@ -1287,6 +1334,15 @@ function App() {
                         {saved
                           ? `${saved.palmWidthPx.toFixed(1)} px`
                           : "--"}
+                      </strong>
+                    </div>
+                    <div className="sample-measurement">
+                      <span>Recorded palm length</span>
+
+                      <strong>
+                        {saved?.palmLengthPx
+                          ? `${saved.palmLengthPx.toFixed(1)} px`
+                          : "Not captured"}
                       </strong>
                     </div>
 
