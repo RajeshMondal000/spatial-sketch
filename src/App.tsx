@@ -15,6 +15,8 @@ import SpatialPreview from "./vision/SpatialPreview";
 
 import {
   OneEuroFilter3D,
+  estimateFocalLengthPx,
+  estimateFingertipDepthCm,
   projectToCameraSpace,
   type SpatialPoint,
 } from "./vision/spatialMapping";
@@ -24,7 +26,9 @@ import "./App.css";
 
 type Status = "idle" | "starting" | "running" | "error";
 
+
 const STORAGE_KEY = "spatial-sketch-depth-calibration";
+const PALM_SPAN_STORAGE_KEY = "spatial-sketch-palm-span-cm";
 const BACKGROUND_WIDTH = 96;
 const BACKGROUND_HEIGHT = 72;
 
@@ -48,6 +52,7 @@ interface DebugData {
   rawDepth: number | null;
   filteredDepth: number | null;
   backgroundDifference: number | null;
+  tipDepthCm: number | null;
 }
 
 interface WidthReading {
@@ -66,6 +71,7 @@ const INITIAL_DEBUG: DebugData = {
   rawDepth: null,
   filteredDepth: null,
   backgroundDifference: null,
+  tipDepthCm: null,
 };
 
 const SAMPLE_DEFINITIONS: Array<{
@@ -170,8 +176,17 @@ function App() {
 
   const [horizontalFovDeg, setHorizontalFovDeg] = useState(65);
 
+  // Physical distance between palm landmarks 5 and 17.
+  const [physicalPalmSpanCm, setPhysicalPalmSpanCm] = useState("");
+
+  // Actual camera dimensions.
+  const [cameraImageWidth, setCameraImageWidth] = useState(640);
+  const [cameraAspectRatio, setCameraAspectRatio] = useState(4 / 3);
+
   const [spatialPoint, setSpatialPoint] =
     useState<SpatialPoint | null>(null);
+
+  const focalLengthPxRef = useRef<number | null>(null);
 
   const fovRef = useRef(65);
 
@@ -192,6 +207,24 @@ function App() {
   const [samples, setSamples] = useState<DepthSample[]>([]);
   const [calibration, setCalibration] =
     useState<DepthCalibration | null>(null);
+
+  const palmSpanValue = Number(physicalPalmSpanCm);
+
+  const calibratedFocalLengthPx =
+    calibration &&
+      physicalPalmSpanCm.trim() !== "" &&
+      Number.isFinite(palmSpanValue) &&
+      palmSpanValue > 0
+      ? estimateFocalLengthPx(
+        calibration,
+        palmSpanValue
+      )
+      : null;
+
+  useEffect(() => {
+    focalLengthPxRef.current = calibratedFocalLengthPx;
+    spatialFilterRef.current.reset();
+  }, [calibratedFocalLengthPx]);
 
   const [calibrationMessage, setCalibrationMessage] = useState(
     "Capture three measured hand positions to calibrate depth."
@@ -226,6 +259,14 @@ function App() {
 
       if (typeof parsed.backgroundDistance === "string") {
         setBackgroundDistance(parsed.backgroundDistance);
+      }
+
+      const savedPalmSpan = localStorage.getItem(
+        PALM_SPAN_STORAGE_KEY
+      );
+
+      if (savedPalmSpan) {
+        setPhysicalPalmSpanCm(savedPalmSpan);
       }
     } catch (cause) {
       console.warn("Could not restore calibration:", cause);
@@ -397,6 +438,15 @@ function App() {
 
       await video.play();
 
+      const actualWidth = video.videoWidth || 640;
+      const actualHeight = video.videoHeight || 480;
+
+      setCameraImageWidth(actualWidth);
+
+      setCameraAspectRatio(
+        actualWidth / actualHeight
+      );
+
       const initialized = await createHandLandmarker();
 
       landmarkerRef.current = initialized.landmarker;
@@ -492,7 +542,7 @@ function App() {
                 if (rawDepth !== null) {
                   // Exponential smoothing. This reduces jitter,
                   // with a small responsiveness trade-off.
-                  const alpha = 0.22;
+                  const alpha = 0.40;
 
                   filteredDepth =
                     filteredDepthRef.current === null
@@ -506,16 +556,43 @@ function App() {
               }
             }
 
+
             const indexTip = imageHand[8];
 
-            if (filteredDepth !== null) {
+            // Obtain the complete 3D hand landmarks.
+            const worldLandmarks = result?.worldLandmarks?.[0];
+
+            // Correct palm depth using the index fingertip's
+            // position relative to the palm in MediaPipe world space.
+            const fingertipDepth =
+              filteredDepth !== null
+                ? estimateFingertipDepthCm(
+                  filteredDepth,
+                  worldLandmarks
+                )
+                : null;
+
+            // Fallback to palm depth if world landmarks are unavailable.
+            const depthForProjection =
+              fingertipDepth?.depthCm ?? filteredDepth;
+
+            if (depthForProjection !== null) {
               const candidate = projectToCameraSpace({
                 normalizedX: indexTip.x,
                 normalizedY: indexTip.y,
-                depthCm: filteredDepth,
+
+                depthCm: depthForProjection,
+
                 imageWidth: video.videoWidth,
                 imageHeight: video.videoHeight,
+
+                // Use measured focal length when available.
+                focalLengthPx: focalLengthPxRef.current,
+
+                // Fallback only when physical palm span is unavailable.
                 horizontalFovDeg: fovRef.current,
+
+                // Match the mirrored camera preview.
                 mirrorX: true,
               });
 
@@ -525,15 +602,20 @@ function App() {
                   now
                 );
 
-                if (now - lastSpatialUiUpdate >= 66) {
+                // Update at up to 30 Hz instead of 15 Hz.
+                if (now - lastSpatialUiUpdate >= 33) {
                   setSpatialPoint(smoothed);
                   lastSpatialUiUpdate = now;
                 }
+              } else {
+                spatialFilterRef.current.reset();
+                setSpatialPoint(null);
               }
             } else {
               spatialFilterRef.current.reset();
               setSpatialPoint(null);
             }
+
 
             if (now - lastUiUpdate >= 200) {
               setDebug({
@@ -547,6 +629,7 @@ function App() {
                 rawDepth,
                 filteredDepth,
                 backgroundDifference,
+                tipDepthCm: fingertipDepth?.depthCm ?? null,
               });
 
               lastUiUpdate = now;
@@ -929,6 +1012,15 @@ function App() {
                 }
                 description={`Quality: ${qualityLabel}`}
               />
+              <Metric
+                label="Fingertip Depth"
+                value={
+                  debug.tipDepthCm === null
+                    ? "--"
+                    : `${format(debug.tipDepthCm, 1)} cm`
+                }
+                description="Palm depth corrected by fingertip offset"
+              />
             </div>
 
             <div className="technical-note">
@@ -982,6 +1074,51 @@ function App() {
               </div>
             </div>
 
+
+            <div className="calibration-field">
+              <label htmlFor="physical-palm-span">
+                Physical palm landmark span (cm)
+              </label>
+
+              <input
+                id="physical-palm-span"
+                type="number"
+                min="3"
+                max="15"
+                step="0.1"
+                value={physicalPalmSpanCm}
+                onChange={(event) => {
+                  const value = event.target.value;
+
+                  setPhysicalPalmSpanCm(value);
+
+                  if (value.trim()) {
+                    localStorage.setItem(
+                      PALM_SPAN_STORAGE_KEY,
+                      value
+                    );
+                  } else {
+                    localStorage.removeItem(
+                      PALM_SPAN_STORAGE_KEY
+                    );
+                  }
+                }}
+                placeholder="Measure between landmarks 5 and 17"
+              />
+
+              <small>
+                Measure the distance between the centres of the index
+                MCP and pinky MCP joints. Do not measure the entire hand.
+              </small>
+
+              <small>
+                {calibratedFocalLengthPx !== null
+                  ? `Calibrated focal length: ${calibratedFocalLengthPx.toFixed(1)} pixels`
+                  : "Using the approximate FOV setting until physical span is entered."}
+              </small>
+            </div>
+
+
             <div className="calibration-field">
               <label htmlFor="camera-fov">
                 Estimated horizontal FOV (degrees)
@@ -1019,6 +1156,9 @@ function App() {
             point={spatialPoint}
             workspaceDepthCm={validBackgroundDistance ?? 270}
             horizontalFovDeg={horizontalFovDeg}
+            focalLengthPx={calibratedFocalLengthPx}
+            imageWidth={cameraImageWidth}
+            imageAspectRatio={cameraAspectRatio}
           />
 
           <section className="calibration-panel">

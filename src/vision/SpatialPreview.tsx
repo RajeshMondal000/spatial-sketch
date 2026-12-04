@@ -8,6 +8,9 @@ interface SpatialPreviewProps {
     point: SpatialPoint | null;
     workspaceDepthCm: number;
     horizontalFovDeg: number;
+    focalLengthPx: number | null;
+    imageWidth: number;
+    imageAspectRatio: number;
 }
 
 interface PreviewObjects {
@@ -23,6 +26,9 @@ export default function SpatialPreview({
     point,
     workspaceDepthCm,
     horizontalFovDeg,
+    focalLengthPx,
+    imageWidth,
+    imageAspectRatio,
 }: SpatialPreviewProps) {
     const mountRef = useRef<HTMLDivElement>(null);
     const objectsRef = useRef<PreviewObjects | null>(null);
@@ -67,21 +73,56 @@ export default function SpatialPreview({
         );
 
         const nearDepth = 0.2;
+
+        const safeImageWidth = Math.max(imageWidth, 1);
+
+        const safeAspectRatio =
+            Number.isFinite(imageAspectRatio) &&
+                imageAspectRatio > 0
+                ? imageAspectRatio
+                : 4 / 3;
+
+        // Use calibrated focal length when available.
+        const fallbackFovRadians =
+            (horizontalFovDeg * Math.PI) / 180;
+
+        const effectiveFocalLength =
+            focalLengthPx !== null &&
+                Number.isFinite(focalLengthPx) &&
+                focalLengthPx > 0
+                ? focalLengthPx
+                : safeImageWidth /
+                (2 * Math.tan(fallbackFovRadians / 2));
+
+        // Calculate the physical camera-space workspace dimensions.
         const halfWidth =
-            maxDepth * Math.tan((horizontalFovDeg * Math.PI) / 360);
+            (maxDepth * safeImageWidth) /
+            (2 * effectiveFocalLength);
 
-        // Initial 4:3 camera view approximation.
-        const halfHeight = halfWidth * 0.75;
+        const halfHeight =
+            halfWidth / safeAspectRatio;
 
-        const workspaceCenterZ = (nearDepth + maxDepth) / 2;
+        const workspaceCenterZ =
+            (nearDepth + maxDepth) / 2;
 
+        // Front-facing camera.
+        //
+        // X is now horizontal.
+        // Y is now vertical.
+        // Z extends into the scene.
         camera.position.set(
-            halfWidth * 2.2,
-            halfHeight * 2.3,
-            -maxDepth * 0.15
+            0,
+            0,
+            -maxDepth * 0.85
         );
 
-        camera.lookAt(0, 0, workspaceCenterZ);
+        camera.up.set(0, 1, 0);
+
+        camera.lookAt(
+            0,
+            0,
+            workspaceCenterZ
+        );
 
         renderer.setPixelRatio(
             Math.min(window.devicePixelRatio || 1, 1.5)
@@ -279,6 +320,7 @@ export default function SpatialPreview({
             boxGeometry.dispose();
             boxEdges.dispose();
             trailGeometry.dispose();
+            trail.material.dispose();
 
             scene.traverse((object) => {
                 if (object instanceof THREE.Mesh) {
@@ -307,7 +349,13 @@ export default function SpatialPreview({
 
             objectsRef.current = null;
         };
-    }, [workspaceDepthCm, horizontalFovDeg]);
+    }, [
+        workspaceDepthCm,
+        horizontalFovDeg,
+        focalLengthPx,
+        imageWidth,
+        imageAspectRatio,
+    ]);
 
     // Update the marker without rebuilding the scene.
     useEffect(() => {
@@ -369,7 +417,51 @@ export default function SpatialPreview({
             objects.lastPoint = nextPoint.clone();
             objects.lastAppendTime = now;
         }
-    }, [point]);
+    }, [
+        point,
+        workspaceDepthCm,
+        horizontalFovDeg,
+        focalLengthPx,
+        imageWidth,
+        imageAspectRatio,
+    ]);
+
+
+    const clearWorkspace = () => {
+        const objects = objectsRef.current;
+
+        if (!objects) return;
+
+        // Remove all accumulated trail points.
+        objects.trailPositions.fill(0);
+
+        objects.trailCount = 0;
+
+        objects.trailGeometry.setDrawRange(0, 0);
+
+        const positionAttribute =
+            objects.trailGeometry.getAttribute(
+                "position"
+            ) as THREE.BufferAttribute;
+
+        positionAttribute.needsUpdate = true;
+
+        objects.trailGeometry.computeBoundingSphere();
+
+        // Keep the live marker, but make the next trail
+        // start from the current position rather than
+        // reconnecting to the previous trail.
+        objects.lastPoint = point
+            ? new THREE.Vector3(
+                point.x,
+                point.y,
+                point.z
+            )
+            : null;
+
+        objects.lastAppendTime = performance.now();
+    };
+
 
     return (
         <section className="spatial-preview-panel">
@@ -379,9 +471,20 @@ export default function SpatialPreview({
                     <h3>Spatial Workspace</h3>
                 </div>
 
-                <span className="detection-pill active">
-                    XYZ VIEW
-                </span>
+                <div className="spatial-preview-actions">
+                    <button
+                        type="button"
+                        className="clear-workspace-button"
+                        onClick={clearWorkspace}
+                        title="Clear the accumulated fingertip movement trail"
+                    >
+                        Clear workspace
+                    </button>
+
+                    <span className="detection-pill active">
+                        XYZ VIEW
+                    </span>
+                </div>
             </div>
 
             <div

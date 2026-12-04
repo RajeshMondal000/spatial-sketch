@@ -1,8 +1,21 @@
 
+import type { DepthCalibration } from "./depthCalibration";
+
 export interface SpatialPoint {
     x: number;
     y: number;
     z: number;
+}
+
+export interface WorldLandmark3D {
+    x: number;
+    y: number;
+    z: number;
+}
+
+export interface FingertipDepthEstimate {
+    depthCm: number;
+    offsetCm: number;
 }
 
 export interface ProjectionOptions {
@@ -11,20 +24,125 @@ export interface ProjectionOptions {
     depthCm: number;
     imageWidth: number;
     imageHeight: number;
-    horizontalFovDeg: number;
+
+    // Preferred: focal length estimated from physical palm measurement.
+    focalLengthPx?: number | null;
+
+    // Fallback when physical palm span has not been entered.
+    horizontalFovDeg?: number;
+
+    // Match the horizontally mirrored webcam preview.
     mirrorX?: boolean;
 }
 
 /**
- * Converts an image landmark and estimated camera-to-palm depth
- * into approximate camera-relative coordinates in metres.
+ * Estimate camera focal length using the existing depth calibration.
+ *
+ * calibration.scalePxCm = distanceCm * palmWidthPx
+ *
+ * focalLengthPx = (distanceCm * palmWidthPx) / physicalPalmSpanCm
+ *
+ * physicalPalmSpanCm must measure the same landmark pair:
+ * landmark 5 (index MCP) to landmark 17 (pinky MCP).
+ */
+export function estimateFocalLengthPx(
+    calibration: Pick<DepthCalibration, "scalePxCm">,
+    physicalPalmSpanCm: number
+): number | null {
+    if (
+        !Number.isFinite(calibration.scalePxCm) ||
+        !Number.isFinite(physicalPalmSpanCm) ||
+        calibration.scalePxCm <= 0 ||
+        physicalPalmSpanCm <= 0
+    ) {
+        return null;
+    }
+
+    const focalLength =
+        calibration.scalePxCm / physicalPalmSpanCm;
+
+    return Number.isFinite(focalLength) && focalLength > 0
+        ? focalLength
+        : null;
+}
+
+/**
+ * Calculate fingertip depth relative to the calibrated palm depth.
+ *
+ * MediaPipe world landmarks use metres.
+ * Smaller Z means closer to the camera.
+ *
+ * Palm reference = median Z of wrist and MCP landmarks.
+ * Fingertip correction = index fingertip Z - palm reference Z.
+ *
+ * This is an approximation and should be validated with
+ * different hand orientations.
+ */
+export function estimateFingertipDepthCm(
+    palmDepthCm: number,
+    worldLandmarks: ReadonlyArray<WorldLandmark3D> | undefined
+): FingertipDepthEstimate | null {
+    if (
+        !Number.isFinite(palmDepthCm) ||
+        palmDepthCm <= 0 ||
+        !worldLandmarks ||
+        worldLandmarks.length < 21
+    ) {
+        return null;
+    }
+
+    const palmIndices = [0, 5, 9, 13, 17];
+
+    const palmZValues = palmIndices
+        .map((index) => worldLandmarks[index].z)
+        .filter(Number.isFinite);
+
+    const fingertipZ = worldLandmarks[8].z;
+
+    if (
+        palmZValues.length !== palmIndices.length ||
+        !Number.isFinite(fingertipZ)
+    ) {
+        return null;
+    }
+
+    const sorted = [...palmZValues].sort((a, b) => a - b);
+
+    const palmReferenceZ = sorted[
+        Math.floor(sorted.length / 2)
+    ];
+
+    // World landmarks are in metres. Convert the relative
+    // fingertip displacement into centimetres.
+    const rawOffsetCm = (fingertipZ - palmReferenceZ) * 100;
+
+    // Reject implausibly large single-frame corrections.
+    const offsetCm = Math.max(
+        -12,
+        Math.min(12, rawOffsetCm)
+    );
+
+    const depthCm = Math.max(10, palmDepthCm + offsetCm);
+
+    return {
+        depthCm,
+        offsetCm,
+    };
+}
+
+/**
+ * Project a camera-image landmark into camera-relative 3D space.
  *
  * Coordinate convention:
- * +X = viewer's right (mirrored preview convention when mirrorX=true)
+ * +X = right in the mirrored webcam preview
  * +Y = up
  * +Z = away from the camera
  *
- * This uses palm depth as a proxy for fingertip depth.
+ * Assumptions:
+ * - Pinhole camera model.
+ * - Principal point is at the image centre.
+ * - Square pixels, so fx = fy.
+ * - Lens distortion has not yet been corrected.
  */
 export function projectToCameraSpace(
     options: ProjectionOptions
@@ -35,7 +153,8 @@ export function projectToCameraSpace(
         depthCm,
         imageWidth,
         imageHeight,
-        horizontalFovDeg,
+        focalLengthPx,
+        horizontalFovDeg = 65,
         mirrorX = true,
     } = options;
 
@@ -50,57 +169,83 @@ export function projectToCameraSpace(
         return null;
     }
 
-    const fov = Math.min(110, Math.max(30, horizontalFovDeg));
-    const fovRadians = (fov * Math.PI) / 180;
+    let fx: number;
+
+    if (
+        focalLengthPx !== null &&
+        focalLengthPx !== undefined &&
+        Number.isFinite(focalLengthPx) &&
+        focalLengthPx > 0
+    ) {
+        fx = focalLengthPx;
+    } else {
+        const fov = Math.max(
+            30,
+            Math.min(110, horizontalFovDeg)
+        );
+
+        const fovRadians = (fov * Math.PI) / 180;
+
+        fx = imageWidth / (2 * Math.tan(fovRadians / 2));
+    }
+
+    // Assume square pixels.
+    const fy = fx;
+
+    // Principal point: image centre.
+    const cx = imageWidth / 2;
+    const cy = imageHeight / 2;
+
+    const u = normalizedX * imageWidth;
+    const v = normalizedY * imageHeight;
 
     const depthMeters = depthCm / 100;
 
-    // Approximate pinhole camera focal length in pixels.
-    const focalLengthPx =
-        imageWidth / (2 * Math.tan(fovRadians / 2));
+    const xOffset = mirrorX
+        ? cx - u
+        : u - cx;
 
-    // Principal point approximation: image centre.
-    const centerX = imageWidth / 2;
-    const centerY = imageHeight / 2;
+    const yOffset = cy - v;
 
-    const pixelX = normalizedX * imageWidth;
-    const pixelY = normalizedY * imageHeight;
+    const x = (xOffset * depthMeters) / fx;
+    const y = (yOffset * depthMeters) / fy;
 
-    const horizontalOffset = mirrorX
-        ? centerX - pixelX
-        : pixelX - centerX;
-
-    const verticalOffset = centerY - pixelY;
-
-    const x = (horizontalOffset * depthMeters) / focalLengthPx;
-    const y = (verticalOffset * depthMeters) / focalLengthPx;
-
-    const result = {
+    const result: SpatialPoint = {
         x,
         y,
         z: depthMeters,
     };
 
-    if (!Object.values(result).every(Number.isFinite)) {
+    if (
+        !Number.isFinite(result.x) ||
+        !Number.isFinite(result.y) ||
+        !Number.isFinite(result.z)
+    ) {
         return null;
     }
 
     return result;
 }
 
-function smoothingAlpha(cutoff: number, dt: number): number {
+function smoothingAlpha(
+    cutoff: number,
+    dt: number
+): number {
     const tau = 1 / (2 * Math.PI * cutoff);
 
     return 1 / (1 + tau / dt);
 }
 
 /**
- * One Euro Filter:
- * Adaptive low-pass filtering that reduces jitter at low speeds
- * while remaining responsive to faster movement.
+ * One Euro scalar filter.
+ *
+ * Uses the raw previous value for derivative estimation,
+ * and the previous filtered value for smoothing.
  */
 class OneEuroScalar {
-    private previousValue: number | null = null;
+    private previousRawValue: number | null = null;
+    private previousFilteredValue: number | null = null;
+
     private previousDerivative = 0;
     private previousTime: number | null = null;
     private readonly minCutoff: number;
@@ -108,8 +253,8 @@ class OneEuroScalar {
     private readonly derivativeCutoff: number;
 
     constructor(
-        minCutoff = 1.2,
-        beta = 0.08,
+        minCutoff = 1.8,
+        beta = 0.12,
         derivativeCutoff = 1.0
     ) {
         this.minCutoff = minCutoff;
@@ -117,27 +262,40 @@ class OneEuroScalar {
         this.derivativeCutoff = derivativeCutoff;
     }
 
-    filter(value: number, timestampMs: number): number {
+    filter(
+        value: number,
+        timestampMs: number
+    ): number {
         if (
             !Number.isFinite(value) ||
             !Number.isFinite(timestampMs)
         ) {
-            return this.previousValue ?? 0;
+            return this.previousFilteredValue ?? 0;
         }
 
-        if (this.previousValue === null || this.previousTime === null) {
-            this.previousValue = value;
+        if (
+            this.previousRawValue === null ||
+            this.previousFilteredValue === null ||
+            this.previousTime === null
+        ) {
+            this.previousRawValue = value;
+            this.previousFilteredValue = value;
             this.previousTime = timestampMs;
+
             return value;
         }
 
-        const dt = Math.min(
-            0.1,
-            Math.max(0.001, (timestampMs - this.previousTime) / 1000)
+        const dt = Math.max(
+            0.001,
+            Math.min(
+                0.1,
+                (timestampMs - this.previousTime) / 1000
+            )
         );
 
+        // Estimate velocity using raw input.
         const derivative =
-            (value - this.previousValue) / dt;
+            (value - this.previousRawValue) / dt;
 
         const derivativeAlpha = smoothingAlpha(
             this.derivativeCutoff,
@@ -148,17 +306,22 @@ class OneEuroScalar {
             derivativeAlpha * derivative +
             (1 - derivativeAlpha) * this.previousDerivative;
 
+        // Faster movement means less smoothing.
         const adaptiveCutoff =
             this.minCutoff +
             this.beta * Math.abs(filteredDerivative);
 
-        const alpha = smoothingAlpha(adaptiveCutoff, dt);
+        const alpha = smoothingAlpha(
+            adaptiveCutoff,
+            dt
+        );
 
         const filteredValue =
             alpha * value +
-            (1 - alpha) * this.previousValue;
+            (1 - alpha) * this.previousFilteredValue;
 
-        this.previousValue = filteredValue;
+        this.previousRawValue = value;
+        this.previousFilteredValue = filteredValue;
         this.previousDerivative = filteredDerivative;
         this.previousTime = timestampMs;
 
@@ -166,18 +329,25 @@ class OneEuroScalar {
     }
 
     reset() {
-        this.previousValue = null;
+        this.previousRawValue = null;
+        this.previousFilteredValue = null;
         this.previousDerivative = 0;
         this.previousTime = null;
     }
 }
 
+/**
+ * Independently filters the X, Y and Z camera-space coordinates.
+ */
 export class OneEuroFilter3D {
-    private xFilter = new OneEuroScalar();
-    private yFilter = new OneEuroScalar();
-    private zFilter = new OneEuroScalar();
+    private readonly xFilter = new OneEuroScalar();
+    private readonly yFilter = new OneEuroScalar();
+    private readonly zFilter = new OneEuroScalar();
 
-    update(point: SpatialPoint, timestampMs: number): SpatialPoint {
+    update(
+        point: SpatialPoint,
+        timestampMs: number
+    ): SpatialPoint {
         return {
             x: this.xFilter.filter(point.x, timestampMs),
             y: this.yFilter.filter(point.y, timestampMs),

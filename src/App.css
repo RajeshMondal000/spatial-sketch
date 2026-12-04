@@ -889,3 +889,48 @@ button:disabled {
     font-size: 11px;
   }
 }
+
+
+/* Spatial workspace controls */
+
+.spatial-preview-actions {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.clear-workspace-button {
+  padding: 7px 11px;
+
+  background: #202c40;
+  border: 1px solid #40516a;
+  border-radius: 7px;
+
+  color: #cbd5e1;
+  font-size: 10px;
+  font-weight: 650;
+
+  cursor: pointer;
+  transition: background 0.2s, border-color 0.2s;
+}
+
+.clear-workspace-button:hover {
+  background: #3b2330;
+  border-color: #f87171;
+  color: #fca5a5;
+}
+
+.clear-workspace-button:active {
+  transform: scale(0.97);
+}
+
+@media (max-width: 480px) {
+  .spatial-preview-actions {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  .clear-workspace-button {
+    padding: 7px 9px;
+  }
+}
