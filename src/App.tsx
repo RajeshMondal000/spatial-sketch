@@ -11,6 +11,14 @@ import {
   type DepthSample,
 } from "./vision/depthCalibration";
 
+import SpatialPreview from "./vision/SpatialPreview";
+
+import {
+  OneEuroFilter3D,
+  projectToCameraSpace,
+  type SpatialPoint,
+} from "./vision/spatialMapping";
+
 import { createHandLandmarker, type InferenceDelegate } from "./vision/handLandmarker";
 import "./App.css";
 
@@ -159,6 +167,19 @@ function App() {
 
   const [backgroundCaptured, setBackgroundCaptured] = useState(false);
   const [backgroundDistance, setBackgroundDistance] = useState("");
+
+  const [horizontalFovDeg, setHorizontalFovDeg] = useState(65);
+
+  const [spatialPoint, setSpatialPoint] =
+    useState<SpatialPoint | null>(null);
+
+  const fovRef = useRef(65);
+
+  const spatialFilterRef = useRef(new OneEuroFilter3D());
+
+  useEffect(() => {
+    fovRef.current = horizontalFovDeg;
+  }, [horizontalFovDeg]);
 
   const [sampleDistances, setSampleDistances] = useState<
     Record<CalibrationPointId, string>
@@ -324,8 +345,10 @@ function App() {
     recentWidthsRef.current = [];
     filteredDepthRef.current = null;
     backgroundPixelsRef.current = null;
+    spatialFilterRef.current.reset();
 
     setBackgroundCaptured(false);
+    setSpatialPoint(null);
     setDelegate(null);
     setDebug(INITIAL_DEBUG);
     setStatus("idle");
@@ -384,6 +407,7 @@ function App() {
       let lastVideoTime = -1;
       let lastDetectionAt = 0;
       let lastUiUpdate = 0;
+      let lastSpatialUiUpdate = 0;
 
       let fpsWindowStart = performance.now();
       let processedFrames = 0;
@@ -430,7 +454,7 @@ function App() {
 
           const imageHand = result?.landmarks?.[0];
 
-          let palmWidth: number | null = null;
+          let palmWidth: number | null;
           let rawDepth: number | null = null;
           let filteredDepth: number | null = null;
 
@@ -482,17 +506,43 @@ function App() {
               }
             }
 
-            if (now - lastUiUpdate >= 200) {
-              const indexTip = imageHand[8];
-              const worldTip = result?.worldLandmarks?.[0]?.[8];
+            const indexTip = imageHand[8];
 
+            if (filteredDepth !== null) {
+              const candidate = projectToCameraSpace({
+                normalizedX: indexTip.x,
+                normalizedY: indexTip.y,
+                depthCm: filteredDepth,
+                imageWidth: video.videoWidth,
+                imageHeight: video.videoHeight,
+                horizontalFovDeg: fovRef.current,
+                mirrorX: true,
+              });
+
+              if (candidate) {
+                const smoothed = spatialFilterRef.current.update(
+                  candidate,
+                  now
+                );
+
+                if (now - lastSpatialUiUpdate >= 66) {
+                  setSpatialPoint(smoothed);
+                  lastSpatialUiUpdate = now;
+                }
+              }
+            } else {
+              spatialFilterRef.current.reset();
+              setSpatialPoint(null);
+            }
+
+            if (now - lastUiUpdate >= 200) {
               setDebug({
                 detected: true,
                 fps: measuredFps,
                 x: indexTip.x,
                 y: indexTip.y,
                 imageZ: indexTip.z,
-                worldZ: worldTip?.z ?? null,
+                worldZ: result?.worldLandmarks?.[0]?.[8]?.z ?? null,
                 palmWidth,
                 rawDepth,
                 filteredDepth,
@@ -508,6 +558,8 @@ function App() {
             }
 
             filteredDepthRef.current = null;
+            spatialFilterRef.current.reset();
+            setSpatialPoint(null);
 
             if (now - lastUiUpdate >= 200) {
               setDebug({
@@ -642,6 +694,8 @@ function App() {
     calibrationRef.current = null;
     setCalibrationMessage("Calibration cleared. Capture three new positions.");
     filteredDepthRef.current = null;
+    spatialFilterRef.current.reset();
+    setSpatialPoint(null);
     localStorage.removeItem(STORAGE_KEY);
   };
 
@@ -915,6 +969,57 @@ function App() {
               </div>
             </div>
           </div>
+
+          <section className="calibration-panel">
+            <div className="calibration-heading">
+              <div>
+                <span className="eyebrow">SPATIAL CONFIGURATION</span>
+                <h3>Camera Projection Settings</h3>
+                <p>
+                  Configure the approximate horizontal field of view
+                  used to convert image coordinates into 3D positions.
+                </p>
+              </div>
+            </div>
+
+            <div className="calibration-field">
+              <label htmlFor="camera-fov">
+                Estimated horizontal FOV (degrees)
+              </label>
+
+              <input
+                id="camera-fov"
+                type="number"
+                min="30"
+                max="110"
+                step="1"
+                value={horizontalFovDeg}
+                onChange={(event) => {
+                  const value = Number(event.target.value);
+
+                  if (
+                    Number.isFinite(value) &&
+                    value >= 30 &&
+                    value <= 110
+                  ) {
+                    setHorizontalFovDeg(value);
+                  }
+                }}
+              />
+
+              <small>
+                Initial estimate: 65° is approximate, not measured for this
+                camera. This affects lateral and vertical spatial scaling,
+                not the calibrated depth estimate.
+              </small>
+            </div>
+          </section>
+
+          <SpatialPreview
+            point={spatialPoint}
+            workspaceDepthCm={validBackgroundDistance ?? 270}
+            horizontalFovDeg={horizontalFovDeg}
+          />
 
           <section className="calibration-panel">
             <div className="calibration-heading">
