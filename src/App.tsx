@@ -604,22 +604,9 @@ function App() {
             }
 
 
-            // Obtain the complete 3D hand landmarks.
-            const worldLandmarks = result?.worldLandmarks?.[0];
-
-            // Correct palm depth using the index fingertip's
-            // position relative to the palm in MediaPipe world space.
-            const fingertipDepth =
-              filteredDepth !== null
-                ? estimateFingertipDepthCm(
-                  filteredDepth,
-                  worldLandmarks
-                )
-                : null;
-
-            // Fallback to palm depth if world landmarks are unavailable.
-            const depthForProjection =
-              fingertipDepth?.depthCm ?? filteredDepth;
+            // Use calibrated palm depth as the camera-relative reference.
+            // Do not add hand-relative MediaPipe world Z directly to it.
+            const depthForProjection = filteredDepth;
 
             if (depthForProjection !== null) {
               const candidate = projectToCameraSpace({
@@ -674,8 +661,7 @@ function App() {
                 rawDepth,
                 filteredDepth,
                 backgroundDifference,
-                tipDepthCm:
-                  fingertipDepth?.depthCm ?? filteredDepth,
+                tipDepthCm: filteredDepth,
                 palmPoseConfidence,
               });
 
@@ -728,64 +714,111 @@ function App() {
     }));
   };
 
+
   const captureCalibrationSample = (id: CalibrationPointId) => {
     if (status !== "running" || !debug.detected) {
-      setCalibrationMessage("Start the camera and show your hand first.");
+      setCalibrationMessage(
+        "Start the camera and show your hand first."
+      );
       return;
     }
 
     const distanceCm = Number(sampleDistances[id]);
 
-    if (!Number.isFinite(distanceCm) || distanceCm < 10 || distanceCm > 300) {
-      setCalibrationMessage("Enter a valid measured distance between 10 and 300 cm.");
+    if (
+      !Number.isFinite(distanceCm) ||
+      distanceCm < 10 ||
+      distanceCm > 300
+    ) {
+      setCalibrationMessage(
+        "Enter a valid measured distance between 10 and 300 cm."
+      );
       return;
     }
 
     const now = performance.now();
 
+    // Retrieve paired width and length measurements.
     const recent = recentWidthsRef.current
-      .filter((reading) => now - reading.timestamp <= 1200)
-      .map((reading) => reading.width);
+      .filter(
+        (reading) => now - reading.timestamp <= 1200
+      )
+      .slice(-20);
 
     if (recent.length < 5) {
       setCalibrationMessage(
-        "Hold your palm steadily in view for a moment, then capture again."
+        "Hold your palm steadily in view for at least one second."
       );
       return;
     }
 
-    const palmWidthPx = median(recent.slice(-20));
+    // Calculate both measurements from the same frames.
+    const palmWidthPx = median(
+      recent.map((reading) => reading.width)
+    );
 
+    const palmLengthPx = median(
+      recent.map((reading) => reading.length)
+    );
+
+    if (
+      !Number.isFinite(palmWidthPx) ||
+      !Number.isFinite(palmLengthPx) ||
+      palmWidthPx <= 5 ||
+      palmLengthPx <= 5
+    ) {
+      setCalibrationMessage(
+        "Unable to measure palm width and length. Face your palm towards the camera."
+      );
+      return;
+    }
+
+    // Save both measurements.
     const newSample: DepthSample = {
       id,
       distanceCm,
       palmWidthPx,
+      palmLengthPx,
     };
 
     const nextSamples = [
-      ...samples.filter((sample) => sample.id !== id),
+      ...samples.filter(
+        (sample) => sample.id !== id
+      ),
       newSample,
     ];
 
     const orderedSamples = SAMPLE_DEFINITIONS
       .map((definition) =>
-        nextSamples.find((sample) => sample.id === definition.id)
+        nextSamples.find(
+          (sample) => sample.id === definition.id
+        )
       )
-      .filter((sample): sample is DepthSample => sample !== undefined);
+      .filter(
+        (sample): sample is DepthSample =>
+          sample !== undefined
+      );
 
     setSamples(orderedSamples);
 
-    // Require one sample at all three positions.
     const nextCalibration =
       orderedSamples.length === 3
         ? buildDepthCalibration(orderedSamples)
         : null;
 
+    // Update the active calibration immediately.
     calibrationRef.current = nextCalibration;
     setCalibration(nextCalibration);
+
     filteredDepthRef.current = null;
+    spatialFilterRef.current.reset();
+    setSpatialPoint(null);
 
     if (nextCalibration) {
+      const orientationAware =
+        nextCalibration.scaleAreaPxCm !== undefined &&
+        nextCalibration.referencePalmAspectRatio !== undefined;
+
       localStorage.setItem(
         STORAGE_KEY,
         JSON.stringify({
@@ -795,16 +828,25 @@ function App() {
       );
 
       setCalibrationMessage(
-        `Calibration complete. Mean calibration error: ${nextCalibration.meanAbsolutePercentError.toFixed(1)}%.`
+        orientationAware
+          ? `Orientation-aware calibration complete. Error: ${nextCalibration.meanAbsolutePercentError.toFixed(2)}%.`
+          : "Calibration is still using width-only estimation. Recapture all three positions with palm width and length."
       );
     } else {
-      localStorage.removeItem(STORAGE_KEY);
+      localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({
+          samples: orderedSamples,
+          backgroundDistance,
+        })
+      );
 
       setCalibrationMessage(
-        `${orderedSamples.length}/3 calibration positions captured.`
+        `${orderedSamples.length}/3 positions captured. Width and length recorded.`
       );
     }
   };
+
 
   const saveBackgroundDistance = (value: string) => {
     setBackgroundDistance(value);
@@ -1059,6 +1101,28 @@ function App() {
                 }
                 description={`Quality: ${qualityLabel}`}
               />
+
+
+              <Metric
+                label="Palm Pose Confidence"
+                value={
+                  debug.palmPoseConfidence === null
+                    ? "--"
+                    : `${(debug.palmPoseConfidence * 100).toFixed(0)}%`
+                }
+                description="Similarity to calibrated palm orientation"
+              />
+
+              <Metric
+                label="Depth Model"
+                value={
+                  calibration?.scaleAreaPxCm !== undefined
+                    ? "Width + Length"
+                    : "Width Only"
+                }
+                description="Active monocular depth algorithm"
+              />
+
               <Metric
                 label="Fingertip Depth"
                 value={
@@ -1066,7 +1130,7 @@ function App() {
                     ? "--"
                     : `${format(debug.tipDepthCm, 1)} cm`
                 }
-                description="Palm depth corrected by fingertip offset"
+                description="Camera-relative palm depth used for projection"
               />
             </div>
 
@@ -1283,8 +1347,9 @@ function App() {
                 <h3>Three-Point Hand Depth Calibration</h3>
 
                 <p>
-                  Measure the distance from the camera lens to the centre
-                  of your palm. Keep the palm facing the camera at every position.
+                  Measure from the camera lens to the centre of your palm.
+                  Keep your palm facing directly towards the camera, with
+                  fingers spread naturally and wrist straight at all three positions.
                 </p>
               </div>
 
