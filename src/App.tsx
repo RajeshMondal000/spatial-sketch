@@ -1,0 +1,1102 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { NormalizedLandmark } from "@mediapipe/tasks-vision";
+
+import {
+  buildDepthCalibration,
+  estimateDepthCm,
+  getPalmWidthPx,
+  median,
+  type CalibrationPointId,
+  type DepthCalibration,
+  type DepthSample,
+} from "./vision/depthCalibration";
+
+import { createHandLandmarker, type InferenceDelegate } from "./vision/handLandmarker";
+import "./App.css";
+
+type Status = "idle" | "starting" | "running" | "error";
+
+const STORAGE_KEY = "spatial-sketch-depth-calibration";
+const BACKGROUND_WIDTH = 96;
+const BACKGROUND_HEIGHT = 72;
+
+const CONNECTIONS: Array<[number, number]> = [
+  [0, 1], [1, 2], [2, 3], [3, 4],
+  [0, 5], [5, 6], [6, 7], [7, 8],
+  [5, 9], [9, 10], [10, 11], [11, 12],
+  [9, 13], [13, 14], [14, 15], [15, 16],
+  [13, 17], [17, 18], [18, 19], [19, 20],
+  [0, 17],
+];
+
+interface DebugData {
+  detected: boolean;
+  fps: number;
+  x: number | null;
+  y: number | null;
+  imageZ: number | null;
+  worldZ: number | null;
+  palmWidth: number | null;
+  rawDepth: number | null;
+  filteredDepth: number | null;
+  backgroundDifference: number | null;
+}
+
+interface WidthReading {
+  timestamp: number;
+  width: number;
+}
+
+const INITIAL_DEBUG: DebugData = {
+  detected: false,
+  fps: 0,
+  x: null,
+  y: null,
+  imageZ: null,
+  worldZ: null,
+  palmWidth: null,
+  rawDepth: null,
+  filteredDepth: null,
+  backgroundDifference: null,
+};
+
+const SAMPLE_DEFINITIONS: Array<{
+  id: CalibrationPointId;
+  label: string;
+}> = [
+    { id: "near", label: "Near position" },
+    { id: "middle", label: "Middle position" },
+    { id: "far", label: "Far position" },
+  ];
+
+function drawHand(
+  canvas: HTMLCanvasElement,
+  points: NormalizedLandmark[]
+) {
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+
+  const width = canvas.width;
+  const height = canvas.height;
+
+  ctx.clearRect(0, 0, width, height);
+
+  const toX = (index: number) => points[index].x * width;
+  const toY = (index: number) => points[index].y * height;
+
+  ctx.strokeStyle = "#38bdf8";
+  ctx.lineWidth = Math.max(2, width / 320);
+  ctx.lineCap = "round";
+
+  for (const [start, end] of CONNECTIONS) {
+    ctx.beginPath();
+    ctx.moveTo(toX(start), toY(start));
+    ctx.lineTo(toX(end), toY(end));
+    ctx.stroke();
+  }
+
+  for (let i = 0; i < points.length; i++) {
+    ctx.beginPath();
+    ctx.arc(
+      toX(i),
+      toY(i),
+      Math.max(3, width / 160),
+      0,
+      Math.PI * 2
+    );
+
+    ctx.fillStyle = i === 8 ? "#facc15" : "#f8fafc";
+    ctx.fill();
+  }
+}
+
+function format(value: number | null, digits = 2) {
+  return value === null ? "--" : value.toFixed(digits);
+}
+
+function Metric({
+  label,
+  value,
+  description,
+}: {
+  label: string;
+  value: string;
+  description?: string;
+}) {
+  return (
+    <div className="metric-card">
+      <span className="metric-label">{label}</span>
+      <strong className="metric-value">{value}</strong>
+      {description && (
+        <span className="metric-description">{description}</span>
+      )}
+    </div>
+  );
+}
+
+function App() {
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const landmarkCanvasRef = useRef<HTMLCanvasElement>(null);
+  const samplerCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const calibrationRef = useRef<DepthCalibration | null>(null);
+
+  const streamRef = useRef<MediaStream | null>(null);
+  const landmarkerRef = useRef<
+    Awaited<ReturnType<typeof createHandLandmarker>>["landmarker"] | null
+  >(null);
+
+  const rafRef = useRef<number | null>(null);
+
+  const backgroundPixelsRef = useRef<Uint8ClampedArray | null>(null);
+  const recentWidthsRef = useRef<WidthReading[]>([]);
+  const filteredDepthRef = useRef<number | null>(null);
+
+  const [status, setStatus] = useState<Status>("idle");
+  const [delegate, setDelegate] = useState<InferenceDelegate | null>(null);
+  const [error, setError] = useState("");
+
+  const [debug, setDebug] = useState(INITIAL_DEBUG);
+
+  const [backgroundCaptured, setBackgroundCaptured] = useState(false);
+  const [backgroundDistance, setBackgroundDistance] = useState("");
+
+  const [sampleDistances, setSampleDistances] = useState<
+    Record<CalibrationPointId, string>
+  >({
+    near: "35",
+    middle: "55",
+    far: "75",
+  });
+
+  const [samples, setSamples] = useState<DepthSample[]>([]);
+  const [calibration, setCalibration] =
+    useState<DepthCalibration | null>(null);
+
+  const [calibrationMessage, setCalibrationMessage] = useState(
+    "Capture three measured hand positions to calibrate depth."
+  );
+
+  useEffect(() => {
+    calibrationRef.current = calibration;
+    filteredDepthRef.current = null;
+  }, [calibration]);
+
+  // Restore previously saved depth calibration.
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY);
+
+      if (!saved) return;
+
+      const parsed = JSON.parse(saved) as {
+        samples?: DepthSample[];
+        backgroundDistance?: string;
+      };
+
+      if (Array.isArray(parsed.samples)) {
+        const restored = buildDepthCalibration(parsed.samples);
+
+        if (restored) {
+          setSamples(restored.samples);
+          setCalibration(restored);
+          setCalibrationMessage("Previous calibration restored.");
+        }
+      }
+
+      if (typeof parsed.backgroundDistance === "string") {
+        setBackgroundDistance(parsed.backgroundDistance);
+      }
+    } catch (cause) {
+      console.warn("Could not restore calibration:", cause);
+    }
+  }, []);
+
+  const getSamplerCanvas = useCallback(() => {
+    if (!samplerCanvasRef.current) {
+      const canvas = document.createElement("canvas");
+
+      canvas.width = BACKGROUND_WIDTH;
+      canvas.height = BACKGROUND_HEIGHT;
+
+      samplerCanvasRef.current = canvas;
+    }
+
+    return samplerCanvasRef.current;
+  }, []);
+
+  // Capture a low-resolution empty-scene reference.
+  const captureBackground = useCallback(() => {
+    const video = videoRef.current;
+
+    if (!video || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
+      setCalibrationMessage("Camera is not ready.");
+      return;
+    }
+
+    const canvas = getSamplerCanvas();
+    const ctx = canvas.getContext("2d", {
+      willReadFrequently: true,
+    });
+
+    if (!ctx) {
+      setCalibrationMessage("Unable to create background reference.");
+      return;
+    }
+
+    ctx.drawImage(video, 0, 0, BACKGROUND_WIDTH, BACKGROUND_HEIGHT);
+
+    const imageData = ctx.getImageData(
+      0,
+      0,
+      BACKGROUND_WIDTH,
+      BACKGROUND_HEIGHT
+    );
+
+    backgroundPixelsRef.current = new Uint8ClampedArray(imageData.data);
+    setBackgroundCaptured(true);
+
+    setCalibrationMessage(
+      "Background captured. Keep the camera position and lighting stable."
+    );
+  }, [getSamplerCanvas]);
+
+  // Compare the current scene against the captured background.
+  // This is a foreground-change indicator, not a depth sensor.
+  const calculateBackgroundDifference = useCallback(
+    (video: HTMLVideoElement): number | null => {
+      const reference = backgroundPixelsRef.current;
+
+      if (!reference) return null;
+
+      const canvas = getSamplerCanvas();
+      const ctx = canvas.getContext("2d", {
+        willReadFrequently: true,
+      });
+
+      if (!ctx) return null;
+
+      ctx.drawImage(video, 0, 0, BACKGROUND_WIDTH, BACKGROUND_HEIGHT);
+
+      const current = ctx.getImageData(
+        0,
+        0,
+        BACKGROUND_WIDTH,
+        BACKGROUND_HEIGHT
+      ).data;
+
+      let changedPixels = 0;
+      const totalPixels = BACKGROUND_WIDTH * BACKGROUND_HEIGHT;
+
+      for (let i = 0; i < current.length; i += 4) {
+        const difference =
+          (
+            Math.abs(current[i] - reference[i]) +
+            Math.abs(current[i + 1] - reference[i + 1]) +
+            Math.abs(current[i + 2] - reference[i + 2])
+          ) / 3;
+
+        if (difference > 32) {
+          changedPixels++;
+        }
+      }
+
+      return (changedPixels / totalPixels) * 100;
+    },
+    [getSamplerCanvas]
+  );
+
+  const stopCamera = useCallback(() => {
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+
+    landmarkerRef.current?.close();
+    landmarkerRef.current = null;
+
+    streamRef.current?.getTracks().forEach((track) => track.stop());
+    streamRef.current = null;
+
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+
+    recentWidthsRef.current = [];
+    filteredDepthRef.current = null;
+    backgroundPixelsRef.current = null;
+
+    setBackgroundCaptured(false);
+    setDelegate(null);
+    setDebug(INITIAL_DEBUG);
+    setStatus("idle");
+  }, []);
+
+  const startCamera = useCallback(async () => {
+    if (status === "starting" || status === "running") return;
+
+    try {
+      setError("");
+      setStatus("starting");
+
+      if (!navigator.mediaDevices?.getUserMedia) {
+        throw new Error("Camera access requires localhost or HTTPS.");
+      }
+
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: {
+          width: { ideal: 640 },
+          height: { ideal: 480 },
+          frameRate: { ideal: 30, max: 30 },
+          facingMode: "user",
+        },
+      });
+
+      streamRef.current = stream;
+
+      const video = videoRef.current;
+
+      if (!video) {
+        throw new Error("Video element not found.");
+      }
+
+      video.srcObject = stream;
+
+      await video.play();
+
+      const initialized = await createHandLandmarker();
+
+      landmarkerRef.current = initialized.landmarker;
+
+      setDelegate(initialized.delegate);
+      setStatus("running");
+
+      let lastVideoTime = -1;
+      let lastDetectionAt = 0;
+      let lastUiUpdate = 0;
+
+      let fpsWindowStart = performance.now();
+      let processedFrames = 0;
+      let measuredFps = 0;
+
+      const targetInterval = 1000 / 30;
+
+      const processFrame = () => {
+        const now = performance.now();
+
+        if (
+          video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA &&
+          video.currentTime !== lastVideoTime &&
+          now - lastDetectionAt >= targetInterval
+        ) {
+          lastVideoTime = video.currentTime;
+          lastDetectionAt = now;
+
+          const result = landmarkerRef.current?.detectForVideo(
+            video,
+            now
+          );
+
+          processedFrames++;
+
+          if (now - fpsWindowStart >= 1000) {
+            measuredFps =
+              (processedFrames * 1000) / (now - fpsWindowStart);
+
+            processedFrames = 0;
+            fpsWindowStart = now;
+          }
+
+          const canvas = landmarkCanvasRef.current;
+
+          if (
+            canvas &&
+            (canvas.width !== video.videoWidth ||
+              canvas.height !== video.videoHeight)
+          ) {
+            canvas.width = video.videoWidth;
+            canvas.height = video.videoHeight;
+          }
+
+          const imageHand = result?.landmarks?.[0];
+
+          let palmWidth: number | null = null;
+          let rawDepth: number | null = null;
+          let filteredDepth: number | null = null;
+
+          const backgroundDifference =
+            calculateBackgroundDifference(video);
+
+          if (imageHand && canvas) {
+            drawHand(canvas, imageHand);
+
+            palmWidth = getPalmWidthPx(
+              imageHand,
+              video.videoWidth,
+              video.videoHeight
+            );
+
+            if (palmWidth !== null) {
+              recentWidthsRef.current.push({
+                timestamp: now,
+                width: palmWidth,
+              });
+
+              recentWidthsRef.current =
+                recentWidthsRef.current.filter(
+                  (item) => now - item.timestamp <= 1500
+                );
+
+              const activeCalibration = calibrationRef.current;
+
+              if (activeCalibration) {
+                rawDepth = estimateDepthCm(
+                  palmWidth,
+                  activeCalibration
+                );
+
+                if (rawDepth !== null) {
+                  // Exponential smoothing. This reduces jitter,
+                  // with a small responsiveness trade-off.
+                  const alpha = 0.22;
+
+                  filteredDepth =
+                    filteredDepthRef.current === null
+                      ? rawDepth
+                      : filteredDepthRef.current +
+                      alpha *
+                      (rawDepth - filteredDepthRef.current);
+
+                  filteredDepthRef.current = filteredDepth;
+                }
+              }
+            }
+
+            if (now - lastUiUpdate >= 200) {
+              const indexTip = imageHand[8];
+              const worldTip = result?.worldLandmarks?.[0]?.[8];
+
+              setDebug({
+                detected: true,
+                fps: measuredFps,
+                x: indexTip.x,
+                y: indexTip.y,
+                imageZ: indexTip.z,
+                worldZ: worldTip?.z ?? null,
+                palmWidth,
+                rawDepth,
+                filteredDepth,
+                backgroundDifference,
+              });
+
+              lastUiUpdate = now;
+            }
+          } else {
+            if (canvas) {
+              const ctx = canvas.getContext("2d");
+              ctx?.clearRect(0, 0, canvas.width, canvas.height);
+            }
+
+            filteredDepthRef.current = null;
+
+            if (now - lastUiUpdate >= 200) {
+              setDebug({
+                ...INITIAL_DEBUG,
+                fps: measuredFps,
+                backgroundDifference,
+              });
+
+              lastUiUpdate = now;
+            }
+          }
+        }
+
+        rafRef.current = requestAnimationFrame(processFrame);
+      };
+
+      processFrame();
+    } catch (cause) {
+      stopCamera();
+
+      const message =
+        cause instanceof Error ? cause.message : String(cause);
+
+      setError(message);
+      setStatus("error");
+    }
+  }, [status, stopCamera, calculateBackgroundDifference]);
+
+  const updateSampleDistance = (
+    id: CalibrationPointId,
+    value: string
+  ) => {
+    setSampleDistances((previous) => ({
+      ...previous,
+      [id]: value,
+    }));
+  };
+
+  const captureCalibrationSample = (id: CalibrationPointId) => {
+    if (status !== "running" || !debug.detected) {
+      setCalibrationMessage("Start the camera and show your hand first.");
+      return;
+    }
+
+    const distanceCm = Number(sampleDistances[id]);
+
+    if (!Number.isFinite(distanceCm) || distanceCm < 10 || distanceCm > 300) {
+      setCalibrationMessage("Enter a valid measured distance between 10 and 300 cm.");
+      return;
+    }
+
+    const now = performance.now();
+
+    const recent = recentWidthsRef.current
+      .filter((reading) => now - reading.timestamp <= 1200)
+      .map((reading) => reading.width);
+
+    if (recent.length < 5) {
+      setCalibrationMessage(
+        "Hold your palm steadily in view for a moment, then capture again."
+      );
+      return;
+    }
+
+    const palmWidthPx = median(recent.slice(-20));
+
+    const newSample: DepthSample = {
+      id,
+      distanceCm,
+      palmWidthPx,
+    };
+
+    const nextSamples = [
+      ...samples.filter((sample) => sample.id !== id),
+      newSample,
+    ];
+
+    const orderedSamples = SAMPLE_DEFINITIONS
+      .map((definition) =>
+        nextSamples.find((sample) => sample.id === definition.id)
+      )
+      .filter((sample): sample is DepthSample => sample !== undefined);
+
+    setSamples(orderedSamples);
+
+    // Require one sample at all three positions.
+    const nextCalibration =
+      orderedSamples.length === 3
+        ? buildDepthCalibration(orderedSamples)
+        : null;
+
+    calibrationRef.current = nextCalibration;
+    setCalibration(nextCalibration);
+    filteredDepthRef.current = null;
+
+    if (nextCalibration) {
+      localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({
+          samples: orderedSamples,
+          backgroundDistance,
+        })
+      );
+
+      setCalibrationMessage(
+        `Calibration complete. Mean calibration error: ${nextCalibration.meanAbsolutePercentError.toFixed(1)}%.`
+      );
+    } else {
+      localStorage.removeItem(STORAGE_KEY);
+
+      setCalibrationMessage(
+        `${orderedSamples.length}/3 calibration positions captured.`
+      );
+    }
+  };
+
+  const saveBackgroundDistance = (value: string) => {
+    setBackgroundDistance(value);
+
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        samples,
+        backgroundDistance: value,
+      })
+    );
+  };
+
+  const resetCalibration = () => {
+    setSamples([]);
+    setCalibration(null);
+    calibrationRef.current = null;
+    setCalibrationMessage("Calibration cleared. Capture three new positions.");
+    filteredDepthRef.current = null;
+    localStorage.removeItem(STORAGE_KEY);
+  };
+
+  const validBackgroundDistance =
+    Number(backgroundDistance) > 0
+      ? Number(backgroundDistance)
+      : null;
+
+  const backgroundBoundaryWarning =
+    backgroundCaptured &&
+    validBackgroundDistance !== null &&
+    debug.filteredDepth !== null &&
+    debug.filteredDepth >= validBackgroundDistance - 5;
+
+  useEffect(() => {
+    return () => {
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+      }
+
+      landmarkerRef.current?.close();
+      streamRef.current?.getTracks().forEach((track) => track.stop());
+    };
+  }, []);
+
+  const qualityLabel = calibration
+    ? calibration.quality.toUpperCase()
+    : "NOT CALIBRATED";
+
+  return (
+    <main className="app">
+      <header className="topbar">
+        <div className="brand">
+          <div className="brand-icon">S</div>
+
+          <div>
+            <h1>SpatialSketch</h1>
+            <p>3D Spatial Drawing Laboratory</p>
+          </div>
+        </div>
+
+        <div className="system-status">
+          <span className={`status-dot ${status}`} />
+
+          {status === "running"
+            ? "TRACKING ACTIVE"
+            : status === "starting"
+              ? "INITIALIZING"
+              : status === "error"
+                ? "ERROR"
+                : "CAMERA OFFLINE"}
+        </div>
+      </header>
+
+      <section className="intro">
+        <div>
+          <span className="eyebrow">STAGE 01 / MONOCULAR DEPTH</span>
+          <h2>Workspace Calibration</h2>
+
+          <p>
+            Map the background, record three measured hand positions
+            and establish camera-relative depth estimation.
+          </p>
+        </div>
+
+        <div className="runtime">
+          <span>Inference runtime</span>
+          <strong>{delegate ?? "Not initialized"}</strong>
+        </div>
+      </section>
+
+      <section className="workspace">
+        <div className="camera-panel">
+          <div className="panel-heading">
+            <div>
+              <span className="eyebrow">LIVE INPUT</span>
+              <h3>Camera Feed</h3>
+            </div>
+
+            <span className="resolution">640 × 480 target</span>
+          </div>
+
+          <div className="camera-stage">
+            <video
+              ref={videoRef}
+              autoPlay
+              muted
+              playsInline
+              className="camera-video"
+            />
+
+            <canvas
+              ref={landmarkCanvasRef}
+              className="landmark-canvas"
+            />
+
+            {status !== "running" && (
+              <div className="camera-placeholder">
+                <div className="camera-placeholder-icon">◎</div>
+
+                <strong>
+                  {status === "starting"
+                    ? "Initializing camera and model..."
+                    : "Camera is not active"}
+                </strong>
+
+                <span>
+                  {status === "idle"
+                    ? "Start the camera to begin calibration."
+                    : error}
+                </span>
+              </div>
+            )}
+          </div>
+
+          <div className="camera-controls">
+            <button
+              className="primary-button"
+              onClick={startCamera}
+              disabled={status === "starting" || status === "running"}
+            >
+              {status === "starting"
+                ? "Initializing..."
+                : "Start tracking"}
+            </button>
+
+            <button
+              className="secondary-button"
+              onClick={stopCamera}
+              disabled={status !== "running" && status !== "starting"}
+            >
+              Stop camera
+            </button>
+          </div>
+
+          {status === "error" && (
+            <p className="error-message">{error}</p>
+          )}
+
+          <div className="pipeline-card">
+            <span className="eyebrow">LIVE MEASUREMENTS</span>
+
+            <div className="pipeline-step">
+              <span className={`pipeline-indicator ${debug.detected ? "active" : ""}`} />
+              Hand detection
+              <span>{debug.detected ? "Active" : "Waiting"}</span>
+            </div>
+
+            <div className="pipeline-step">
+              <span className={`pipeline-indicator ${backgroundCaptured ? "active" : ""}`} />
+              Background reference
+              <span>{backgroundCaptured ? "Captured" : "Not captured"}</span>
+            </div>
+
+            <div className="pipeline-step">
+              <span className={`pipeline-indicator ${calibration ? "active" : ""}`} />
+              Monocular depth
+              <span>{calibration ? "Calibrated" : "Pending"}</span>
+            </div>
+          </div>
+        </div>
+
+        <div className="diagnostics-panel">
+          <div className="panel-heading">
+            <div>
+              <span className="eyebrow">TRACKING OUTPUT</span>
+              <h3>Depth Diagnostics</h3>
+            </div>
+
+            <span className={`detection-pill ${debug.detected ? "active" : ""}`}>
+              {debug.detected ? "HAND DETECTED" : "NO HAND"}
+            </span>
+          </div>
+
+          <div className="metrics-grid">
+            <Metric
+              label="Inference FPS"
+              value={format(debug.fps, 1)}
+              description="Hand detection frequency"
+            />
+
+            <Metric
+              label="Palm Width"
+              value={format(debug.palmWidth)}
+              description="Pixels between palm landmarks"
+            />
+
+            <Metric
+              label="Index X"
+              value={format(debug.x, 3)}
+              description="Normalized image coordinate"
+            />
+
+            <Metric
+              label="Index Y"
+              value={format(debug.y, 3)}
+              description="Normalized image coordinate"
+            />
+
+            <Metric
+              label="Raw Depth"
+              value={
+                debug.rawDepth === null
+                  ? "--"
+                  : `${format(debug.rawDepth, 1)} cm`
+              }
+              description="Unfiltered estimate"
+            />
+
+            <Metric
+              label="Filtered Depth"
+              value={
+                debug.filteredDepth === null
+                  ? "--"
+                  : `${format(debug.filteredDepth, 1)} cm`
+              }
+              description="Smoothed camera-relative estimate"
+            />
+
+            <Metric
+              label="Image Z"
+              value={format(debug.imageZ, 3)}
+              description="Relative landmark depth"
+            />
+
+            <Metric
+              label="Hand-relative Z"
+              value={format(debug.worldZ, 3)}
+              description="Hand-centred depth in metres"
+            />
+
+            <Metric
+              label="Background Difference"
+              value={
+                debug.backgroundDifference === null
+                  ? "--"
+                  : `${format(debug.backgroundDifference, 1)}%`
+              }
+              description="Changed pixels vs. empty scene"
+            />
+
+            <Metric
+              label="Calibration Error"
+              value={
+                calibration
+                  ? `${format(calibration.meanAbsolutePercentError, 1)}%`
+                  : "--"
+              }
+              description={`Quality: ${qualityLabel}`}
+            />
+          </div>
+
+          <div className="technical-note">
+            <strong>
+              {backgroundBoundaryWarning
+                ? "Depth boundary warning"
+                : "Depth measurement status"}
+            </strong>
+
+            <p>
+              {backgroundBoundaryWarning
+                ? "The estimated hand distance is approaching the configured background plane. Check the calibration and physical workspace."
+                : calibration
+                  ? "Camera-relative depth estimation is active. Keep your palm facing the camera for consistent measurements."
+                  : "Complete all three calibration positions to enable camera-relative depth estimation."}
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <section className="calibration-panel">
+        <div className="calibration-heading">
+          <div>
+            <span className="eyebrow">CALIBRATION STEP 01</span>
+            <h3>Map Your Workspace Background</h3>
+
+            <p>
+              Keep your camera fixed. Move yourself and your hands out
+              of the camera view before capturing the empty background.
+            </p>
+          </div>
+
+          <span className={`detection-pill ${backgroundCaptured ? "active" : ""}`}>
+            {backgroundCaptured ? "REFERENCE SAVED" : "NOT MAPPED"}
+          </span>
+        </div>
+
+        <div className="background-row">
+          <div className="calibration-field">
+            <label htmlFor="background-distance">
+              Camera-to-background distance (cm)
+            </label>
+
+            <input
+              id="background-distance"
+              type="number"
+              min="10"
+              max="500"
+              value={backgroundDistance}
+              onChange={(event) => saveBackgroundDistance(event.target.value)}
+              placeholder="Example: 150"
+            />
+
+            <small>
+              Measure from the camera lens to the background wall or reference plane.
+            </small>
+          </div>
+
+          <div className="background-actions">
+            <button
+              className="primary-button"
+              onClick={captureBackground}
+              disabled={status !== "running"}
+            >
+              Capture empty background
+            </button>
+
+            <span className="calibration-hint">
+              {backgroundCaptured
+                ? "Reference captured for this camera session."
+                : "Start the camera first."}
+            </span>
+          </div>
+        </div>
+
+        <div className="technical-note">
+          <strong>Background reference explanation</strong>
+
+          <p>
+            The system compares the current image against the captured
+            empty scene to measure foreground changes. Background distance
+            defines the far workspace boundary. Neither measurement alone
+            provides hand depth; that comes from the measured hand-scale
+            calibration below.
+          </p>
+        </div>
+      </section>
+
+      <section className="calibration-panel">
+        <div className="calibration-heading">
+          <div>
+            <span className="eyebrow">CALIBRATION STEP 02</span>
+            <h3>Three-Point Hand Depth Calibration</h3>
+
+            <p>
+              Measure the distance from the camera lens to the centre
+              of your palm. Keep the palm facing the camera at every position.
+            </p>
+          </div>
+
+          <span className={`detection-pill ${calibration ? "active" : ""}`}>
+            {samples.length}/3 POSITIONS
+          </span>
+        </div>
+
+        <div className="calibration-grid">
+          {SAMPLE_DEFINITIONS.map((definition) => {
+            const saved = samples.find(
+              (sample) => sample.id === definition.id
+            );
+
+            return (
+              <div className="calibration-card" key={definition.id}>
+                <div className="calibration-card-heading">
+                  <strong>{definition.label}</strong>
+
+                  <span className={saved ? "sample-complete" : ""}>
+                    {saved ? "Captured" : "Pending"}
+                  </span>
+                </div>
+
+                <label htmlFor={`distance-${definition.id}`}>
+                  Measured distance (cm)
+                </label>
+
+                <input
+                  id={`distance-${definition.id}`}
+                  type="number"
+                  min="10"
+                  max="300"
+                  value={sampleDistances[definition.id]}
+                  onChange={(event) =>
+                    updateSampleDistance(
+                      definition.id,
+                      event.target.value
+                    )
+                  }
+                />
+
+                <div className="sample-measurement">
+                  <span>Recorded palm width</span>
+
+                  <strong>
+                    {saved
+                      ? `${saved.palmWidthPx.toFixed(1)} px`
+                      : "--"}
+                  </strong>
+                </div>
+
+                <button
+                  className="secondary-button sample-button"
+                  onClick={() =>
+                    captureCalibrationSample(definition.id)
+                  }
+                  disabled={status !== "running" || !debug.detected}
+                >
+                  {saved ? "Recapture position" : "Capture position"}
+                </button>
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="calibration-result">
+          <div>
+            <span className="eyebrow">CALIBRATION RESULT</span>
+
+            <h3>
+              {calibration
+                ? `Calibration ${calibration.quality}`
+                : "Awaiting three measurements"}
+            </h3>
+
+            <p>{calibrationMessage}</p>
+
+            {calibration && (
+              <p>
+                Calibration error:{" "}
+                {calibration.meanAbsolutePercentError.toFixed(2)}%
+              </p>
+            )}
+          </div>
+
+          <button
+            className="secondary-button"
+            onClick={resetCalibration}
+            disabled={samples.length === 0}
+          >
+            Reset calibration
+          </button>
+        </div>
+
+        {backgroundCaptured &&
+          validBackgroundDistance !== null &&
+          samples.length === 3 &&
+          samples.some(
+            (sample) => sample.distanceCm >= validBackgroundDistance
+          ) && (
+            <div className="technical-note">
+              <strong>Check your workspace measurements</strong>
+
+              <p>
+                One of the calibration distances reaches or exceeds
+                the background distance. Make sure all calibration
+                positions are in front of the background plane.
+              </p>
+            </div>
+          )}
+      </section>
+
+      <footer className="footer">
+        SPATIALSKETCH · SINGLE CAMERA DEPTH EXPERIMENT · LOCAL INFERENCE
+      </footer>
+    </main>
+  );
+}
+
+export default App;
