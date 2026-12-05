@@ -1416,3 +1416,414 @@ button:disabled {
     overflow: visible;
   }
 }
+
+
+/* ===================================================
+   CAMERA PREVIEW RESIZING AND LAYOUT REFINEMENT
+   =================================================== */
+
+.studio-layout {
+  height: clamp(680px, calc(100vh - 180px), 1000px);
+  align-items: stretch;
+}
+
+/* The left column can scroll independently when previews
+   are enlarged beyond the visible viewport. */
+
+.studio-camera-column {
+  position: sticky;
+  top: 16px;
+  height: 100%;
+  max-height: calc(100vh - 150px);
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding-right: 6px;
+  scrollbar-width: thin;
+  scrollbar-color: #40516a #101827;
+}
+
+.studio-camera-stack {
+  display: grid;
+  grid-template-rows: auto auto;
+  gap: 12px;
+  height: auto;
+  min-height: 0;
+}
+
+.studio-camera-stack>.camera-panel {
+  height: auto;
+  min-height: 0;
+  overflow: visible;
+}
+
+.primary-camera-panel .camera-stage,
+.secondary-camera-panel .secondary-camera-stage {
+  flex: 0 0 auto;
+  width: 100%;
+  min-height: 180px;
+  aspect-ratio: auto;
+}
+
+.primary-camera-panel .camera-video,
+.primary-camera-panel .landmark-canvas,
+.secondary-camera-panel .secondary-camera-video,
+.secondary-camera-panel .secondary-landmark-canvas {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+/* More compact settings layout */
+.studio-settings-column .dual-camera-panel,
+.studio-settings-column .diagnostics-panel,
+.studio-settings-column .calibration-panel,
+.studio-settings-column .spatial-preview-panel {
+  padding: 13px;
+  margin-bottom: 12px;
+}
+
+.studio-settings-column .metric-card {
+  padding: 10px;
+  min-height: 78px;
+}
+
+.studio-settings-column .metric-value {
+  font-size: 17px;
+  margin: 6px 0 4px;
+}
+
+.studio-settings-column .camera-device-card {
+  padding: 10px;
+  gap: 8px;
+}
+
+.camera-layout-settings {
+  padding: 13px;
+  margin-bottom: 12px;
+  border: 1px solid #293a50;
+  border-radius: 13px;
+  background: #101827;
+}
+
+.camera-layout-heading,
+.preview-size-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.camera-layout-heading {
+  margin-bottom: 15px;
+}
+
+.camera-layout-heading h3 {
+  margin: 5px 0 0;
+  font-size: 15px;
+}
+
+.camera-layout-heading button {
+  font-size: 10px;
+  padding: 8px 10px;
+}
+
+.preview-size-control {
+  margin-top: 13px;
+}
+
+.preview-size-label {
+  margin-bottom: 8px;
+}
+
+.preview-size-label label {
+  font-size: 11px;
+  color: #aabbd0;
+}
+
+.preview-size-label strong {
+  color: #7dd3fc;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.preview-size-control input[type="range"] {
+  width: 100%;
+  accent-color: #0ea5e9;
+  cursor: pointer;
+}
+
+@media (max-width: 900px) {
+  .studio-layout {
+    height: auto;
+  }
+
+  .studio-camera-column {
+    position: static;
+    height: auto;
+    max-height: none;
+    overflow: visible;
+  }
+
+  .studio-camera-stack>.camera-panel {
+    height: auto;
+  }
+
+  .studio-settings-column {
+    height: auto;
+    overflow: visible;
+  }
+}
+
+
+/* Camera layout settings */
+
+.camera-layout-settings {
+  padding: 13px;
+  margin-bottom: 12px;
+  border: 1px solid #293a50;
+  border-radius: 13px;
+  background: #101827;
+}
+
+.camera-layout-heading,
+.preview-size-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.camera-layout-heading {
+  margin-bottom: 13px;
+}
+
+.camera-layout-heading h3 {
+  margin: 5px 0 0;
+  font-size: 15px;
+}
+
+.preview-size-control {
+  margin-top: 12px;
+}
+
+.preview-size-label {
+  margin-bottom: 7px;
+}
+
+.preview-size-label label {
+  color: #aabbd0;
+  font-size: 11px;
+}
+
+.preview-size-label strong {
+  color: #7dd3fc;
+  font-size: 12px;
+}
+
+.preview-size-control input {
+  width: 100%;
+  accent-color: #0ea5e9;
+  cursor: pointer;
+}
+
+/* Stereo calibration controls */
+
+.stereo-calibration-panel {
+  padding: 14px !important;
+}
+
+.stereo-board-settings {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.stereo-board-settings .calibration-field {
+  min-width: 0;
+}
+
+.stereo-board-settings input {
+  min-width: 0;
+}
+
+.stereo-capture-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 9px;
+  margin-top: 16px;
+}
+
+.stereo-capture-actions button,
+.stereo-pair-status button {
+  padding: 9px 12px;
+  font-size: 10px;
+}
+
+.stereo-pair-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 15px;
+  padding: 14px;
+  margin-top: 14px;
+  border: 1px solid #293a50;
+  border-radius: 10px;
+  background: #151f30;
+}
+
+.stereo-pair-status>div {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.calibration-status-message {
+  overflow-wrap: anywhere;
+  color: #91a1b6;
+  font-size: 10px;
+  line-height: 1.6;
+}
+
+.studio-camera-stack .camera-stage,
+.studio-camera-stack .secondary-camera-stage {
+  background: #080d16;
+}
+
+@media (max-width: 600px) {
+  .stereo-board-settings {
+    grid-template-columns: 1fr;
+  }
+
+  .stereo-pair-status {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+}
+
+
+/* =====================================================
+   SPATIALSKETCH - FINAL CAMERA WORKSPACE DIMENSIONS
+   ===================================================== */
+
+.studio-layout {
+  align-items: stretch;
+  height: clamp(680px, calc(100vh - 180px), 1000px);
+  min-width: 0;
+}
+
+/* Left side: two adjustable, naturally sized camera cards */
+.studio-camera-column {
+  position: sticky;
+  top: 16px;
+  height: 100%;
+  max-height: calc(100vh - 150px);
+  min-height: 0;
+  min-width: 0;
+
+  overflow-y: auto;
+  overflow-x: hidden;
+
+  padding-right: 6px;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #40516a #101827;
+}
+
+.studio-camera-stack {
+  display: grid;
+  grid-template-rows: auto auto;
+  align-content: start;
+  gap: 12px;
+
+  height: auto;
+  min-height: 0;
+  width: 100%;
+}
+
+.studio-camera-stack>.camera-panel {
+  width: 100%;
+  height: auto;
+  min-height: 0;
+  min-width: 0;
+
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* Explicit preview heights come from the React range controls. */
+.primary-camera-panel .camera-stage,
+.secondary-camera-panel .secondary-camera-stage {
+  flex: 0 0 auto;
+  width: 100%;
+  min-height: 180px;
+  aspect-ratio: auto;
+}
+
+/* Preserve the complete camera image and landmark overlay. */
+.primary-camera-panel .camera-video,
+.primary-camera-panel .landmark-canvas,
+.secondary-camera-panel .secondary-camera-video,
+.secondary-camera-panel .secondary-landmark-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+/* Right side: compact settings */
+.studio-settings-column {
+  min-width: 0;
+  min-height: 0;
+  padding-right: 5px;
+}
+
+.studio-settings-column .dual-camera-panel,
+.studio-settings-column .diagnostics-panel,
+.studio-settings-column .calibration-panel,
+.studio-settings-column .spatial-preview-panel {
+  padding: 13px;
+  margin-bottom: 12px;
+}
+
+.studio-settings-column .metric-card {
+  padding: 10px;
+  min-height: 78px;
+}
+
+.studio-settings-column .metric-value {
+  margin: 6px 0 4px;
+  font-size: 17px;
+}
+
+.studio-settings-column .camera-device-card {
+  padding: 10px;
+  gap: 8px;
+}
+
+/* Responsive layout */
+@media (max-width: 900px) {
+  .studio-layout {
+    height: auto;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .studio-camera-column {
+    position: static;
+    height: auto;
+    max-height: none;
+    overflow: visible;
+    padding-right: 0;
+  }
+
+  .studio-settings-column {
+    height: auto;
+    overflow: visible;
+  }
+
+  .studio-camera-stack>.camera-panel {
+    height: auto;
+  }
+}

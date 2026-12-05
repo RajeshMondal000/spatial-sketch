@@ -25,6 +25,12 @@ import {
   type SpatialPoint,
 } from "./vision/spatialMapping";
 
+import {
+  chooseStereoCaptureFolder,
+  captureStereoPairFiles,
+  type StereoCaptureFolder,
+} from "./vision/stereoCapture";
+
 import { createHandLandmarker, type InferenceDelegate } from "./vision/handLandmarker";
 import "./App.css";
 
@@ -311,6 +317,43 @@ function App() {
   const [physicalPalmSpanCm, setPhysicalPalmSpanCm] = useState(
     savedCalibration.physicalPalmSpanCm
   );
+
+
+  // Adjustable camera preview dimensions.
+  const [primaryPreviewHeight, setPrimaryPreviewHeight] =
+    useState(300);
+
+  const [secondaryPreviewHeight, setSecondaryPreviewHeight] =
+    useState(270);
+
+  // Stereo calibration capture.
+  const stereoFolderRef =
+    useRef<StereoCaptureFolder | null>(null);
+
+  const stereoPairIndexRef = useRef(1);
+
+  const [stereoFolderName, setStereoFolderName] =
+    useState("");
+
+  const [stereoPairCount, setStereoPairCount] =
+    useState(0);
+
+  const [stereoCaptureBusy, setStereoCaptureBusy] =
+    useState(false);
+
+  const [stereoCaptureMessage, setStereoCaptureMessage] =
+    useState("Choose a calibration output folder to begin.");
+
+  // Checkerboard configuration.
+  const [stereoBoardColumns, setStereoBoardColumns] =
+    useState(9);
+
+  const [stereoBoardRows, setStereoBoardRows] =
+    useState(6);
+
+  const [stereoSquareSizeMm, setStereoSquareSizeMm] =
+    useState(25);
+
 
   // Actual camera dimensions.
   const [cameraImageWidth, setCameraImageWidth] = useState(640);
@@ -1374,6 +1417,157 @@ function App() {
     ? calibration.quality.toUpperCase()
     : "NOT CALIBRATED";
 
+
+  const downloadStereoCheckerboard = () => {
+    const columns = Math.max(3, Math.floor(stereoBoardColumns));
+    const rows = Math.max(3, Math.floor(stereoBoardRows));
+    const square = Number(stereoSquareSizeMm);
+
+    if (!Number.isFinite(square) || square <= 0) {
+      setStereoCaptureMessage("Enter a valid square size.");
+      return;
+    }
+
+    const margin = square / 2;
+
+    const width = (columns + 2) * square;
+    const height = (rows + 2) * square;
+
+    let squares = "";
+
+    // A 9 x 6 inner-corner board needs 10 x 7 squares.
+    for (let row = 0; row <= rows; row++) {
+      for (let col = 0; col <= columns; col++) {
+        if ((row + col) % 2 === 0) {
+          const x = margin + col * square;
+          const y = margin + row * square;
+
+          squares += `<rect x="${x}" y="${y}" width="${square}" height="${square}" fill="#000"/>`;
+        }
+      }
+    }
+
+    const svg = `
+    <svg xmlns="http://www.w3.org/2000/svg"
+         width="${width}mm"
+         height="${height}mm"
+         viewBox="0 0 ${width} ${height}">
+      <rect width="${width}" height="${height}" fill="white"/>
+      ${squares}
+    </svg>
+  `;
+
+    const blob = new Blob([svg], {
+      type: "image/svg+xml",
+    });
+
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+
+    anchor.href = url;
+    anchor.download = "spatial-sketch-stereo-checkerboard.svg";
+
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+
+    URL.revokeObjectURL(url);
+  };
+
+
+  const selectStereoCaptureFolder = async () => {
+    try {
+      const folder = await chooseStereoCaptureFolder();
+
+      stereoFolderRef.current = folder;
+      stereoPairIndexRef.current = 1;
+
+      setStereoFolderName(folder.name);
+      setStereoPairCount(0);
+
+      setStereoCaptureMessage(
+        `Output folder selected: ${folder.name}. Ready to capture calibration pairs.`
+      );
+    } catch (cause) {
+      const message =
+        cause instanceof Error
+          ? cause.message
+          : String(cause);
+
+      if (
+        cause instanceof DOMException &&
+        cause.name === "AbortError"
+      ) {
+        return;
+      }
+
+      setStereoCaptureMessage(message);
+    }
+  };
+
+
+  const captureStereoCalibrationPair = async () => {
+    const primaryVideo = videoRef.current;
+    const secondaryVideo = secondaryVideoRef.current;
+    const folder = stereoFolderRef.current;
+
+    if (
+      status !== "running" ||
+      secondaryStatus !== "running"
+    ) {
+      setStereoCaptureMessage(
+        "Both cameras must be running before capturing a stereo pair."
+      );
+      return;
+    }
+
+    if (!primaryVideo || !secondaryVideo || !folder) {
+      setStereoCaptureMessage(
+        "Select an output folder and connect both cameras first."
+      );
+      return;
+    }
+
+    setStereoCaptureBusy(true);
+
+    try {
+      const pairIndex = stereoPairIndexRef.current;
+
+      await captureStereoPairFiles(
+        primaryVideo,
+        secondaryVideo,
+        folder,
+        pairIndex,
+        {
+          innerCornersColumns: stereoBoardColumns,
+          innerCornersRows: stereoBoardRows,
+          squareSizeMm: stereoSquareSizeMm,
+          nominalBaselineMm: Math.hypot(160, 15),
+        }
+      );
+
+      stereoPairIndexRef.current++;
+
+      setStereoPairCount((count) => count + 1);
+
+      setStereoCaptureMessage(
+        `Pair ${pairIndex} saved successfully. Move the checkerboard to another position and capture the next pair.`
+      );
+    } catch (cause) {
+      const message =
+        cause instanceof Error
+          ? cause.message
+          : String(cause);
+
+      setStereoCaptureMessage(message);
+    } finally {
+      setStereoCaptureBusy(false);
+    }
+  };
+
+
+
+
   return (
     <main className="app">
       <header className="topbar">
@@ -1451,7 +1645,13 @@ function App() {
                 }
               </span>
 
-              <div className="camera-stage">
+              <div
+                className="camera-stage"
+                style={{
+                  height: `${primaryPreviewHeight}px`,
+                  flex: "0 0 auto",
+                }}
+              >
                 <video
                   ref={videoRef}
                   autoPlay
@@ -1546,7 +1746,13 @@ function App() {
                   : "No video signal"}
               </span>
 
-              <div className="secondary-camera-stage">
+              <div
+                className="secondary-camera-stage"
+                style={{
+                  height: `${secondaryPreviewHeight}px`,
+                  flex: "0 0 auto",
+                }}
+              >
 
                 <video
                   ref={secondaryVideoRef}
@@ -1611,6 +1817,69 @@ function App() {
 
         {/* RIGHT: Independently scrollable settings */}
         <div className="studio-settings-column">
+
+
+          <section className="camera-layout-settings">
+            <div className="camera-layout-heading">
+              <div>
+                <span className="eyebrow">WORKSPACE DISPLAY</span>
+                <h3>Camera Preview Sizing</h3>
+              </div>
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={() => {
+                  setPrimaryPreviewHeight(300);
+                  setSecondaryPreviewHeight(270);
+                }}
+              >
+                Reset sizes
+              </button>
+            </div>
+
+            <div className="preview-size-control">
+              <div className="preview-size-label">
+                <label htmlFor="primary-preview-size">
+                  Camera 1 · Laptop
+                </label>
+                <strong>{primaryPreviewHeight}px</strong>
+              </div>
+
+              <input
+                id="primary-preview-size"
+                type="range"
+                min="180"
+                max="450"
+                step="10"
+                value={primaryPreviewHeight}
+                onChange={(event) =>
+                  setPrimaryPreviewHeight(Number(event.target.value))
+                }
+              />
+            </div>
+
+            <div className="preview-size-control">
+              <div className="preview-size-label">
+                <label htmlFor="secondary-preview-size">
+                  Camera 2 · Motorola
+                </label>
+                <strong>{secondaryPreviewHeight}px</strong>
+              </div>
+
+              <input
+                id="secondary-preview-size"
+                type="range"
+                min="180"
+                max="450"
+                step="10"
+                value={secondaryPreviewHeight}
+                onChange={(event) =>
+                  setSecondaryPreviewHeight(Number(event.target.value))
+                }
+              />
+            </div>
+          </section>
+
 
           <section className="dual-camera-panel">
             <div className="dual-camera-heading">
@@ -1842,6 +2111,160 @@ function App() {
               </p>
             </div>
           </section>
+
+
+          <section className="calibration-panel stereo-calibration-panel">
+            <div className="calibration-heading">
+              <div>
+                <span className="eyebrow">STAGE 02C / STEREO CALIBRATION</span>
+
+                <h3>Capture Stereo Calibration Pairs</h3>
+
+                <p>
+                  Capture the same stationary checkerboard position
+                  through both cameras. Images are saved locally as
+                  unmirrored PNG files.
+                </p>
+              </div>
+
+              <span className={`detection-pill ${stereoFolderName ? "active" : ""
+                }`}>
+                {stereoFolderName ? "FOLDER READY" : "NOT CONFIGURED"}
+              </span>
+            </div>
+
+            <div className="stereo-board-settings">
+              <div className="calibration-field">
+                <label htmlFor="board-columns">
+                  Inner corner columns
+                </label>
+
+                <input
+                  id="board-columns"
+                  type="number"
+                  min="3"
+                  max="20"
+                  value={stereoBoardColumns}
+                  disabled={stereoPairCount > 0}
+                  onChange={(event) =>
+                    setStereoBoardColumns(
+                      Math.max(3, Math.min(20, Number(event.target.value) || 9))
+                    )
+                  }
+                />
+              </div>
+
+              <div className="calibration-field">
+                <label htmlFor="board-rows">
+                  Inner corner rows
+                </label>
+
+                <input
+                  id="board-rows"
+                  type="number"
+                  min="3"
+                  max="20"
+                  value={stereoBoardRows}
+                  disabled={stereoPairCount > 0}
+                  onChange={(event) =>
+                    setStereoBoardRows(
+                      Math.max(3, Math.min(20, Number(event.target.value) || 6))
+                    )
+                  }
+                />
+              </div>
+
+              <div className="calibration-field">
+                <label htmlFor="board-square-size">
+                  Square size (mm)
+                </label>
+
+                <input
+                  id="board-square-size"
+                  type="number"
+                  min="5"
+                  max="100"
+                  step="0.5"
+                  value={stereoSquareSizeMm}
+                  disabled={stereoPairCount > 0}
+                  onChange={(event) =>
+                    setStereoSquareSizeMm(
+                      Math.max(5, Math.min(100, Number(event.target.value) || 25))
+                    )
+                  }
+                />
+              </div>
+            </div>
+
+            <div className="stereo-capture-actions">
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={downloadStereoCheckerboard}
+              >
+                Download checkerboard
+              </button>
+
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={() => void selectStereoCaptureFolder()}
+              >
+                Choose output folder
+              </button>
+            </div>
+
+            <div className="stereo-pair-status">
+              <div>
+                <span className="eyebrow">CAPTURED IMAGE PAIRS</span>
+                <strong className="metric-value">
+                  {stereoPairCount}
+                </strong>
+                <small className="calibration-status-message">
+                  Recommended: 15–25 diverse pairs
+                </small>
+              </div>
+
+              <button
+                type="button"
+                className="primary-button"
+                onClick={() => void captureStereoCalibrationPair()}
+                disabled={
+                  stereoCaptureBusy ||
+                  status !== "running" ||
+                  secondaryStatus !== "running" ||
+                  !stereoFolderName
+                }
+              >
+                {stereoCaptureBusy
+                  ? "Saving pair..."
+                  : "Capture stereo pair"}
+              </button>
+            </div>
+
+            <div className="technical-note">
+              <strong>Capture instructions</strong>
+
+              <p>
+                Hold the checkerboard stationary and make sure all
+                internal corners are clearly visible in both camera
+                feeds. Capture one pair, then move and rotate the
+                board before capturing another. Use different depths,
+                tilts and positions across the workspace.
+              </p>
+            </div>
+
+            <p className="calibration-status-message">
+              {stereoFolderName
+                ? `Saving to: ${stereoFolderName}`
+                : "Choose an empty output folder first."}
+            </p>
+
+            <p className="calibration-status-message">
+              {stereoCaptureMessage}
+            </p>
+          </section>
+
 
           <div className="diagnostics-panel">
             <div className="panel-heading">
