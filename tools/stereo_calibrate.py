@@ -1,6 +1,8 @@
 
 import argparse
+import csv
 import json
+import math
 import re
 import sys
 from pathlib import Path
@@ -9,62 +11,75 @@ import cv2
 import numpy as np
 
 
-def parse_arguments():
+TRANSFORMS = ("none", "horizontal", "vertical", "both")
+
+
+def parse_args():
     parser = argparse.ArgumentParser(
-        description="SpatialSketch stereo camera calibration"
+        description="Quality-controlled SpatialSketch stereo calibration"
     )
 
-    parser.add_argument(
-        "--input",
-        required=True,
-        help="Folder containing paired checkerboard PNG images",
-    )
+    parser.add_argument("--input", required=True)
+    parser.add_argument("--columns", type=int, default=None)
+    parser.add_argument("--rows", type=int, default=None)
+    parser.add_argument("--square-mm", type=float, default=None)
+    parser.add_argument("--expected-baseline-mm", type=float, default=None)
 
     parser.add_argument(
-        "--columns",
-        type=int,
-        default=None,
-        help="Inner checkerboard corner columns",
-    )
-
-    parser.add_argument(
-        "--rows",
-        type=int,
-        default=None,
-        help="Inner checkerboard corner rows",
-    )
-
-    parser.add_argument(
-        "--square-mm",
+        "--baseline-tolerance",
         type=float,
-        default=None,
-        help="Physical checkerboard square size in millimetres",
+        default=0.35,
+    )
+
+    parser.add_argument("--min-pairs", type=int, default=10)
+
+    parser.add_argument(
+        "--min-corner-spacing",
+        type=float,
+        default=8.0,
     )
 
     parser.add_argument(
-        "--min-pairs",
-        type=int,
-        default=10,
-        help="Minimum valid image pairs",
+        "--min-board-area",
+        type=float,
+        default=0.01,
+    )
+
+    parser.add_argument(
+        "--max-view-error",
+        type=float,
+        default=2.5,
+    )
+
+    parser.add_argument(
+        "--max-pair-error",
+        type=float,
+        default=4.0,
+    )
+
+    parser.add_argument(
+        "--max-stereo-rms",
+        type=float,
+        default=3.0,
+    )
+
+    parser.add_argument(
+        "--camera2-transform",
+        choices=("auto",) + TRANSFORMS,
+        default="auto",
     )
 
     return parser.parse_args()
 
 
-def load_configuration(input_dir, args):
-    config_path = input_dir / "stereo_config.json"
+def read_config(folder, args):
+    config_path = folder / "stereo_config.json"
 
-    config = {}
-
-    if config_path.exists():
-        try:
-            config = json.loads(
-                config_path.read_text(encoding="utf-8")
-            )
-        except (OSError, json.JSONDecodeError) as error:
-            raise RuntimeError(
-                f"Could not read stereo_config.json: {error}"
-            )
+    config = (
+        json.loads(config_path.read_text(encoding="utf-8"))
+        if config_path.exists()
+        else {}
+    )
 
     columns = (
         args.columns
@@ -78,59 +93,79 @@ def load_configuration(input_dir, args):
         else int(config.get("innerCornersRows", 6))
     )
 
-    square_mm = (
+    square = (
         args.square_mm
         if args.square_mm is not None
-        else float(config.get("squareSizeMm", 25))
+        else float(config.get("squareSizeMm", 22))
     )
 
-    if columns < 3 or rows < 3 or square_mm <= 0:
-        raise ValueError("Invalid checkerboard configuration.")
+    baseline = (
+        args.expected_baseline_mm
+        if args.expected_baseline_mm is not None
+        else config.get("nominalBaselineMm")
+    )
 
-    return columns, rows, square_mm, config
+    if columns < 3 or rows < 3 or square <= 0:
+        raise ValueError(
+            "Invalid checkerboard dimensions or square size."
+        )
+
+    if baseline is None or float(baseline) <= 0:
+        raise ValueError(
+            "Set nominalBaselineMm in stereo_config.json "
+            "or pass --expected-baseline-mm."
+        )
+
+    return columns, rows, square, float(baseline), config
 
 
-def find_corners(gray, pattern_size):
-    """
-    Detect the inner checkerboard corners.
+def transform_image(image, mode):
+    transformations = {
+        "none": lambda value: value,
+        "horizontal": lambda value: cv2.flip(value, 1),
+        "vertical": lambda value: cv2.flip(value, 0),
+        "both": lambda value: cv2.flip(value, -1),
+    }
 
-    Prefer findChessboardCornersSB, with classic
-    findChessboardCorners as a fallback.
-    """
+    return transformations[mode](image)
+
+
+def detect_corners(gray, pattern):
+    """Prefer the more robust SB detector, then use classic detection."""
 
     if hasattr(cv2, "findChessboardCornersSB"):
         flags = (
-            getattr(cv2, "CALIB_CB_NORMALIZE_IMAGE", 0)
-            | getattr(cv2, "CALIB_CB_EXHAUSTIVE", 0)
-            | getattr(cv2, "CALIB_CB_ACCURACY", 0)
+            cv2.CALIB_CB_NORMALIZE_IMAGE
+            | cv2.CALIB_CB_EXHAUSTIVE
+            | cv2.CALIB_CB_ACCURACY
         )
 
         try:
-            found, corners = cv2.findChessboardCornersSB(
+            found, points = cv2.findChessboardCornersSB(
                 gray,
-                pattern_size,
+                pattern,
                 flags=flags,
             )
 
-            if found and corners is not None:
-                return True, corners.astype(np.float32)
+            if found and points is not None:
+                return points.astype(np.float32), "SB"
 
         except cv2.error:
             pass
 
-    classic_flags = (
+    flags = (
         cv2.CALIB_CB_ADAPTIVE_THRESH
         | cv2.CALIB_CB_NORMALIZE_IMAGE
     )
 
-    found, corners = cv2.findChessboardCorners(
+    found, points = cv2.findChessboardCorners(
         gray,
-        pattern_size,
-        flags=classic_flags,
+        pattern,
+        flags=flags,
     )
 
-    if not found or corners is None:
-        return False, None
+    if not found or points is None:
+        return None, "failed"
 
     criteria = (
         cv2.TERM_CRITERIA_EPS
@@ -139,75 +174,451 @@ def find_corners(gray, pattern_size):
         0.001,
     )
 
-    corners = cv2.cornerSubPix(
+    points = cv2.cornerSubPix(
         gray,
-        corners,
+        points,
         (11, 11),
         (-1, -1),
         criteria,
     )
 
-    return True, corners.astype(np.float32)
+    return points.astype(np.float32), "classic"
 
 
-def main():
-    args = parse_arguments()
+def corner_metrics(corners, columns, rows, image_size):
+    grid = corners.reshape(rows, columns, 2)
 
-    input_dir = Path(args.input).expanduser().resolve()
+    dx = np.linalg.norm(
+        np.diff(grid, axis=1),
+        axis=2,
+    ).ravel()
 
-    if not input_dir.is_dir():
-        raise SystemExit(
-            f"Input folder does not exist: {input_dir}"
-        )
+    dy = np.linalg.norm(
+        np.diff(grid, axis=0),
+        axis=2,
+    ).ravel()
 
-    columns, rows, square_mm, config = load_configuration(
-        input_dir,
-        args,
+    spacing = np.concatenate((dx, dy))
+
+    area = (
+        np.ptp(grid[:, :, 0])
+        * np.ptp(grid[:, :, 1])
+        / float(image_size[0] * image_size[1])
     )
 
-    pattern_size = (columns, rows)
+    return (
+        float(np.min(spacing)),
+        float(np.median(spacing)),
+        float(area),
+    )
 
-    # Construct checkerboard points in millimetres.
-    object_template = np.zeros(
+
+def make_object_points(columns, rows, square_size):
+    points = np.zeros(
         (rows * columns, 3),
         dtype=np.float32,
     )
 
-    object_template[:, :2] = (
+    points[:, :2] = (
         np.mgrid[0:columns, 0:rows]
         .T.reshape(-1, 2)
-        * square_mm
+        * square_size
     )
 
-    cam1_files = sorted(
-        input_dir.glob("pair_*_cam1.png")
+    return points
+
+
+def reprojection_error(
+    object_points,
+    image_points,
+    rvec,
+    tvec,
+    camera_matrix,
+    distortion,
+):
+    projected, _ = cv2.projectPoints(
+        object_points,
+        rvec,
+        tvec,
+        camera_matrix,
+        distortion,
     )
 
-    if not cam1_files:
-        raise SystemExit(
-            "No pair_*_cam1.png files found."
+    delta = (
+        projected.reshape(-1, 2)
+        - image_points.reshape(-1, 2)
+    )
+
+    return float(
+        np.sqrt(np.mean(np.sum(delta * delta, axis=1)))
+    )
+
+
+def calibrate_camera(
+    samples,
+    key,
+    image_size,
+    object_points,
+    min_pairs,
+    max_view_error,
+):
+    active = list(range(len(samples)))
+    removed = []
+
+    criteria = (
+        cv2.TERM_CRITERIA_EPS
+        + cv2.TERM_CRITERIA_MAX_ITER,
+        150,
+        1e-7,
+    )
+
+    while True:
+        objects = [
+            object_points.copy()
+            for _ in active
+        ]
+
+        images = [
+            samples[index][key]
+            for index in active
+        ]
+
+        rms, matrix, distortion, rvecs, tvecs = (
+            cv2.calibrateCamera(
+                objects,
+                images,
+                image_size,
+                np.eye(3, dtype=np.float64),
+                np.zeros((1, 5), dtype=np.float64),
+                flags=cv2.CALIB_FIX_K3,
+                criteria=criteria,
+            )
         )
 
-    object_points = []
-    image_points_1 = []
-    image_points_2 = []
+        errors = [
+            reprojection_error(
+                object_points,
+                images[j],
+                rvecs[j],
+                tvecs[j],
+                matrix,
+                distortion,
+            )
+            for j in range(len(active))
+        ]
 
+        median_error = float(np.median(errors))
+
+        mad = float(
+            np.median(
+                np.abs(np.asarray(errors) - median_error)
+            )
+        )
+
+        threshold = max(
+            max_view_error,
+            median_error + 3.0 * 1.4826 * mad,
+        )
+
+        worst = int(np.argmax(errors))
+
+        if (
+            errors[worst] > threshold
+            and len(active) > min_pairs
+        ):
+            index = active.pop(worst)
+
+            removed.append({
+                "pairId": samples[index]["id"],
+                "reprojectionPx": errors[worst],
+            })
+
+            continue
+
+        return {
+            "active": active,
+            "removed": removed,
+            "rms": float(rms),
+            "K": matrix,
+            "D": distortion,
+            "errors": errors,
+        }
+
+
+def reorder_corners(corners, columns, rows, order):
+    grid = corners.reshape(rows, columns, 2)
+
+    if order == "rotate180":
+        grid = grid[::-1, ::-1, :]
+
+    return np.ascontiguousarray(
+        grid.reshape(-1, 1, 2)
+    )
+
+
+def pair_stereo_error(
+    sample,
+    object_points,
+    K1,
+    D1,
+    K2,
+    D2,
+    rotation,
+    translation,
+):
+    ok, rv1, tv1 = cv2.solvePnP(
+        object_points,
+        sample["p1"],
+        K1,
+        D1,
+    )
+
+    if not ok:
+        return float("inf")
+
+    projected1, _ = cv2.projectPoints(
+        object_points,
+        rv1,
+        tv1,
+        K1,
+        D1,
+    )
+
+    board_rotation, _ = cv2.Rodrigues(rv1)
+
+    camera2_rotation = rotation @ board_rotation
+
+    camera2_translation = (
+        rotation @ tv1.reshape(3, 1)
+        + translation.reshape(3, 1)
+    )
+
+    rv2, _ = cv2.Rodrigues(camera2_rotation)
+
+    projected2, _ = cv2.projectPoints(
+        object_points,
+        rv2,
+        camera2_translation,
+        K2,
+        D2,
+    )
+
+    delta1 = (
+        projected1.reshape(-1, 2)
+        - sample["p1"].reshape(-1, 2)
+    )
+
+    delta2 = (
+        projected2.reshape(-1, 2)
+        - sample["p2_active"].reshape(-1, 2)
+    )
+
+    squared_errors = np.concatenate((
+        np.sum(delta1 * delta1, axis=1),
+        np.sum(delta2 * delta2, axis=1),
+    ))
+
+    return float(np.sqrt(np.mean(squared_errors)))
+
+
+def fit_stereo(
+    samples,
+    active,
+    K1,
+    D1,
+    K2,
+    D2,
+    image_size,
+    object_points,
+    mode,
+    min_pairs,
+    max_pair_error,
+):
+    current = list(active)
+    removed = []
+
+    criteria = (
+        cv2.TERM_CRITERIA_EPS
+        + cv2.TERM_CRITERIA_MAX_ITER,
+        150,
+        1e-7,
+    )
+
+    flags = (
+        cv2.CALIB_FIX_INTRINSIC
+        if mode == "fixed"
+        else cv2.CALIB_USE_INTRINSIC_GUESS
+    )
+
+    while True:
+        result = cv2.stereoCalibrate(
+            [
+                object_points.copy()
+                for _ in current
+            ],
+            [
+                samples[i]["p1"]
+                for i in current
+            ],
+            [
+                samples[i]["p2_active"]
+                for i in current
+            ],
+            K1.copy(),
+            D1.copy(),
+            K2.copy(),
+            D2.copy(),
+            image_size,
+            criteria=criteria,
+            flags=flags,
+        )
+
+        (
+            rms,
+            camera_matrix1,
+            distortion1,
+            camera_matrix2,
+            distortion2,
+            rotation,
+            translation,
+            essential,
+            fundamental,
+        ) = result
+
+        errors = [
+            pair_stereo_error(
+                samples[i],
+                object_points,
+                camera_matrix1,
+                distortion1,
+                camera_matrix2,
+                distortion2,
+                rotation,
+                translation,
+            )
+            for i in current
+        ]
+
+        median_error = float(np.median(errors))
+
+        spread = float(
+            np.median(
+                np.abs(np.asarray(errors) - median_error)
+            )
+        )
+
+        threshold = max(
+            max_pair_error,
+            median_error + 3.0 * 1.4826 * spread,
+        )
+
+        worst = int(np.argmax(errors))
+
+        if (
+            errors[worst] > threshold
+            and len(current) > min_pairs
+        ):
+            index = current.pop(worst)
+
+            removed.append({
+                "pairId": samples[index]["id"],
+                "reprojectionPx": errors[worst],
+            })
+
+            continue
+
+        return {
+            "active": current,
+            "removed": removed,
+            "rms": float(rms),
+            "K1": camera_matrix1,
+            "D1": distortion1,
+            "K2": camera_matrix2,
+            "D2": distortion2,
+            "R": rotation,
+            "T": translation,
+            "E": essential,
+            "F": fundamental,
+            "medianPairError": median_error,
+            "maxPairError": float(max(errors)),
+        }
+
+
+def fov_degrees(width, focal):
+    return float(
+        np.degrees(
+            2.0 * np.arctan(width / (2.0 * focal))
+        )
+    )
+
+
+def euler_xyz(rotation):
+    sy = math.sqrt(
+        rotation[0, 0] ** 2
+        + rotation[1, 0] ** 2
+    )
+
+    if sy >= 1e-6:
+        angles = (
+            math.atan2(rotation[2, 1], rotation[2, 2]),
+            math.atan2(-rotation[2, 0], sy),
+            math.atan2(rotation[1, 0], rotation[0, 0]),
+        )
+    else:
+        angles = (
+            math.atan2(-rotation[1, 2], rotation[1, 1]),
+            math.atan2(-rotation[2, 0], sy),
+            0.0,
+        )
+
+    return [
+        float(np.degrees(value))
+        for value in angles
+    ]
+
+
+def json_safe(value):
+    if isinstance(value, dict):
+        return {
+            str(key): json_safe(item)
+            for key, item in value.items()
+        }
+
+    if isinstance(value, (list, tuple)):
+        return [json_safe(item) for item in value]
+
+    if isinstance(value, np.ndarray):
+        return value.tolist()
+
+    if isinstance(value, np.integer):
+        return int(value)
+
+    if isinstance(value, np.floating):
+        return float(value)
+
+    return value
+
+
+def load_pair_set(
+    folder,
+    transform,
+    columns,
+    rows,
+    min_spacing,
+    min_area,
+    diagnostics,
+):
     image_size = None
+    samples = []
 
-    used_pairs = []
-    skipped_pairs = []
+    pattern = (columns, rows)
 
-    print("\nSpatialSketch Stereo Calibration")
-    print("--------------------------------")
-    print(f"Input folder: {input_dir}")
-    print(f"Board inner corners: {columns} × {rows}")
-    print(f"Square size: {square_mm:.2f} mm")
-    print()
-
-    for cam1_file in cam1_files:
+    for file1 in sorted(
+        folder.glob("pair_*_cam1.png")
+    ):
         match = re.fullmatch(
             r"pair_(\d+)_cam1",
-            cam1_file.stem,
+            file1.stem,
         )
 
         if not match:
@@ -215,233 +626,550 @@ def main():
 
         pair_id = match.group(1)
 
-        cam2_file = input_dir / f"pair_{pair_id}_cam2.png"
+        file2 = folder / f"pair_{pair_id}_cam2.png"
 
-        if not cam2_file.exists():
-            skipped_pairs.append(pair_id)
-            print(f"[SKIP] Pair {pair_id}: Camera 2 image missing")
-            continue
-
-        image_1 = cv2.imread(
-            str(cam1_file),
-            cv2.IMREAD_COLOR,
+        image1 = cv2.imread(str(file1))
+        image2_raw = (
+            cv2.imread(str(file2))
+            if file2.exists()
+            else None
         )
 
-        image_2 = cv2.imread(
-            str(cam2_file),
-            cv2.IMREAD_COLOR,
-        )
-
-        if image_1 is None or image_2 is None:
-            skipped_pairs.append(pair_id)
-            print(f"[SKIP] Pair {pair_id}: Image could not be read")
+        if image1 is None or image2_raw is None:
+            diagnostics.append({
+                "pairId": pair_id,
+                "transform": transform,
+                "accepted": False,
+                "reason": "missing or unreadable image",
+            })
             continue
 
-        if image_1.shape[:2] != image_2.shape[:2]:
-            skipped_pairs.append(pair_id)
-            print(
-                f"[SKIP] Pair {pair_id}: Camera resolutions differ"
-            )
+        image2 = transform_image(image2_raw, transform)
+
+        if image1.shape[:2] != image2.shape[:2]:
+            diagnostics.append({
+                "pairId": pair_id,
+                "transform": transform,
+                "accepted": False,
+                "reason": "different image dimensions",
+            })
             continue
 
-        height, width = image_1.shape[:2]
+        height, width = image1.shape[:2]
         current_size = (width, height)
 
         if image_size is None:
             image_size = current_size
-
-        elif current_size != image_size:
-            skipped_pairs.append(pair_id)
-            print(
-                f"[SKIP] Pair {pair_id}: Inconsistent image size"
-            )
+        elif image_size != current_size:
+            diagnostics.append({
+                "pairId": pair_id,
+                "transform": transform,
+                "accepted": False,
+                "reason": "inconsistent image dimensions",
+            })
             continue
 
-        gray_1 = cv2.cvtColor(
-            image_1,
-            cv2.COLOR_BGR2GRAY,
+        points1, method1 = detect_corners(
+            cv2.cvtColor(image1, cv2.COLOR_BGR2GRAY),
+            pattern,
         )
 
-        gray_2 = cv2.cvtColor(
-            image_2,
-            cv2.COLOR_BGR2GRAY,
+        points2, method2 = detect_corners(
+            cv2.cvtColor(image2, cv2.COLOR_BGR2GRAY),
+            pattern,
         )
 
-        found_1, corners_1 = find_corners(
-            gray_1,
-            pattern_size,
-        )
-
-        found_2, corners_2 = find_corners(
-            gray_2,
-            pattern_size,
-        )
-
-        if not found_1 or not found_2:
-            skipped_pairs.append(pair_id)
-            print(
-                f"[SKIP] Pair {pair_id}: Checkerboard not detected in both cameras"
-            )
+        if points1 is None or points2 is None:
+            diagnostics.append({
+                "pairId": pair_id,
+                "transform": transform,
+                "accepted": False,
+                "reason": "board not found in both cameras",
+                "cam1Method": method1,
+                "cam2Method": method2,
+            })
             continue
 
-        object_points.append(
-            object_template.copy()
+        q1 = corner_metrics(
+            points1, columns, rows, current_size
         )
 
-        image_points_1.append(corners_1)
-        image_points_2.append(corners_2)
+        q2 = corner_metrics(
+            points2, columns, rows, current_size
+        )
 
-        used_pairs.append(pair_id)
+        minimum_spacing = min(q1[0], q2[0])
+        minimum_area = min(q1[2], q2[2])
 
-        print(f"[OK] Pair {pair_id}")
+        reasons = []
 
-    print()
-    print(f"Valid pairs: {len(used_pairs)}")
-    print(f"Skipped pairs: {len(skipped_pairs)}")
+        if minimum_spacing < min_spacing:
+            reasons.append(
+                f"minimum corner spacing {minimum_spacing:.2f}px "
+                f"< {min_spacing:.2f}px"
+            )
 
-    if len(used_pairs) < args.min_pairs:
+        if minimum_area < min_area:
+            reasons.append(
+                f"board area ratio {minimum_area:.4f} "
+                f"< {min_area:.4f}"
+            )
+
+        accepted = not reasons
+
+        diagnostics.append({
+            "pairId": pair_id,
+            "transform": transform,
+            "accepted": accepted,
+            "reason": "; ".join(reasons),
+            "cam1Method": method1,
+            "cam2Method": method2,
+            "cam1MinSpacingPx": q1[0],
+            "cam2MinSpacingPx": q2[0],
+            "cam1MedianSpacingPx": q1[1],
+            "cam2MedianSpacingPx": q2[1],
+            "cam1BoardAreaRatio": q1[2],
+            "cam2BoardAreaRatio": q2[2],
+        })
+
+        if accepted:
+            samples.append({
+                "id": pair_id,
+                "p1": points1,
+                "p2": points2,
+            })
+
+    return samples, image_size
+
+
+def write_diagnostics(
+    folder,
+    pair_rows,
+    candidate_rows,
+    configuration,
+    status,
+    selected=None,
+):
+    report = {
+        "status": status,
+        "configuration": configuration,
+        "selectedCandidate": selected,
+        "candidates": candidate_rows,
+        "pairDiagnostics": pair_rows,
+    }
+
+    (folder / "stereo_calibration_diagnostics.json").write_text(
+        json.dumps(json_safe(report), indent=2),
+        encoding="utf-8",
+    )
+
+    csv_path = folder / "stereo_pair_diagnostics.csv"
+
+    keys = list(dict.fromkeys(
+        key
+        for row in pair_rows
+        for key in row.keys()
+    ))
+
+    if not keys:
+        keys = ["pairId", "accepted", "reason"]
+
+    with csv_path.open(
+        "w",
+        newline="",
+        encoding="utf-8",
+    ) as handle:
+        writer = csv.DictWriter(
+            handle,
+            fieldnames=keys,
+        )
+
+        writer.writeheader()
+        writer.writerows(pair_rows)
+
+
+def main():
+    args = parse_args()
+
+    folder = Path(args.input).expanduser().resolve()
+
+    if not folder.is_dir():
         raise SystemExit(
-            f"Need at least {args.min_pairs} valid pairs. "
-            "Capture more diverse checkerboard positions."
+            f"Input folder does not exist: {folder}"
         )
 
-    criteria = (
-        cv2.TERM_CRITERIA_EPS
-        + cv2.TERM_CRITERIA_MAX_ITER,
-        100,
-        1e-6,
+    columns, rows, square, expected_baseline, config = (
+        read_config(folder, args)
     )
 
-    print("\nCalibrating Camera 1...")
+    object_points = make_object_points(
+        columns,
+        rows,
+        square,
+    )
 
-    rms_1, camera_matrix_1, distortion_1, _, _ = (
-        cv2.calibrateCamera(
-            object_points,
-            image_points_1,
+    transforms = (
+        list(TRANSFORMS)
+        if args.camera2_transform == "auto"
+        else [args.camera2_transform]
+    )
+
+    pair_diagnostics = []
+    candidates = []
+
+    print("\nSpatialSketch Stereo Calibration — Quality Controlled")
+    print("----------------------------------------------------")
+    print(
+        f"Checkerboard: {columns} × {rows} inner corners "
+        f"| square: {square:.2f} mm"
+    )
+    print(f"Expected baseline: {expected_baseline:.2f} mm")
+    print(
+        f"Corner spacing threshold: "
+        f"{args.min_corner_spacing:.1f} px"
+    )
+    print(
+        f"Minimum board area ratio: "
+        f"{args.min_board_area:.3f}"
+    )
+
+    for transform in transforms:
+        samples, image_size = load_pair_set(
+            folder,
+            transform,
+            columns,
+            rows,
+            args.min_corner_spacing,
+            args.min_board_area,
+            pair_diagnostics,
+        )
+
+        print(
+            f"\nCamera 2 transform={transform}: "
+            f"{len(samples)} quality-approved pairs"
+        )
+
+        if (
+            image_size is None
+            or len(samples) < args.min_pairs
+        ):
+            candidates.append({
+                "transform": transform,
+                "status": "insufficient_quality_pairs",
+                "pairCount": len(samples),
+            })
+            continue
+
+        camera1 = calibrate_camera(
+            samples,
+            "p1",
             image_size,
-            None,
-            None,
-        )
-    )
-
-    print("Calibrating Camera 2...")
-
-    rms_2, camera_matrix_2, distortion_2, _, _ = (
-        cv2.calibrateCamera(
             object_points,
-            image_points_2,
-            image_size,
-            None,
-            None,
+            args.min_pairs,
+            args.max_view_error,
         )
-    )
 
-    print("Calibrating stereo geometry...")
-
-    stereo_rms, camera_matrix_1, distortion_1, camera_matrix_2, distortion_2, rotation, translation, essential, fundamental = (
-        cv2.stereoCalibrate(
+        camera2 = calibrate_camera(
+            samples,
+            "p2",
+            image_size,
             object_points,
-            image_points_1,
-            image_points_2,
-            camera_matrix_1,
-            distortion_1,
-            camera_matrix_2,
-            distortion_2,
-            image_size,
-            criteria=criteria,
-            flags=cv2.CALIB_FIX_INTRINSIC,
+            args.min_pairs,
+            args.max_view_error,
         )
+
+        common = sorted(
+            set(camera1["active"])
+            & set(camera2["active"])
+        )
+
+        if len(common) < args.min_pairs:
+            candidates.append({
+                "transform": transform,
+                "status": "insufficient_intrinsic_inliers",
+                "pairCount": len(common),
+            })
+            continue
+
+        for order in ("normal", "rotate180"):
+            # A symmetric checkerboard can produce a 180-degree
+            # corner-order ambiguity. Test both correspondences.
+            for sample in samples:
+                sample["p2_active"] = reorder_corners(
+                    sample["p2"],
+                    columns,
+                    rows,
+                    order,
+                )
+
+            for mode in ("fixed", "joint"):
+                try:
+                    fit = fit_stereo(
+                        samples,
+                        common,
+                        camera1["K"],
+                        camera1["D"],
+                        camera2["K"],
+                        camera2["D"],
+                        image_size,
+                        object_points,
+                        mode,
+                        args.min_pairs,
+                        args.max_pair_error,
+                    )
+
+                except cv2.error as error:
+                    candidates.append({
+                        "transform": transform,
+                        "cornerOrder": order,
+                        "mode": mode,
+                        "status": "opencv_error",
+                        "error": str(error),
+                    })
+                    continue
+
+                baseline = float(
+                    np.linalg.norm(fit["T"])
+                )
+
+                baseline_delta = (
+                    abs(baseline - expected_baseline)
+                    / expected_baseline
+                )
+
+                hfov1 = fov_degrees(
+                    image_size[0],
+                    fit["K1"][0, 0],
+                )
+
+                hfov2 = fov_degrees(
+                    image_size[0],
+                    fit["K2"][0, 0],
+                )
+
+                passed = (
+                    baseline_delta <= args.baseline_tolerance
+                    and fit["rms"] <= args.max_stereo_rms
+                    and fit["medianPairError"] <= args.max_pair_error
+                )
+
+                summary = {
+                    "transform": transform,
+                    "cornerOrder": order,
+                    "mode": mode,
+                    "status": (
+                        "passed"
+                        if passed
+                        else "failed_quality_gate"
+                    ),
+                    "baselineMm": baseline,
+                    "expectedBaselineMm": expected_baseline,
+                    "baselineRelativeError": baseline_delta,
+                    "stereoRmsPx": fit["rms"],
+                    "medianPairReprojectionPx": fit["medianPairError"],
+                    "maxPairReprojectionPx": fit["maxPairError"],
+                    "camera1RmsPx": camera1["rms"],
+                    "camera2RmsPx": camera2["rms"],
+                    "camera1FxPx": float(fit["K1"][0, 0]),
+                    "camera2FxPx": float(fit["K2"][0, 0]),
+                    "camera1HorizontalFovDeg": hfov1,
+                    "camera2HorizontalFovDeg": hfov2,
+                    "rotationEulerDeg": euler_xyz(fit["R"]),
+                    "retainedPairIds": [
+                        samples[i]["id"]
+                        for i in fit["active"]
+                    ],
+                    "removedStereoOutliers": fit["removed"],
+                    "removedCamera1Views": camera1["removed"],
+                    "removedCamera2Views": camera2["removed"],
+                    "fit": fit,
+                    "samples": samples,
+                    "imageSize": image_size,
+                    "camera1": camera1,
+                    "camera2": camera2,
+                }
+
+                candidates.append(summary)
+
+                print(
+                    f"  {order:8s} {mode:5s}: "
+                    f"baseline={baseline:.1f} mm, "
+                    f"stereo RMS={fit['rms']:.3f}px, "
+                    f"pair median={fit['medianPairError']:.3f}px, "
+                    f"{'PASS' if passed else 'FAIL'}"
+                )
+
+    fitted = [
+        candidate
+        for candidate in candidates
+        if "fit" in candidate
+    ]
+
+    passing = [
+        candidate
+        for candidate in fitted
+        if candidate["status"] == "passed"
+    ]
+
+    candidate_summaries = [
+        {
+            key: value
+            for key, value in candidate.items()
+            if key not in (
+                "fit",
+                "samples",
+                "camera1",
+                "camera2",
+            )
+        }
+        for candidate in candidates
+    ]
+
+    config_report = {
+        "innerCornersColumns": columns,
+        "innerCornersRows": rows,
+        "squareSizeMm": square,
+        "expectedBaselineMm": expected_baseline,
+        "minCornerSpacingPx": args.min_corner_spacing,
+        "minBoardAreaRatio": args.min_board_area,
+        "maxStereoRmsPx": args.max_stereo_rms,
+        "baselineTolerance": args.baseline_tolerance,
+    }
+
+    if not fitted:
+        write_diagnostics(
+            folder,
+            pair_diagnostics,
+            candidate_summaries,
+            config_report,
+            "failed_no_candidate",
+        )
+
+        raise SystemExit(
+            "No candidate could be fitted. See "
+            "stereo_calibration_diagnostics.json and "
+            "stereo_pair_diagnostics.csv."
+        )
+
+    best = min(
+        passing if passing else fitted,
+        key=lambda candidate: (
+            candidate["baselineRelativeError"],
+            candidate["stereoRmsPx"],
+            candidate["medianPairReprojectionPx"],
+        ),
     )
 
-    print("Calculating rectification parameters...")
+    selected_summary = {
+        key: value
+        for key, value in best.items()
+        if key not in (
+            "fit",
+            "samples",
+            "camera1",
+            "camera2",
+        )
+    }
+
+    write_diagnostics(
+        folder,
+        pair_diagnostics,
+        candidate_summaries,
+        config_report,
+        "passed" if passing else "failed_quality_gate",
+        selected_summary,
+    )
+
+    if not passing:
+        print("\nNO CALIBRATION PASSED THE QUALITY GATES.")
+        print(
+            f"Best baseline: {best['baselineMm']:.2f} mm "
+            f"(expected {expected_baseline:.2f} mm)"
+        )
+        print(
+            f"Best stereo RMS: {best['stereoRmsPx']:.3f} px"
+        )
+        print(
+            f"Best median pair error: "
+            f"{best['medianPairReprojectionPx']:.3f} px"
+        )
+        print(
+            "No new final calibration files were written. "
+            "Do not use any old calibration output."
+        )
+
+        raise SystemExit(2)
+
+    fit = best["fit"]
+    width, height = best["imageSize"]
 
     R1, R2, P1, P2, Q, roi1, roi2 = cv2.stereoRectify(
-        camera_matrix_1,
-        distortion_1,
-        camera_matrix_2,
-        distortion_2,
-        image_size,
-        rotation,
-        translation,
+        fit["K1"],
+        fit["D1"],
+        fit["K2"],
+        fit["D2"],
+        (width, height),
+        fit["R"],
+        fit["T"],
         flags=cv2.CALIB_ZERO_DISPARITY,
         alpha=0,
     )
 
-    baseline_mm = float(
-        np.linalg.norm(translation)
-    )
-
-    fx1 = float(camera_matrix_1[0, 0])
-    fy1 = float(camera_matrix_1[1, 1])
-
-    fx2 = float(camera_matrix_2[0, 0])
-    fy2 = float(camera_matrix_2[1, 1])
-
-    output_npz = input_dir / "stereo_calibration.npz"
-    output_json = input_dir / "stereo_calibration.json"
-
     np.savez_compressed(
-        output_npz,
-
-        cameraMatrix1=camera_matrix_1,
-        distCoeffs1=distortion_1,
-
-        cameraMatrix2=camera_matrix_2,
-        distCoeffs2=distortion_2,
-
-        R=rotation,
-        T=translation,
-        E=essential,
-        F=fundamental,
-
+        folder / "stereo_calibration.npz",
+        cameraMatrix1=fit["K1"],
+        distCoeffs1=fit["D1"],
+        cameraMatrix2=fit["K2"],
+        distCoeffs2=fit["D2"],
+        R=fit["R"],
+        T=fit["T"],
+        E=fit["E"],
+        F=fit["F"],
         R1=R1,
         R2=R2,
-
         P1=P1,
         P2=P2,
         Q=Q,
-
-        imageSize=np.array(image_size),
-
+        imageSize=np.array((width, height)),
         roi1=np.array(roi1),
         roi2=np.array(roi2),
+        camera2Transform=np.array(best["transform"]),
+        camera2CornerOrder=np.array(best["cornerOrder"]),
     )
 
     result = {
-        "imageWidth": image_size[0],
-        "imageHeight": image_size[1],
-
+        "status": "validated",
+        "imageWidth": width,
+        "imageHeight": height,
         "board": {
             "innerCornersColumns": columns,
             "innerCornersRows": rows,
-            "squareSizeMm": square_mm,
+            "squareSizeMm": square,
         },
-
         "camera1": {
-            "cameraMatrix": camera_matrix_1.tolist(),
-            "distortionCoefficients": distortion_1.tolist(),
-            "fx": fx1,
-            "fy": fy1,
-            "rms": float(rms_1),
+            "cameraMatrix": fit["K1"].tolist(),
+            "distortionCoefficients": fit["D1"].tolist(),
+            "fx": float(fit["K1"][0, 0]),
+            "fy": float(fit["K1"][1, 1]),
+            "rms": best["camera1RmsPx"],
         },
-
         "camera2": {
-            "cameraMatrix": camera_matrix_2.tolist(),
-            "distortionCoefficients": distortion_2.tolist(),
-            "fx": fx2,
-            "fy": fy2,
-            "rms": float(rms_2),
+            "cameraMatrix": fit["K2"].tolist(),
+            "distortionCoefficients": fit["D2"].tolist(),
+            "fx": float(fit["K2"][0, 0]),
+            "fy": float(fit["K2"][1, 1]),
+            "rms": best["camera2RmsPx"],
         },
-
         "stereo": {
-            "rotation": rotation.tolist(),
-            "translationMm": translation.tolist(),
-            "essentialMatrix": essential.tolist(),
-            "fundamentalMatrix": fundamental.tolist(),
-            "baselineMm": baseline_mm,
-            "rms": float(stereo_rms),
+            "rotation": fit["R"].tolist(),
+            "translationMm": fit["T"].tolist(),
+            "baselineMm": best["baselineMm"],
+            "rms": best["stereoRmsPx"],
+            "medianPairReprojectionPx": best["medianPairReprojectionPx"],
+            "rotationEulerDeg": best["rotationEulerDeg"],
         },
-
+        "camera2ImageTransform": best["transform"],
+        "camera2CornerOrder": best["cornerOrder"],
         "rectification": {
             "R1": R1.tolist(),
             "R2": R2.tolist(),
@@ -451,39 +1179,40 @@ def main():
             "validRoi1": list(roi1),
             "validRoi2": list(roi2),
         },
-
         "capture": {
-            "validPairs": len(used_pairs),
-            "skippedPairs": skipped_pairs,
-            "usedPairIds": used_pairs,
+            "validPairs": len(best["retainedPairIds"]),
+            "usedPairIds": best["retainedPairIds"],
+            "removedStereoOutliers": best["removedStereoOutliers"],
         },
-
-        "nominalBaselineMm": config.get(
-            "nominalBaselineMm",
-            160.7,
-        ),
+        "nominalBaselineMm": expected_baseline,
     }
 
-    output_json.write_text(
-        json.dumps(result, indent=2),
+    (folder / "stereo_calibration.json").write_text(
+        json.dumps(json_safe(result), indent=2),
         encoding="utf-8",
     )
 
-    print("\nCalibration completed.")
-    print("----------------------")
-    print(f"Image size: {image_size}")
-    print(f"Camera 1 RMS: {rms_1:.4f} px")
-    print(f"Camera 2 RMS: {rms_2:.4f} px")
-    print(f"Stereo RMS: {stereo_rms:.4f} px")
-    print(f"Estimated baseline: {baseline_mm:.2f} mm")
-    print()
-    print(f"NPZ output: {output_npz}")
-    print(f"JSON output: {output_json}")
+    print("\nSTEREO CALIBRATION PASSED")
+    print("-------------------------")
+    print(f"Camera 1 RMS: {best['camera1RmsPx']:.3f} px")
+    print(f"Camera 2 RMS: {best['camera2RmsPx']:.3f} px")
+    print(f"Stereo RMS: {best['stereoRmsPx']:.3f} px")
+    print(
+        "Median pair reprojection error: "
+        f"{best['medianPairReprojectionPx']:.3f} px"
+    )
+    print(f"Baseline: {best['baselineMm']:.2f} mm")
+    print(
+        f"Camera 2 transform: {best['transform']}; "
+        f"corner order: {best['cornerOrder']}"
+    )
+    print(f"Retained pairs: {len(best['retainedPairIds'])}")
+    print("Wrote stereo_calibration.npz and stereo_calibration.json")
 
 
 if __name__ == "__main__":
     try:
         main()
-    except (ValueError, cv2.error) as error:
+    except (ValueError, RuntimeError, cv2.error) as error:
         print(f"\nCalibration error: {error}")
         sys.exit(1)

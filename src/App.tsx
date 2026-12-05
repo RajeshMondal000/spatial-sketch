@@ -352,7 +352,7 @@ function App() {
     useState(6);
 
   const [stereoSquareSizeMm, setStereoSquareSizeMm] =
-    useState(25);
+    useState(22);
 
 
   // Actual camera dimensions.
