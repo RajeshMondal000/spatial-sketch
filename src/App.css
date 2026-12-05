@@ -658,6 +658,10 @@ button:disabled {
 
 /* LEFT COLUMN */
 
+
+
+/* Dual camera workspace layout */
+
 .studio-camera-column {
   position: sticky;
   top: 16px;
@@ -666,27 +670,100 @@ button:disabled {
   min-width: 0;
 }
 
-.studio-camera-column .camera-panel {
+.studio-camera-stack {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
+
+  width: 100%;
   height: 100%;
   min-height: 0;
+}
+
+.studio-camera-stack>.camera-panel {
+  height: auto;
+  min-height: 0;
+  min-width: 0;
+
   display: flex;
   flex-direction: column;
   overflow: hidden;
+}
+
+.studio-camera-stack .panel-heading,
+.secondary-feed-heading {
+  flex-shrink: 0;
+}
+
+.studio-camera-stack .camera-stage {
+  flex: 1;
+  min-height: 0;
+  aspect-ratio: auto;
+}
+
+.studio-camera-stack .camera-controls {
+  flex-shrink: 0;
+}
+
+.secondary-camera-panel .secondary-feed-container {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  margin-top: 0;
+}
+
+.secondary-camera-panel .secondary-camera-stage {
+  flex: 1;
+  min-height: 0;
+  aspect-ratio: auto;
+}
+
+.secondary-camera-video,
+.secondary-landmark-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.secondary-landmark-canvas {
+  pointer-events: none;
+}
+
+.secondary-feed-status {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+
+  padding-top: 10px;
+  color: #91a1b6;
+  font-size: 10px;
+  flex-shrink: 0;
+}
+
+.camera-mirror-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #aabbd0;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.camera-mirror-toggle input {
+  accent-color: #0ea5e9;
 }
 
 .studio-camera-column .panel-heading {
   flex-shrink: 0;
 }
 
-.studio-camera-column .camera-stage {
-  flex: 1;
-  min-height: 250px;
-  aspect-ratio: auto;
-}
 
-.studio-camera-column .camera-controls {
-  flex-shrink: 0;
-}
+
+
 
 /* RIGHT COLUMN */
 
@@ -731,6 +808,7 @@ button:disabled {
 
 /* RESPONSIVE FALLBACK */
 
+
 @media (max-width: 900px) {
   .studio-layout {
     grid-template-columns: 1fr;
@@ -743,12 +821,28 @@ button:disabled {
     height: auto;
   }
 
-  .studio-camera-column .camera-panel {
+  .studio-camera-stack {
     height: auto;
+    grid-template-rows: auto;
   }
 
-  .studio-camera-column .camera-stage {
+  .studio-camera-stack>.camera-panel {
+    height: auto;
+    min-height: 320px;
+  }
+
+  .studio-camera-stack .camera-stage {
     aspect-ratio: 4 / 3;
+    flex: none;
+    min-height: 0;
+  }
+
+  .secondary-camera-panel .secondary-feed-container {
+    flex: none;
+  }
+
+  .secondary-camera-panel .secondary-camera-stage {
+    aspect-ratio: 16 / 9;
     flex: none;
     min-height: 0;
   }

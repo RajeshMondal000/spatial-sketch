@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { NormalizedLandmark } from "@mediapipe/tasks-vision";
+import type {
+  NormalizedLandmark,
+  HandLandmarker,
+} from "@mediapipe/tasks-vision";
 
 import {
   buildDepthCalibration,
@@ -70,6 +73,7 @@ interface CameraStreamMetrics {
   reportedFps: number | null;
   observedFps: number;
   frameArrivalGapMs: number | null;
+  inferenceFps: number;
 }
 
 const INITIAL_CAMERA_METRICS: CameraStreamMetrics = {
@@ -77,6 +81,7 @@ const INITIAL_CAMERA_METRICS: CameraStreamMetrics = {
   height: 0,
   reportedFps: null,
   observedFps: 0,
+  inferenceFps: 0,
   frameArrivalGapMs: null,
 };
 
@@ -220,6 +225,12 @@ function App() {
   // Secondary camera: DroidCam virtual webcam.
   const secondaryVideoRef = useRef<HTMLVideoElement>(null);
 
+  const secondaryLandmarkCanvasRef =
+    useRef<HTMLCanvasElement>(null);
+
+  const secondaryLandmarkerRef =
+    useRef<HandLandmarker | null>(null);
+
   const secondaryStreamRef = useRef<MediaStream | null>(null);
 
   const secondaryRafRef = useRef<number | null>(null);
@@ -273,6 +284,18 @@ function App() {
 
   const [secondaryMetrics, setSecondaryMetrics] =
     useState<CameraStreamMetrics>(INITIAL_CAMERA_METRICS);
+
+  // Phone preview correction.
+  // This only changes the visual preview, not raw video pixels.
+  const [secondaryPreviewMirrored, setSecondaryPreviewMirrored] =
+    useState(true);
+
+  // Independent second-camera hand detection.
+  const [secondaryHandDetected, setSecondaryHandDetected] =
+    useState(false);
+
+  const [secondaryDelegate, setSecondaryDelegate] =
+    useState<InferenceDelegate | null>(null);
 
 
   const [debug, setDebug] = useState(INITIAL_DEBUG);
@@ -365,27 +388,22 @@ function App() {
   }, [primaryCameraId]);
 
   useEffect(() => {
-    const initialRefresh = window.setTimeout(() => {
-      void refreshCameraDevices();
-    }, 0);
+  const handleDeviceChange = () => {
+    void refreshCameraDevices();
+  };
 
-    const handleDeviceChange = () => {
-      void refreshCameraDevices();
-    };
+  navigator.mediaDevices?.addEventListener(
+    "devicechange",
+    handleDeviceChange
+  );
 
-    navigator.mediaDevices?.addEventListener(
+  return () => {
+    navigator.mediaDevices?.removeEventListener(
       "devicechange",
       handleDeviceChange
     );
-
-    return () => {
-      window.clearTimeout(initialRefresh);
-      navigator.mediaDevices?.removeEventListener(
-        "devicechange",
-        handleDeviceChange
-      );
-    };
-  }, [refreshCameraDevices]);
+  };
+}, [refreshCameraDevices]);
 
 
   const fovRef = useRef(65);
@@ -568,6 +586,7 @@ function App() {
   }, []);
 
 
+
   const stopSecondaryCamera = useCallback(() => {
     if (secondaryRafRef.current !== null) {
       cancelAnimationFrame(secondaryRafRef.current);
@@ -575,25 +594,36 @@ function App() {
     }
 
     const previousStream = secondaryStreamRef.current;
-
     secondaryStreamRef.current = null;
 
-    previousStream
-      ?.getTracks()
-      .forEach((track) => track.stop());
+    secondaryLandmarkerRef.current?.close();
+    secondaryLandmarkerRef.current = null;
+
+    previousStream?.getTracks().forEach((track) => track.stop());
 
     if (secondaryVideoRef.current) {
       secondaryVideoRef.current.pause();
       secondaryVideoRef.current.srcObject = null;
     }
 
+    if (secondaryLandmarkCanvasRef.current) {
+      const ctx = secondaryLandmarkCanvasRef.current.getContext("2d");
+      const canvas = secondaryLandmarkCanvasRef.current;
+
+      ctx?.clearRect(0, 0, canvas.width, canvas.height);
+    }
+
     secondaryLatestFrameAtRef.current = null;
 
     setSecondaryCameraLabel("");
     setSecondaryMetrics(INITIAL_CAMERA_METRICS);
+    setSecondaryDelegate(null);
+    setSecondaryHandDetected(false);
     setSecondaryError("");
     setSecondaryStatus("idle");
   }, []);
+
+
 
 
   const startSecondaryCamera = useCallback(async () => {
@@ -611,7 +641,6 @@ function App() {
         throw new Error("Select the secondary camera first.");
       }
 
-      // Prevent opening the same physical device twice.
       if (
         secondaryCameraId === primaryCameraId ||
         secondaryCameraId === primaryActiveDeviceIdRef.current
@@ -621,28 +650,15 @@ function App() {
         );
       }
 
-      if (!navigator.mediaDevices?.getUserMedia) {
-        throw new Error("Camera access is unavailable.");
-      }
-
       setSecondaryStatus("starting");
 
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: false,
         video: {
-          deviceId: {
-            exact: secondaryCameraId,
-          },
-          width: {
-            ideal: 640,
-          },
-          height: {
-            ideal: 480,
-          },
-          frameRate: {
-            ideal: 30,
-            max: 30,
-          },
+          deviceId: { exact: secondaryCameraId },
+          width: { ideal: 640 },
+          height: { ideal: 480 },
+          frameRate: { ideal: 30, max: 30 },
         },
       });
 
@@ -655,33 +671,54 @@ function App() {
       }
 
       video.srcObject = stream;
-
       await video.play();
 
       const track = stream.getVideoTracks()[0];
       const settings = track.getSettings();
 
-      setSecondaryCameraLabel(
-        track.label || "Secondary camera"
-      );
+      // Camera 2 prefers CPU to avoid competing with Camera 1 GPU inference.
+      const initialized = await createHandLandmarker("CPU");
+
+      secondaryLandmarkerRef.current = initialized.landmarker;
+      setSecondaryDelegate(initialized.delegate);
+
+      const width = video.videoWidth || settings.width || 640;
+      const height = video.videoHeight || settings.height || 480;
+
+      const canvas = secondaryLandmarkCanvasRef.current;
+
+      if (canvas) {
+        canvas.width = width;
+        canvas.height = height;
+      }
+
+      setSecondaryCameraLabel(track.label || "Secondary camera");
 
       setSecondaryMetrics({
-        width: video.videoWidth,
-        height: video.videoHeight,
+        width,
+        height,
         reportedFps: settings.frameRate ?? null,
         observedFps: 0,
+        inferenceFps: 0,
         frameArrivalGapMs: null,
       });
 
       setSecondaryStatus("running");
 
-      // Monitor incoming video frames independently.
       let lastVideoTime = -1;
+      let lastInferenceAt = 0;
+      let lastUiUpdate = 0;
+
       let frameCount = 0;
+      let inferenceCount = 0;
 
-      let fpsWindowStart = performance.now();
+      let metricsWindowStart = performance.now();
 
-      const monitorFrames = () => {
+      const inferenceInterval = 100; // 10 FPS initially.
+
+      const processSecondaryFrame = () => {
+        if (secondaryStreamRef.current !== stream) return;
+
         const now = performance.now();
 
         if (
@@ -689,25 +726,64 @@ function App() {
           video.currentTime !== lastVideoTime
         ) {
           lastVideoTime = video.currentTime;
-          frameCount++;
 
           secondaryLatestFrameAtRef.current = now;
+          frameCount++;
+
+          if (now - lastInferenceAt >= inferenceInterval) {
+            const result = secondaryLandmarkerRef.current?.detectForVideo(
+              video,
+              now
+            );
+
+            lastInferenceAt = now;
+
+            if (result) {
+              inferenceCount++;
+
+              const hand = result.landmarks?.[0];
+              const overlay = secondaryLandmarkCanvasRef.current;
+
+              if (overlay) {
+                if (
+                  overlay.width !== video.videoWidth ||
+                  overlay.height !== video.videoHeight
+                ) {
+                  overlay.width = video.videoWidth;
+                  overlay.height = video.videoHeight;
+                }
+
+                const ctx = overlay.getContext("2d");
+
+                if (hand) {
+                  drawHand(overlay, hand);
+                } else {
+                  ctx?.clearRect(
+                    0,
+                    0,
+                    overlay.width,
+                    overlay.height
+                  );
+                }
+              }
+
+              if (now - lastUiUpdate >= 250) {
+                setSecondaryHandDetected(Boolean(hand));
+                lastUiUpdate = now;
+              }
+            }
+          }
         }
 
-        const elapsed = now - fpsWindowStart;
+        const elapsed = now - metricsWindowStart;
 
         if (elapsed >= 1000) {
-          const observedFps =
-            (frameCount * 1000) / elapsed;
+          const observedFps = frameCount * 1000 / elapsed;
+          const inferenceFps = inferenceCount * 1000 / elapsed;
 
-          const primaryFrameAt =
-            primaryLatestFrameAtRef.current;
+          const primaryFrameAt = primaryLatestFrameAtRef.current;
+          const secondaryFrameAt = secondaryLatestFrameAtRef.current;
 
-          const secondaryFrameAt =
-            secondaryLatestFrameAtRef.current;
-
-          // This is an approximate browser frame-update timing
-          // difference, NOT hardware capture synchronization.
           const frameArrivalGapMs =
             primaryFrameAt !== null &&
               secondaryFrameAt !== null &&
@@ -718,35 +794,36 @@ function App() {
           setSecondaryMetrics((previous) => ({
             ...previous,
             observedFps,
+            inferenceFps,
             frameArrivalGapMs,
           }));
 
           frameCount = 0;
-          fpsWindowStart = now;
+          inferenceCount = 0;
+          metricsWindowStart = now;
         }
 
-        secondaryRafRef.current =
-          requestAnimationFrame(monitorFrames);
+        secondaryRafRef.current = requestAnimationFrame(
+          processSecondaryFrame
+        );
       };
 
-      monitorFrames();
+      processSecondaryFrame();
 
-      // Handle unexpected camera disconnection.
       track.addEventListener(
         "ended",
         () => {
           if (secondaryStreamRef.current === stream) {
             stopSecondaryCamera();
-            setSecondaryError(
-              "Secondary camera disconnected."
-            );
+            setSecondaryError("Secondary camera disconnected.");
           }
         },
         { once: true }
       );
 
       console.log("Secondary camera:", track.label);
-      console.log("Secondary camera settings:", settings);
+      console.log("Secondary settings:", settings);
+      console.log("Secondary inference delegate:", initialized.delegate);
 
     } catch (cause) {
       stopSecondaryCamera();
@@ -765,6 +842,7 @@ function App() {
     primaryCameraId,
     stopSecondaryCamera,
   ]);
+
 
 
 
@@ -1279,6 +1357,8 @@ function App() {
       }
 
       landmarkerRef.current?.close();
+      secondaryLandmarkerRef.current?.close();
+      secondaryLandmarkerRef.current = null;
 
       streamRef.current
         ?.getTracks()
@@ -1339,8 +1419,9 @@ function App() {
       <section className="studio-layout">
         {/* LEFT: Persistent camera panel */}
         <aside className="studio-camera-column">
-          <div className="camera-panel">
-            <div className="panel-heading">
+          <div className="studio-camera-stack">
+
+            <div className="camera-panel primary-camera-panel">
               <div>
                 <span className="eyebrow">LIVE INPUT</span>
                 <h3>Camera Feed</h3>
@@ -1409,6 +1490,88 @@ function App() {
             {status === "error" && (
               <p className="error-message">{error}</p>
             )}
+
+            {/* Camera 2: Moto G62 */}
+            <div className="camera-panel secondary-camera-panel">
+              <div className="secondary-feed-container">
+                <div className="secondary-feed-heading">
+                  <div>
+                    <span className="eyebrow">CAMERA 02 / STEREO INPUT</span>
+                    <h4>Motorola · DroidCam</h4>
+                  </div>
+
+                  <span className={`detection-pill ${secondaryStatus === "running" ? "active" : ""
+                    }`}>
+                    {secondaryHandDetected
+                      ? "HAND DETECTED"
+                      : secondaryStatus === "running"
+                        ? "TRACKING"
+                        : "OFFLINE"}
+                  </span>
+                </div>
+
+                <span className="resolution">
+                  {secondaryMetrics.width > 0
+                    ? `${secondaryMetrics.width} × ${secondaryMetrics.height}`
+                    : "No video signal"}
+                </span>
+
+                <div className="secondary-camera-stage">
+                  <video
+                    ref={secondaryVideoRef}
+                    autoPlay
+                    muted
+                    playsInline
+                    className="secondary-camera-video"
+                    style={{
+                      transform: secondaryPreviewMirrored
+                        ? "scaleX(-1)"
+                        : "none",
+                    }}
+                  />
+
+                  <canvas
+                    ref={secondaryLandmarkCanvasRef}
+                    className="secondary-landmark-canvas"
+                    style={{
+                      transform: secondaryPreviewMirrored
+                        ? "scaleX(-1)"
+                        : "none",
+                    }}
+                  />
+
+                  {secondaryStatus !== "running" && (
+                    <div className="secondary-camera-placeholder">
+                      <span className="camera-placeholder-icon">📱</span>
+
+                      <strong>
+                        {secondaryStatus === "starting"
+                          ? "Connecting..."
+                          : "Secondary camera offline"}
+                      </strong>
+
+                      <span>
+                        {secondaryError ||
+                          "Start the Motorola camera from Camera Configuration."}
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                <div className="secondary-feed-status">
+                  <span>
+                    Resolution: {secondaryMetrics.width || "--"} × {
+                      secondaryMetrics.height || "--"
+                    }
+                  </span>
+
+                  <span>
+                    Inference: {secondaryMetrics.inferenceFps.toFixed(1)} FPS
+                  </span>
+                </div>
+              </div>
+            </div>
+
           </div>
         </aside>
 
@@ -1533,6 +1696,22 @@ function App() {
                   ))}
                 </select>
 
+                <label className="camera-mirror-toggle">
+                  <input
+                    type="checkbox"
+                    checked={secondaryPreviewMirrored}
+                    onChange={(event) =>
+                      setSecondaryPreviewMirrored(event.target.checked)
+                    }
+                  />
+
+                  Mirror phone preview horizontally
+                </label>
+
+                <small>
+                  Display correction only. Does not modify raw stereo input frames.
+                </small>
+
                 <small>
                   Active source: {secondaryCameraLabel || "Not started"}
                 </small>
@@ -1565,53 +1744,6 @@ function App() {
                   </button>
                 </div>
               </div>
-            </div>
-
-            {/* Phone video preview */}
-            <div className="secondary-feed-container">
-              <div className="secondary-feed-heading">
-                <div>
-                  <span className="eyebrow">SECONDARY VIDEO INPUT</span>
-                  <h4>Motorola · DroidCam</h4>
-                </div>
-
-                <span className="resolution">
-                  {secondaryMetrics.width > 0
-                    ? `${secondaryMetrics.width} × ${secondaryMetrics.height}`
-                    : "No video signal"}
-                </span>
-              </div>
-
-              <div className="secondary-camera-stage">
-                <video
-                  ref={secondaryVideoRef}
-                  autoPlay
-                  muted
-                  playsInline
-                  className="secondary-camera-video"
-                />
-
-                {secondaryStatus !== "running" && (
-                  <div className="secondary-camera-placeholder">
-                    <span className="camera-placeholder-icon">📱</span>
-
-                    <strong>
-                      {secondaryStatus === "starting"
-                        ? "Connecting to phone camera..."
-                        : "Secondary camera offline"}
-                    </strong>
-
-                    <span>
-                      {secondaryError ||
-                        "Select DroidCam Video and start the phone camera."}
-                    </span>
-                  </div>
-                )}
-              </div>
-
-              {secondaryStatus === "error" && (
-                <p className="error-message">{secondaryError}</p>
-              )}
             </div>
 
             {/* Secondary stream diagnostics */}
@@ -1650,6 +1782,17 @@ function App() {
                     : "--"
                 }
                 description="Approximate browser update-time difference"
+              />
+              <Metric
+                label="Secondary Hand"
+                value={secondaryHandDetected ? "Detected" : "Not detected"}
+                description="MediaPipe detection on Camera 2"
+              />
+
+              <Metric
+                label="Secondary Inference FPS"
+                value={secondaryMetrics.inferenceFps.toFixed(1)}
+                description={`MediaPipe ${secondaryDelegate ?? "Not initialized"}`}
               />
             </div>
 
@@ -2130,7 +2273,7 @@ function App() {
       <footer className="footer">
         SPATIALSKETCH · DUAL CAMERA STREAM DIAGNOSTICS · LOCAL PROCESSING
       </footer>
-    </main>
+    </main >
   );
 }
 

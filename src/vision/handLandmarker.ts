@@ -1,5 +1,8 @@
 
-import { FilesetResolver, HandLandmarker } from "@mediapipe/tasks-vision";
+import {
+    FilesetResolver,
+    HandLandmarker,
+} from "@mediapipe/tasks-vision";
 
 export type InferenceDelegate = "GPU" | "CPU";
 
@@ -8,39 +11,52 @@ export interface HandLandmarkerInstance {
     delegate: InferenceDelegate;
 }
 
-export async function createHandLandmarker(): Promise<HandLandmarkerInstance> {
+export async function createHandLandmarker(
+    preferredDelegate: InferenceDelegate = "GPU"
+): Promise<HandLandmarkerInstance> {
     const vision = await FilesetResolver.forVisionTasks("/wasm");
 
-    const options = {
-        baseOptions: {
-            modelAssetPath: "/models/hand_landmarker.task",
-            delegate: "GPU" as const,
-        },
-        runningMode: "VIDEO" as const,
-        numHands: 1,
-        minHandDetectionConfidence: 0.65,
-        minHandPresenceConfidence: 0.65,
-        minTrackingConfidence: 0.65,
-    };
-
-    try {
-        const landmarker = await HandLandmarker.createFromOptions(
-            vision,
-            options
-        );
-
-        return { landmarker, delegate: "GPU" };
-    } catch (gpuError) {
-        console.warn("GPU initialization failed. Falling back to CPU.", gpuError);
-
-        const landmarker = await HandLandmarker.createFromOptions(vision, {
-            ...options,
+    const createWithDelegate = async (
+        delegate: InferenceDelegate
+    ) => {
+        return HandLandmarker.createFromOptions(vision, {
             baseOptions: {
                 modelAssetPath: "/models/hand_landmarker.task",
-                delegate: "CPU",
+                delegate,
             },
+            runningMode: "VIDEO",
+            numHands: 1,
+            minHandDetectionConfidence: 0.65,
+            minHandPresenceConfidence: 0.65,
+            minTrackingConfidence: 0.65,
         });
+    };
 
-        return { landmarker, delegate: "CPU" };
+    const fallbackDelegate: InferenceDelegate =
+        preferredDelegate === "GPU" ? "CPU" : "GPU";
+
+    try {
+        const landmarker = await createWithDelegate(
+            preferredDelegate
+        );
+
+        return {
+            landmarker,
+            delegate: preferredDelegate,
+        };
+    } catch (primaryError) {
+        console.warn(
+            `${preferredDelegate} initialization failed. Trying ${fallbackDelegate}.`,
+            primaryError
+        );
+
+        const landmarker = await createWithDelegate(
+            fallbackDelegate
+        );
+
+        return {
+            landmarker,
+            delegate: fallbackDelegate,
+        };
     }
 }
