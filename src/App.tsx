@@ -17,7 +17,6 @@ import SpatialPreview from "./vision/SpatialPreview";
 
 import {
   OneEuroFilter3D,
-  estimateFingertipDepthCm,
   estimateFocalLengthPx,
   projectToCameraSpace,
   type SpatialPoint,
@@ -63,6 +62,24 @@ interface WidthReading {
   width: number;
   length: number;
 }
+
+
+interface CameraStreamMetrics {
+  width: number;
+  height: number;
+  reportedFps: number | null;
+  observedFps: number;
+  frameArrivalGapMs: number | null;
+}
+
+const INITIAL_CAMERA_METRICS: CameraStreamMetrics = {
+  width: 0,
+  height: 0,
+  reportedFps: null,
+  observedFps: 0,
+  frameArrivalGapMs: null,
+};
+
 
 const INITIAL_DEBUG: DebugData = {
   detected: false,
@@ -200,6 +217,18 @@ function loadSavedCalibration() {
 function App() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const landmarkCanvasRef = useRef<HTMLCanvasElement>(null);
+  // Secondary camera: DroidCam virtual webcam.
+  const secondaryVideoRef = useRef<HTMLVideoElement>(null);
+
+  const secondaryStreamRef = useRef<MediaStream | null>(null);
+
+  const secondaryRafRef = useRef<number | null>(null);
+
+  // Device IDs of the currently active cameras.
+  const primaryActiveDeviceIdRef = useRef("");
+
+  const primaryLatestFrameAtRef = useRef<number | null>(null);
+  const secondaryLatestFrameAtRef = useRef<number | null>(null);
   const samplerCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const calibrationRef = useRef<DepthCalibration | null>(null);
   const [savedCalibration] = useState(loadSavedCalibration);
@@ -218,6 +247,33 @@ function App() {
   const [status, setStatus] = useState<Status>("idle");
   const [delegate, setDelegate] = useState<InferenceDelegate | null>(null);
   const [error, setError] = useState("");
+
+  // Available Windows webcam devices.
+  const [cameraDevices, setCameraDevices] =
+    useState<MediaDeviceInfo[]>([]);
+
+  // Camera selections.
+  const [primaryCameraId, setPrimaryCameraId] = useState("");
+  const [secondaryCameraId, setSecondaryCameraId] = useState("");
+  const [primaryActiveDeviceId, setPrimaryActiveDeviceId] = useState("");
+
+  // Active primary camera information.
+  const [primaryCameraLabel, setPrimaryCameraLabel] = useState("");
+  const [primaryReportedFps, setPrimaryReportedFps] =
+    useState<number | null>(null);
+
+  // Secondary camera state.
+  const [secondaryStatus, setSecondaryStatus] =
+    useState<Status>("idle");
+
+  const [secondaryCameraLabel, setSecondaryCameraLabel] =
+    useState("");
+
+  const [secondaryError, setSecondaryError] = useState("");
+
+  const [secondaryMetrics, setSecondaryMetrics] =
+    useState<CameraStreamMetrics>(INITIAL_CAMERA_METRICS);
+
 
   const [debug, setDebug] = useState(INITIAL_DEBUG);
 
@@ -241,6 +297,96 @@ function App() {
     useState<SpatialPoint | null>(null);
 
   const focalLengthPxRef = useRef<number | null>(null);
+
+
+  const refreshCameraDevices = useCallback(async () => {
+    try {
+      if (!navigator.mediaDevices?.enumerateDevices) {
+        throw new Error("Browser camera discovery is unavailable.");
+      }
+
+      const devices = await navigator.mediaDevices.enumerateDevices();
+
+      const cameras = devices.filter(
+        (device) =>
+          device.kind === "videoinput" &&
+          device.deviceId.length > 0
+      );
+
+      setCameraDevices(cameras);
+
+      // Prefer the integrated laptop camera as Camera 1.
+      const preferredPrimary =
+        cameras.find(
+          (device) =>
+            /camera sensor|integrated|built-in|webcam/i.test(device.label) &&
+            !/droidcam/i.test(device.label)
+        ) ??
+        cameras.find(
+          (device) => !/droidcam/i.test(device.label)
+        ) ??
+        cameras[0];
+
+      const selectedPrimary =
+        cameras.some(
+          (device) => device.deviceId === primaryCameraId
+        )
+          ? primaryCameraId
+          : preferredPrimary?.deviceId ?? "";
+
+      setPrimaryCameraId(selectedPrimary);
+
+      // Prefer DroidCam as Camera 2.
+      const preferredSecondary =
+        cameras.find(
+          (device) =>
+            /droidcam/i.test(device.label) &&
+            device.deviceId !== selectedPrimary
+        ) ??
+        cameras.find(
+          (device) => device.deviceId !== selectedPrimary
+        );
+
+      setSecondaryCameraId((current) => {
+        const currentExists = cameras.some(
+          (device) => device.deviceId === current
+        );
+
+        if (currentExists && current !== selectedPrimary) {
+          return current;
+        }
+
+        return preferredSecondary?.deviceId ?? "";
+      });
+
+    } catch (cause) {
+      console.error("Camera enumeration failed:", cause);
+    }
+  }, [primaryCameraId]);
+
+  useEffect(() => {
+    const initialRefresh = window.setTimeout(() => {
+      void refreshCameraDevices();
+    }, 0);
+
+    const handleDeviceChange = () => {
+      void refreshCameraDevices();
+    };
+
+    navigator.mediaDevices?.addEventListener(
+      "devicechange",
+      handleDeviceChange
+    );
+
+    return () => {
+      window.clearTimeout(initialRefresh);
+      navigator.mediaDevices?.removeEventListener(
+        "devicechange",
+        handleDeviceChange
+      );
+    };
+  }, [refreshCameraDevices]);
+
 
   const fovRef = useRef(65);
 
@@ -398,6 +544,12 @@ function App() {
 
     streamRef.current?.getTracks().forEach((track) => track.stop());
     streamRef.current = null;
+    primaryActiveDeviceIdRef.current = "";
+    setPrimaryActiveDeviceId("");
+    primaryLatestFrameAtRef.current = null;
+
+    setPrimaryCameraLabel("");
+    setPrimaryReportedFps(null);
 
     if (videoRef.current) {
       videoRef.current.srcObject = null;
@@ -415,6 +567,207 @@ function App() {
     setStatus("idle");
   }, []);
 
+
+  const stopSecondaryCamera = useCallback(() => {
+    if (secondaryRafRef.current !== null) {
+      cancelAnimationFrame(secondaryRafRef.current);
+      secondaryRafRef.current = null;
+    }
+
+    const previousStream = secondaryStreamRef.current;
+
+    secondaryStreamRef.current = null;
+
+    previousStream
+      ?.getTracks()
+      .forEach((track) => track.stop());
+
+    if (secondaryVideoRef.current) {
+      secondaryVideoRef.current.pause();
+      secondaryVideoRef.current.srcObject = null;
+    }
+
+    secondaryLatestFrameAtRef.current = null;
+
+    setSecondaryCameraLabel("");
+    setSecondaryMetrics(INITIAL_CAMERA_METRICS);
+    setSecondaryError("");
+    setSecondaryStatus("idle");
+  }, []);
+
+
+  const startSecondaryCamera = useCallback(async () => {
+    if (
+      secondaryStatus === "starting" ||
+      secondaryStatus === "running"
+    ) {
+      return;
+    }
+
+    try {
+      setSecondaryError("");
+
+      if (!secondaryCameraId) {
+        throw new Error("Select the secondary camera first.");
+      }
+
+      // Prevent opening the same physical device twice.
+      if (
+        secondaryCameraId === primaryCameraId ||
+        secondaryCameraId === primaryActiveDeviceIdRef.current
+      ) {
+        throw new Error(
+          "Primary and secondary cameras must be different devices."
+        );
+      }
+
+      if (!navigator.mediaDevices?.getUserMedia) {
+        throw new Error("Camera access is unavailable.");
+      }
+
+      setSecondaryStatus("starting");
+
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: {
+          deviceId: {
+            exact: secondaryCameraId,
+          },
+          width: {
+            ideal: 640,
+          },
+          height: {
+            ideal: 480,
+          },
+          frameRate: {
+            ideal: 30,
+            max: 30,
+          },
+        },
+      });
+
+      secondaryStreamRef.current = stream;
+
+      const video = secondaryVideoRef.current;
+
+      if (!video) {
+        throw new Error("Secondary video element not found.");
+      }
+
+      video.srcObject = stream;
+
+      await video.play();
+
+      const track = stream.getVideoTracks()[0];
+      const settings = track.getSettings();
+
+      setSecondaryCameraLabel(
+        track.label || "Secondary camera"
+      );
+
+      setSecondaryMetrics({
+        width: video.videoWidth,
+        height: video.videoHeight,
+        reportedFps: settings.frameRate ?? null,
+        observedFps: 0,
+        frameArrivalGapMs: null,
+      });
+
+      setSecondaryStatus("running");
+
+      // Monitor incoming video frames independently.
+      let lastVideoTime = -1;
+      let frameCount = 0;
+
+      let fpsWindowStart = performance.now();
+
+      const monitorFrames = () => {
+        const now = performance.now();
+
+        if (
+          video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA &&
+          video.currentTime !== lastVideoTime
+        ) {
+          lastVideoTime = video.currentTime;
+          frameCount++;
+
+          secondaryLatestFrameAtRef.current = now;
+        }
+
+        const elapsed = now - fpsWindowStart;
+
+        if (elapsed >= 1000) {
+          const observedFps =
+            (frameCount * 1000) / elapsed;
+
+          const primaryFrameAt =
+            primaryLatestFrameAtRef.current;
+
+          const secondaryFrameAt =
+            secondaryLatestFrameAtRef.current;
+
+          // This is an approximate browser frame-update timing
+          // difference, NOT hardware capture synchronization.
+          const frameArrivalGapMs =
+            primaryFrameAt !== null &&
+              secondaryFrameAt !== null &&
+              now - primaryFrameAt < 750
+              ? Math.abs(primaryFrameAt - secondaryFrameAt)
+              : null;
+
+          setSecondaryMetrics((previous) => ({
+            ...previous,
+            observedFps,
+            frameArrivalGapMs,
+          }));
+
+          frameCount = 0;
+          fpsWindowStart = now;
+        }
+
+        secondaryRafRef.current =
+          requestAnimationFrame(monitorFrames);
+      };
+
+      monitorFrames();
+
+      // Handle unexpected camera disconnection.
+      track.addEventListener(
+        "ended",
+        () => {
+          if (secondaryStreamRef.current === stream) {
+            stopSecondaryCamera();
+            setSecondaryError(
+              "Secondary camera disconnected."
+            );
+          }
+        },
+        { once: true }
+      );
+
+      console.log("Secondary camera:", track.label);
+      console.log("Secondary camera settings:", settings);
+
+    } catch (cause) {
+      stopSecondaryCamera();
+
+      const message =
+        cause instanceof Error
+          ? cause.message
+          : String(cause);
+
+      setSecondaryError(message);
+      setSecondaryStatus("error");
+    }
+  }, [
+    secondaryStatus,
+    secondaryCameraId,
+    primaryCameraId,
+    stopSecondaryCamera,
+  ]);
+
+
+
   const startCamera = useCallback(async () => {
     if (status === "starting" || status === "running") return;
 
@@ -430,9 +783,19 @@ function App() {
         width: { ideal: 640 },
         height: { ideal: 480 },
         frameRate: { ideal: 30, max: 30 },
-        facingMode: "user",
+
+        deviceId: primaryCameraId
+          ? { exact: primaryCameraId }
+          : undefined,
+
+        facingMode: primaryCameraId
+          ? undefined
+          : "user",
+
         resizeMode: { ideal: "none" },
-      } satisfies MediaTrackConstraints & { resizeMode: ConstrainDOMString };
+      } satisfies MediaTrackConstraints & {
+        resizeMode: ConstrainDOMString;
+      };
 
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: false,
@@ -441,6 +804,22 @@ function App() {
 
       // Inspect the actual camera stream.
       const videoTrack = stream.getVideoTracks()[0];
+
+      const primarySettings = videoTrack.getSettings();
+
+      setPrimaryCameraLabel(
+        videoTrack.label || "Primary camera"
+      );
+
+      setPrimaryReportedFps(
+        primarySettings.frameRate ?? null
+      );
+
+      primaryActiveDeviceIdRef.current =
+        primarySettings.deviceId ?? primaryCameraId;
+      setPrimaryActiveDeviceId(primaryActiveDeviceIdRef.current);
+
+      void refreshCameraDevices();
 
       console.log("Selected camera:", videoTrack.label);
       console.log("Actual camera settings:", videoTrack.getSettings());
@@ -495,6 +874,7 @@ function App() {
         ) {
           lastVideoTime = video.currentTime;
           lastDetectionAt = now;
+          primaryLatestFrameAtRef.current = now;
 
           const result = landmarkerRef.current?.detectForVideo(
             video,
@@ -702,7 +1082,13 @@ function App() {
       setError(message);
       setStatus("error");
     }
-  }, [status, stopCamera, calculateBackgroundDifference]);
+  }, [
+    status,
+    stopCamera,
+    calculateBackgroundDifference,
+    primaryCameraId,
+    refreshCameraDevices,
+  ]);
 
   const updateSampleDistance = (
     id: CalibrationPointId,
@@ -888,8 +1274,19 @@ function App() {
         cancelAnimationFrame(rafRef.current);
       }
 
+      if (secondaryRafRef.current !== null) {
+        cancelAnimationFrame(secondaryRafRef.current);
+      }
+
       landmarkerRef.current?.close();
-      streamRef.current?.getTracks().forEach((track) => track.stop());
+
+      streamRef.current
+        ?.getTracks()
+        .forEach((track) => track.stop());
+
+      secondaryStreamRef.current
+        ?.getTracks()
+        .forEach((track) => track.stop());
     };
   }, []);
 
@@ -949,7 +1346,11 @@ function App() {
                 <h3>Camera Feed</h3>
               </div>
 
-              <span className="resolution">640 × 480 target</span>
+              <span className="resolution">
+                {cameraImageWidth} × {
+                  Math.round(cameraImageWidth / cameraAspectRatio)
+                }
+              </span>
             </div>
 
             <div className="camera-stage">
@@ -1013,6 +1414,258 @@ function App() {
 
         {/* RIGHT: Independently scrollable settings */}
         <div className="studio-settings-column">
+
+          <section className="dual-camera-panel">
+            <div className="dual-camera-heading">
+              <div>
+                <span className="eyebrow">
+                  STAGE 02A / DUAL CAMERA INPUT
+                </span>
+
+                <h3>Camera Configuration</h3>
+
+                <p>
+                  Select your laptop webcam and Motorola DroidCam
+                  stream independently.
+                </p>
+              </div>
+
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={() => void refreshCameraDevices()}
+              >
+                Refresh devices
+              </button>
+            </div>
+
+            <div className="camera-device-grid">
+
+              {/* Primary camera selection */}
+              <div className="camera-device-card">
+                <div className="camera-device-title">
+                  <strong>Camera 1 · Primary</strong>
+
+                  <span className={`detection-pill ${status === "running" ? "active" : ""
+                    }`}>
+                    {status === "running" ? "ACTIVE" : "OFFLINE"}
+                  </span>
+                </div>
+
+                <label htmlFor="primary-camera-select">
+                  Laptop camera
+                </label>
+
+                <select
+                  id="primary-camera-select"
+                  value={primaryCameraId}
+                  disabled={status === "running" || status === "starting"}
+                  onChange={(event) =>
+                    setPrimaryCameraId(event.target.value)
+                  }
+                >
+                  <option value="">Choose primary camera</option>
+
+                  {cameraDevices.map((device, index) => (
+                    <option
+                      key={device.deviceId}
+                      value={device.deviceId}
+                    >
+                      {device.label || `Camera ${index + 1}`}
+                    </option>
+                  ))}
+                </select>
+
+                <small>
+                  Active source: {primaryCameraLabel || "Not started"}
+                </small>
+
+                <small>
+                  Reported FPS: {primaryReportedFps !== null
+                    ? primaryReportedFps.toFixed(1)
+                    : "--"}
+                </small>
+
+                <small>
+                  Select a different camera after stopping the primary stream.
+                </small>
+              </div>
+
+              {/* Secondary camera selection */}
+              <div className="camera-device-card">
+                <div className="camera-device-title">
+                  <strong>Camera 2 · Secondary</strong>
+
+                  <span className={`detection-pill ${secondaryStatus === "running" ? "active" : ""
+                    }`}>
+                    {secondaryStatus === "running"
+                      ? "ACTIVE"
+                      : secondaryStatus === "starting"
+                        ? "CONNECTING"
+                        : "OFFLINE"}
+                  </span>
+                </div>
+
+                <label htmlFor="secondary-camera-select">
+                  Smartphone camera
+                </label>
+
+                <select
+                  id="secondary-camera-select"
+                  value={secondaryCameraId}
+                  disabled={
+                    secondaryStatus === "running" ||
+                    secondaryStatus === "starting"
+                  }
+                  onChange={(event) =>
+                    setSecondaryCameraId(event.target.value)
+                  }
+                >
+                  <option value="">Choose secondary camera</option>
+
+                  {cameraDevices.map((device, index) => (
+                    <option
+                      key={device.deviceId}
+                      value={device.deviceId}
+                    >
+                      {device.label || `Camera ${index + 1}`}
+                    </option>
+                  ))}
+                </select>
+
+                <small>
+                  Active source: {secondaryCameraLabel || "Not started"}
+                </small>
+
+                <div className="camera-device-controls">
+                  <button
+                    type="button"
+                    className="primary-button"
+                    onClick={() => void startSecondaryCamera()}
+                    disabled={
+                      secondaryStatus === "starting" ||
+                      secondaryStatus === "running" ||
+                      !secondaryCameraId ||
+                      secondaryCameraId === primaryCameraId ||
+                      secondaryCameraId === primaryActiveDeviceId
+                    }
+                  >
+                    {secondaryStatus === "starting"
+                      ? "Connecting..."
+                      : "Start phone camera"}
+                  </button>
+
+                  <button
+                    type="button"
+                    className="secondary-button"
+                    onClick={stopSecondaryCamera}
+                    disabled={secondaryStatus !== "running"}
+                  >
+                    Stop
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Phone video preview */}
+            <div className="secondary-feed-container">
+              <div className="secondary-feed-heading">
+                <div>
+                  <span className="eyebrow">SECONDARY VIDEO INPUT</span>
+                  <h4>Motorola · DroidCam</h4>
+                </div>
+
+                <span className="resolution">
+                  {secondaryMetrics.width > 0
+                    ? `${secondaryMetrics.width} × ${secondaryMetrics.height}`
+                    : "No video signal"}
+                </span>
+              </div>
+
+              <div className="secondary-camera-stage">
+                <video
+                  ref={secondaryVideoRef}
+                  autoPlay
+                  muted
+                  playsInline
+                  className="secondary-camera-video"
+                />
+
+                {secondaryStatus !== "running" && (
+                  <div className="secondary-camera-placeholder">
+                    <span className="camera-placeholder-icon">📱</span>
+
+                    <strong>
+                      {secondaryStatus === "starting"
+                        ? "Connecting to phone camera..."
+                        : "Secondary camera offline"}
+                    </strong>
+
+                    <span>
+                      {secondaryError ||
+                        "Select DroidCam Video and start the phone camera."}
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              {secondaryStatus === "error" && (
+                <p className="error-message">{secondaryError}</p>
+              )}
+            </div>
+
+            {/* Secondary stream diagnostics */}
+            <div className="secondary-metrics-grid">
+              <Metric
+                label="Phone Resolution"
+                value={
+                  secondaryMetrics.width > 0
+                    ? `${secondaryMetrics.width} × ${secondaryMetrics.height}`
+                    : "--"
+                }
+                description="Actual video dimensions"
+              />
+
+              <Metric
+                label="Reported FPS"
+                value={
+                  secondaryMetrics.reportedFps !== null
+                    ? secondaryMetrics.reportedFps.toFixed(1)
+                    : "--"
+                }
+                description="Camera track setting"
+              />
+
+              <Metric
+                label="Observed FPS"
+                value={secondaryMetrics.observedFps.toFixed(1)}
+                description="Browser video frame updates"
+              />
+
+              <Metric
+                label="Frame Arrival Gap"
+                value={
+                  secondaryMetrics.frameArrivalGapMs !== null
+                    ? `${secondaryMetrics.frameArrivalGapMs.toFixed(1)} ms`
+                    : "--"
+                }
+                description="Approximate browser update-time difference"
+              />
+            </div>
+
+            <div className="technical-note">
+              <strong>Synchronization status</strong>
+
+              <p>
+                Both cameras are currently streamed independently.
+                Frame arrival timing is only a browser-side diagnostic;
+                it does not represent the actual difference between
+                camera exposure timestamps. Stereo synchronization
+                and triangulation will be implemented in the next stage.
+              </p>
+            </div>
+          </section>
+
           <div className="diagnostics-panel">
             <div className="panel-heading">
               <div>
@@ -1475,7 +2128,7 @@ function App() {
       </section>
 
       <footer className="footer">
-        SPATIALSKETCH · SINGLE CAMERA DEPTH EXPERIMENT · LOCAL INFERENCE
+        SPATIALSKETCH · DUAL CAMERA STREAM DIAGNOSTICS · LOCAL PROCESSING
       </footer>
     </main>
   );

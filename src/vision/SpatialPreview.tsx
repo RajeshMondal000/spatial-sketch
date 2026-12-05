@@ -50,8 +50,12 @@ export default function SpatialPreview({
             });
         } catch (error) {
             console.error("WebGL initialization failed:", error);
-            setRenderError("WebGL is unavailable in this browser.");
-            return;
+            const errorFrame = requestAnimationFrame(() => {
+                if (host.isConnected) {
+                    setRenderError("WebGL is unavailable in this browser.");
+                }
+            });
+            return () => cancelAnimationFrame(errorFrame);
         }
 
         const scene = new THREE.Scene();

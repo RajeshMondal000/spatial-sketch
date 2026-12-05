@@ -934,3 +934,198 @@ button:disabled {
     padding: 7px 9px;
   }
 }
+
+
+/* Stage 2A: Dual camera interface */
+
+.dual-camera-panel {
+  margin-bottom: 16px;
+  padding: 18px;
+  min-width: 0;
+  background: #101827;
+  border: 1px solid #253348;
+  border-radius: 15px;
+}
+
+.dual-camera-heading,
+.camera-device-title,
+.secondary-feed-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+
+.dual-camera-heading {
+  align-items: flex-start;
+  margin-bottom: 18px;
+}
+
+.dual-camera-heading h3 {
+  margin: 7px 0;
+  font-size: 17px;
+}
+
+.dual-camera-heading p {
+  max-width: 430px;
+  margin: 5px 0 0;
+  color: #91a1b6;
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.camera-device-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.camera-device-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 13px;
+  background: #151f30;
+  border: 1px solid #293a50;
+  border-radius: 11px;
+}
+
+.camera-device-title {
+  align-items: flex-start;
+}
+
+.camera-device-title strong {
+  font-size: 12px;
+}
+
+.camera-device-card label {
+  color: #aabbd0;
+  font-size: 10px;
+}
+
+.camera-device-card select {
+  width: 100%;
+  min-width: 0;
+  padding: 10px;
+  color: #e5e7eb;
+  background: #0b1220;
+  border: 1px solid #35455c;
+  border-radius: 8px;
+  font-size: 11px;
+  outline: none;
+}
+
+.camera-device-card select:focus {
+  border-color: #38bdf8;
+}
+
+.camera-device-card small {
+  color: #8191a7;
+  font-size: 10px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.camera-device-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: auto;
+}
+
+.camera-device-controls button {
+  padding: 9px 10px;
+  font-size: 10px;
+}
+
+.secondary-feed-container {
+  margin-top: 18px;
+}
+
+.secondary-feed-heading {
+  margin-bottom: 11px;
+}
+
+.secondary-feed-heading h4 {
+  margin: 6px 0 0;
+  font-size: 13px;
+}
+
+.secondary-camera-stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border: 1px solid #35455c;
+  border-radius: 10px;
+  background: #080d16;
+}
+
+.secondary-camera-video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.secondary-camera-placeholder {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  padding: 18px;
+  gap: 9px;
+  text-align: center;
+  background: #0b1220ee;
+}
+
+.secondary-camera-placeholder strong {
+  font-size: 12px;
+}
+
+.secondary-camera-placeholder span {
+  max-width: 340px;
+  color: #91a1b6;
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.secondary-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px;
+  margin-top: 13px;
+}
+
+.secondary-metrics-grid .metric-card {
+  min-width: 0;
+  padding: 11px;
+  min-height: 86px;
+}
+
+.secondary-metrics-grid .metric-value {
+  font-size: 16px;
+  overflow-wrap: anywhere;
+}
+
+.dual-camera-panel .technical-note {
+  margin-top: 13px;
+}
+
+@media (max-width: 600px) {
+  .camera-device-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .dual-camera-heading {
+    flex-direction: column;
+  }
+
+  .dual-camera-heading>button {
+    align-self: flex-start;
+  }
+}
