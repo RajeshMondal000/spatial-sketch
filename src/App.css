@@ -1223,3 +1223,196 @@ button:disabled {
     align-self: flex-start;
   }
 }
+
+
+/* =====================================================
+   SPATIALSKETCH - FIXED DUAL CAMERA LAYOUT
+   ===================================================== */
+
+/* Camera column */
+.studio-camera-column {
+  position: sticky;
+  top: 16px;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+/* Exactly two children: primary and secondary panels */
+.studio-camera-stack {
+  display: grid;
+  grid-template-rows: minmax(0, 1.05fr) minmax(0, 0.95fr);
+  gap: 12px;
+
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+}
+
+/* Both camera panels must remain inside their grid rows */
+.studio-camera-stack>.camera-panel {
+  display: flex;
+  flex-direction: column;
+
+  width: 100%;
+  height: auto;
+  min-width: 0;
+  min-height: 0;
+
+  overflow: hidden;
+  padding: 16px;
+}
+
+/* Primary camera */
+.primary-camera-panel .panel-heading {
+  flex-shrink: 0;
+  margin-bottom: 8px;
+}
+
+.primary-camera-panel>.resolution {
+  flex-shrink: 0;
+  margin-bottom: 9px;
+}
+
+.primary-camera-panel .camera-stage {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 120px;
+  width: 100%;
+
+  aspect-ratio: auto;
+}
+
+.primary-camera-panel .camera-controls {
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+
+.primary-camera-panel>.error-message {
+  flex-shrink: 0;
+  margin-bottom: 0;
+}
+
+/* Secondary camera */
+.secondary-camera-panel .secondary-camera-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.secondary-camera-header h3 {
+  margin: 6px 0 0;
+  font-size: 15px;
+}
+
+.secondary-camera-panel>.resolution {
+  flex-shrink: 0;
+  margin: 8px 0;
+}
+
+.secondary-camera-panel .secondary-camera-stage {
+  position: relative;
+
+  flex: 1 1 0;
+  min-height: 120px;
+  min-width: 0;
+  width: 100%;
+
+  aspect-ratio: auto;
+  overflow: hidden;
+
+  border: 1px solid #35455c;
+  border-radius: 10px;
+  background: #080d16;
+}
+
+/* Video and landmark layers */
+.secondary-camera-stage .secondary-camera-video,
+.secondary-camera-stage .secondary-landmark-canvas {
+  position: absolute;
+  inset: 0;
+
+  display: block;
+  width: 100%;
+  height: 100%;
+
+  object-fit: contain;
+}
+
+.secondary-camera-stage .secondary-camera-video {
+  z-index: 1;
+}
+
+.secondary-camera-stage .secondary-landmark-canvas {
+  z-index: 2;
+  pointer-events: none;
+}
+
+.secondary-camera-stage .secondary-camera-placeholder {
+  z-index: 3;
+}
+
+.secondary-camera-panel .secondary-feed-status {
+  display: flex;
+  flex-shrink: 0;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+
+  padding-top: 9px;
+  color: #91a1b6;
+  font-size: 10px;
+}
+
+/* Keep the video panels independent from the settings scroll */
+.studio-settings-column {
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+}
+
+/* Tablet and mobile */
+@media (max-width: 900px) {
+  .studio-layout {
+    grid-template-columns: minmax(0, 1fr);
+    height: auto;
+  }
+
+  .studio-camera-column {
+    position: static;
+    height: auto;
+    overflow: visible;
+  }
+
+  .studio-camera-stack {
+    height: auto;
+    grid-template-rows: auto;
+  }
+
+  .studio-camera-stack>.camera-panel {
+    height: auto;
+    min-height: 0;
+  }
+
+  .primary-camera-panel .camera-stage {
+    flex: none;
+    aspect-ratio: 4 / 3;
+    min-height: 0;
+  }
+
+  .secondary-camera-panel .secondary-camera-stage {
+    flex: none;
+    aspect-ratio: 16 / 9;
+    min-height: 0;
+  }
+
+  .studio-settings-column {
+    height: auto;
+    overflow: visible;
+  }
+}

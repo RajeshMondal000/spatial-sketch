@@ -388,22 +388,22 @@ function App() {
   }, [primaryCameraId]);
 
   useEffect(() => {
-  const handleDeviceChange = () => {
-    void refreshCameraDevices();
-  };
+    const handleDeviceChange = () => {
+      void refreshCameraDevices();
+    };
 
-  navigator.mediaDevices?.addEventListener(
-    "devicechange",
-    handleDeviceChange
-  );
-
-  return () => {
-    navigator.mediaDevices?.removeEventListener(
+    navigator.mediaDevices?.addEventListener(
       "devicechange",
       handleDeviceChange
     );
-  };
-}, [refreshCameraDevices]);
+
+    return () => {
+      navigator.mediaDevices?.removeEventListener(
+        "devicechange",
+        handleDeviceChange
+      );
+    };
+  }, [refreshCameraDevices]);
 
 
   const fovRef = useRef(65);
@@ -1417,14 +1417,32 @@ function App() {
       </section>
 
       <section className="studio-layout">
-        {/* LEFT: Persistent camera panel */}
+
+        {/* LEFT: Both persistent camera feeds */}
         <aside className="studio-camera-column">
           <div className="studio-camera-stack">
 
-            <div className="camera-panel primary-camera-panel">
-              <div>
-                <span className="eyebrow">LIVE INPUT</span>
-                <h3>Camera Feed</h3>
+            {/* CAMERA 1: Infinix laptop webcam */}
+            <section className="camera-panel primary-camera-panel">
+
+              <div className="panel-heading">
+                <div>
+                  <span className="eyebrow">CAMERA 01 / PRIMARY</span>
+                  <h3>Laptop Camera</h3>
+                </div>
+
+                <span className={`detection-pill ${status === "running" ? "active" : ""
+                  }`}>
+                  {status === "running"
+                    ? debug.detected
+                      ? "HAND DETECTED"
+                      : "TRACKING"
+                    : status === "starting"
+                      ? "CONNECTING"
+                      : status === "error"
+                        ? "ERROR"
+                        : "OFFLINE"}
+                </span>
               </div>
 
               <span className="resolution">
@@ -1432,148 +1450,164 @@ function App() {
                   Math.round(cameraImageWidth / cameraAspectRatio)
                 }
               </span>
-            </div>
 
-            <div className="camera-stage">
-              <video
-                ref={videoRef}
-                autoPlay
-                muted
-                playsInline
-                className="camera-video"
-              />
+              <div className="camera-stage">
+                <video
+                  ref={videoRef}
+                  autoPlay
+                  muted
+                  playsInline
+                  className="camera-video"
+                />
 
-              <canvas
-                ref={landmarkCanvasRef}
-                className="landmark-canvas"
-              />
+                <canvas
+                  ref={landmarkCanvasRef}
+                  className="landmark-canvas"
+                />
 
-              {status !== "running" && (
-                <div className="camera-placeholder">
-                  <div className="camera-placeholder-icon">◎</div>
+                {status !== "running" && (
+                  <div className="camera-placeholder">
+                    <div className="camera-placeholder-icon">◎</div>
 
-                  <strong>
-                    {status === "starting"
-                      ? "Initializing camera and model..."
-                      : "Camera is not active"}
-                  </strong>
+                    <strong>
+                      {status === "starting"
+                        ? "Initializing laptop camera..."
+                        : "Laptop camera offline"}
+                    </strong>
 
-                  <span>
-                    {status === "idle"
-                      ? "Start the camera to begin calibration."
-                      : error}
-                  </span>
-                </div>
-              )}
-            </div>
-
-            <div className="camera-controls">
-              <button
-                className="primary-button"
-                onClick={startCamera}
-                disabled={status === "starting" || status === "running"}
-              >
-                {status === "starting"
-                  ? "Initializing..."
-                  : "Start tracking"}
-              </button>
-
-              <button
-                className="secondary-button"
-                onClick={stopCamera}
-                disabled={status !== "running" && status !== "starting"}
-              >
-                Stop camera
-              </button>
-            </div>
-
-            {status === "error" && (
-              <p className="error-message">{error}</p>
-            )}
-
-            {/* Camera 2: Moto G62 */}
-            <div className="camera-panel secondary-camera-panel">
-              <div className="secondary-feed-container">
-                <div className="secondary-feed-heading">
-                  <div>
-                    <span className="eyebrow">CAMERA 02 / STEREO INPUT</span>
-                    <h4>Motorola · DroidCam</h4>
+                    <span>
+                      {status === "idle"
+                        ? "Start Camera 1 from the controls."
+                        : error}
+                    </span>
                   </div>
+                )}
+              </div>
 
-                  <span className={`detection-pill ${secondaryStatus === "running" ? "active" : ""
-                    }`}>
-                    {secondaryHandDetected
-                      ? "HAND DETECTED"
-                      : secondaryStatus === "running"
-                        ? "TRACKING"
-                        : "OFFLINE"}
+              <div className="camera-controls">
+                <button
+                  className="primary-button"
+                  onClick={startCamera}
+                  disabled={
+                    status === "starting" ||
+                    status === "running"
+                  }
+                >
+                  {status === "starting"
+                    ? "Connecting..."
+                    : "Start tracking"}
+                </button>
+
+                <button
+                  className="secondary-button"
+                  onClick={stopCamera}
+                  disabled={
+                    status !== "running" &&
+                    status !== "starting"
+                  }
+                >
+                  Stop camera
+                </button>
+              </div>
+
+              {status === "error" && (
+                <p className="error-message">{error}</p>
+              )}
+            </section>
+
+
+            {/* CAMERA 2: Motorola DroidCam */}
+            <section className="camera-panel secondary-camera-panel">
+
+              <div className="secondary-camera-header">
+                <div>
+                  <span className="eyebrow">
+                    CAMERA 02 / SECONDARY
                   </span>
+
+                  <h3>Motorola · DroidCam</h3>
                 </div>
 
-                <span className="resolution">
+                <span className={`detection-pill ${secondaryStatus === "running" ? "active" : ""
+                  }`}>
+                  {secondaryStatus === "running"
+                    ? secondaryHandDetected
+                      ? "HAND DETECTED"
+                      : "TRACKING"
+                    : secondaryStatus === "starting"
+                      ? "CONNECTING"
+                      : "OFFLINE"}
+                </span>
+              </div>
+
+              <span className="resolution">
+                {secondaryMetrics.width > 0
+                  ? `${secondaryMetrics.width} × ${secondaryMetrics.height}`
+                  : "No video signal"}
+              </span>
+
+              <div className="secondary-camera-stage">
+
+                <video
+                  ref={secondaryVideoRef}
+                  autoPlay
+                  muted
+                  playsInline
+                  className="secondary-camera-video"
+                  style={{
+                    transform: secondaryPreviewMirrored
+                      ? "scaleX(-1)"
+                      : "none",
+                  }}
+                />
+
+                <canvas
+                  ref={secondaryLandmarkCanvasRef}
+                  className="secondary-landmark-canvas"
+                  style={{
+                    transform: secondaryPreviewMirrored
+                      ? "scaleX(-1)"
+                      : "none",
+                  }}
+                />
+
+                {secondaryStatus !== "running" && (
+                  <div className="secondary-camera-placeholder">
+                    <span className="camera-placeholder-icon">
+                      📱
+                    </span>
+
+                    <strong>
+                      {secondaryStatus === "starting"
+                        ? "Connecting to Moto G62..."
+                        : "Phone camera offline"}
+                    </strong>
+
+                    <span>
+                      {secondaryError ||
+                        "Start Camera 2 from Camera Configuration."}
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              <div className="secondary-feed-status">
+                <span>
                   {secondaryMetrics.width > 0
                     ? `${secondaryMetrics.width} × ${secondaryMetrics.height}`
-                    : "No video signal"}
+                    : "640 × 480 target"}
                 </span>
 
-                <div className="secondary-camera-stage">
-                  <video
-                    ref={secondaryVideoRef}
-                    autoPlay
-                    muted
-                    playsInline
-                    className="secondary-camera-video"
-                    style={{
-                      transform: secondaryPreviewMirrored
-                        ? "scaleX(-1)"
-                        : "none",
-                    }}
-                  />
-
-                  <canvas
-                    ref={secondaryLandmarkCanvasRef}
-                    className="secondary-landmark-canvas"
-                    style={{
-                      transform: secondaryPreviewMirrored
-                        ? "scaleX(-1)"
-                        : "none",
-                    }}
-                  />
-
-                  {secondaryStatus !== "running" && (
-                    <div className="secondary-camera-placeholder">
-                      <span className="camera-placeholder-icon">📱</span>
-
-                      <strong>
-                        {secondaryStatus === "starting"
-                          ? "Connecting..."
-                          : "Secondary camera offline"}
-                      </strong>
-
-                      <span>
-                        {secondaryError ||
-                          "Start the Motorola camera from Camera Configuration."}
-                      </span>
-                    </div>
-                  )}
-                </div>
-
-                <div className="secondary-feed-status">
-                  <span>
-                    Resolution: {secondaryMetrics.width || "--"} × {
-                      secondaryMetrics.height || "--"
-                    }
-                  </span>
-
-                  <span>
-                    Inference: {secondaryMetrics.inferenceFps.toFixed(1)} FPS
-                  </span>
-                </div>
+                <span>
+                  {secondaryMetrics.inferenceFps.toFixed(1)} FPS inference
+                </span>
               </div>
-            </div>
+
+            </section>
 
           </div>
         </aside>
+
 
         {/* RIGHT: Independently scrollable settings */}
         <div className="studio-settings-column">
