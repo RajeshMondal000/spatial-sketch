@@ -120,21 +120,21 @@
 .camera-panel,
 .diagnostics-panel {
   min-width: 0;
-  padding: 20px;
+  padding: 2px;
   background: #101827;
   border: 1px solid #253348;
-  border-radius: 17px;
+  border-radius: 2px;
 }
 
 .panel-heading {
   justify-content: space-between;
   gap: 10px;
-  margin-bottom: 17px;
+  margin-bottom: 2px;
 }
 
 .panel-heading h3 {
-  font-size: 16px;
-  margin-top: 6px;
+  font-size: 12px;
+  margin-top: 2px;
 }
 
 .resolution {
@@ -148,7 +148,7 @@
   aspect-ratio: 4 / 3;
   overflow: hidden;
   border: 1px solid #34445b;
-  border-radius: 12px;
+  border-radius: 2px;
   background:
     radial-gradient(circle at center, #19273a, #080d16 75%);
 }
@@ -1243,7 +1243,7 @@ button:disabled {
 .studio-camera-stack {
   display: grid;
   grid-template-rows: minmax(0, 1.05fr) minmax(0, 0.95fr);
-  gap: 12px;
+  gap: 2px;
 
   width: 100%;
   height: 100%;
@@ -1267,12 +1267,12 @@ button:disabled {
 /* Primary camera */
 .primary-camera-panel .panel-heading {
   flex-shrink: 0;
-  margin-bottom: 8px;
+  margin-bottom: 2px;
 }
 
 .primary-camera-panel>.resolution {
   flex-shrink: 0;
-  margin-bottom: 9px;
+  margin-bottom: 2px;
 }
 
 .primary-camera-panel .camera-stage {
@@ -1446,7 +1446,7 @@ button:disabled {
 .studio-camera-stack {
   display: grid;
   grid-template-rows: auto auto;
-  gap: 12px;
+  gap: 2px;
   height: auto;
   min-height: 0;
 }
@@ -1703,28 +1703,63 @@ button:disabled {
 
 
 /* =====================================================
-   SPATIALSKETCH - FINAL CAMERA WORKSPACE DIMENSIONS
+   SPATIALSKETCH - SINGLE-VIEWPORT RESIZABLE CAMERA WORKSPACE
    ===================================================== */
 
+.app {
+  width: min(1480px, 96%);
+  margin: 0 auto;
+  padding: 12px 0 18px;
+}
+
+.topbar {
+  padding-bottom: 10px;
+}
+
+.intro {
+  padding: 10px 0 12px;
+  gap: 14px;
+}
+
+.intro h2 {
+  margin-top: 4px;
+  font-size: clamp(20px, 2.6vw, 26px);
+}
+
+.intro p {
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.runtime {
+  padding: 9px 14px;
+}
+
+.runtime strong {
+  margin-top: 3px;
+  font-size: 15px;
+}
+
 .studio-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(320px, 0.6fr);
+  gap: 14px;
   align-items: stretch;
-  height: clamp(680px, calc(100vh - 180px), 1000px);
+  height: clamp(540px, calc(100vh - 140px), 960px);
   min-width: 0;
 }
 
-/* Left side: two adjustable, naturally sized camera cards */
 .studio-camera-column {
   position: sticky;
-  top: 16px;
+  top: 10px;
   height: 100%;
-  max-height: calc(100vh - 150px);
+  max-height: calc(100vh - 20px);
   min-height: 0;
   min-width: 0;
-
   overflow-y: auto;
   overflow-x: hidden;
-
-  padding-right: 6px;
+  padding-right: 4px;
   overscroll-behavior: contain;
   scrollbar-width: thin;
   scrollbar-color: #40516a #101827;
@@ -1734,34 +1769,39 @@ button:disabled {
   display: grid;
   grid-template-rows: auto auto;
   align-content: start;
-  gap: 12px;
-
+  gap: 8px;
+  width: 100%;
   height: auto;
   min-height: 0;
-  width: 100%;
 }
 
 .studio-camera-stack>.camera-panel {
+  position: relative;
   width: 100%;
   height: auto;
-  min-height: 0;
   min-width: 0;
-
-  display: flex;
-  flex-direction: column;
+  min-height: 0;
+  padding: 0;
+  border-radius: 10px;
+  background: #080d16;
+  border: 1px solid #293a50;
   overflow: hidden;
 }
 
-/* Explicit preview heights come from the React range controls. */
+/* Height comes from the React sliders; aspectRatio keeps the video edge-to-edge */
 .primary-camera-panel .camera-stage,
 .secondary-camera-panel .secondary-camera-stage {
-  flex: 0 0 auto;
-  width: 100%;
-  min-height: 180px;
-  aspect-ratio: auto;
+  position: relative;
+  width: auto;
+  max-width: 100%;
+  min-height: 160px;
+  margin: 0 auto;
+  border: none;
+  border-radius: 0;
+  background: #080d16;
+  overflow: hidden;
 }
 
-/* Preserve the complete camera image and landmark overlay. */
 .primary-camera-panel .camera-video,
 .primary-camera-panel .landmark-canvas,
 .secondary-camera-panel .secondary-camera-video,
@@ -1770,7 +1810,120 @@ button:disabled {
   inset: 0;
   width: 100%;
   height: 100%;
-  object-fit: contain;
+  object-fit: fill;
+}
+
+.primary-camera-panel .camera-video,
+.secondary-camera-panel .secondary-camera-video {
+  z-index: 1;
+}
+
+.primary-camera-panel .landmark-canvas,
+.secondary-camera-panel .secondary-landmark-canvas {
+  z-index: 2;
+  pointer-events: none;
+}
+
+.camera-placeholder,
+.secondary-camera-placeholder {
+  z-index: 3;
+  padding: 40px 14px 12px;
+  gap: 4px;
+}
+
+.camera-placeholder-icon {
+  font-size: 28px;
+}
+
+.camera-placeholder strong,
+.secondary-camera-placeholder strong {
+  font-size: 12px;
+}
+
+.camera-placeholder span,
+.secondary-camera-placeholder span {
+  font-size: 10px;
+}
+
+/* Single-row HUD overlaid across the top of each camera panel */
+.camera-hud-bar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  background: linear-gradient(180deg,
+      rgba(8, 13, 22, 0.92) 0%,
+      rgba(8, 13, 22, 0.65) 75%,
+      rgba(8, 13, 22, 0) 100%);
+  backdrop-filter: blur(3px);
+}
+
+.camera-hud-title,
+.camera-hud-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.camera-hud-title .eyebrow {
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.3);
+  font-size: 9px;
+  letter-spacing: 1px;
+  white-space: nowrap;
+}
+
+.camera-hud-title h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 700;
+  color: #f1f5f9;
+  white-space: nowrap;
+}
+
+.camera-hud-title .resolution,
+.hud-fps {
+  margin: 0;
+  font-size: 11px;
+  color: #cbd5e1;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.camera-hud-actions .primary-button,
+.camera-hud-actions .secondary-button {
+  padding: 4px 9px;
+  border-radius: 6px;
+  font-size: 11px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.camera-hud-actions .detection-pill {
+  padding: 4px 8px;
+  font-size: 9px;
+}
+
+.camera-hud-error {
+  position: absolute;
+  bottom: 8px;
+  left: 10px;
+  right: 10px;
+  z-index: 4;
+  margin: 0;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: rgba(69, 10, 10, 0.85);
+  font-size: 11px;
 }
 
 /* Right side: compact settings */
@@ -1803,7 +1956,6 @@ button:disabled {
   gap: 8px;
 }
 
-/* Responsive layout */
 @media (max-width: 900px) {
   .studio-layout {
     height: auto;
@@ -1825,5 +1977,182 @@ button:disabled {
 
   .studio-camera-stack>.camera-panel {
     height: auto;
+  }
+}
+
+/* =====================================================
+   STAGE 2D - STEREO RECONSTRUCTION CONTROLS
+   ===================================================== */
+
+.stereo-runtime-panel {
+  padding: 15px;
+  margin-bottom: 14px;
+
+  border: 1px solid #293a50;
+  border-radius: 13px;
+
+  background: #101827;
+  min-width: 0;
+}
+
+.stereo-runtime-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+
+  margin-bottom: 15px;
+}
+
+.stereo-runtime-heading h3 {
+  margin: 6px 0;
+  font-size: 16px;
+}
+
+.stereo-runtime-heading p {
+  margin: 5px 0;
+  color: #91a1b6;
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.stereo-calibration-file {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+
+  padding: 12px;
+  margin-bottom: 14px;
+
+  background: #151f30;
+  border: 1px solid #293a50;
+  border-radius: 9px;
+}
+
+.stereo-calibration-file > div {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.stereo-calibration-file strong {
+  color: #e2e8f0;
+  font-size: 11px;
+}
+
+.stereo-calibration-file small {
+  color: #91a1b6;
+  font-size: 10px;
+  overflow-wrap: anywhere;
+}
+
+.stereo-calibration-file button {
+  flex-shrink: 0;
+  padding: 9px 11px;
+  font-size: 10px;
+}
+
+.stereo-calibration-summary {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px;
+
+  margin-top: 12px;
+}
+
+.stereo-calibration-summary .metric-card {
+  min-width: 0;
+  padding: 11px;
+}
+
+.stereo-calibration-summary .metric-value {
+  font-size: 16px;
+  overflow-wrap: anywhere;
+}
+
+.stereo-mode-control {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 15px;
+}
+
+.stereo-mode-control label {
+  font-size: 11px;
+  color: #aabbd0;
+}
+
+.stereo-mode-control select {
+  width: 100%;
+  padding: 11px;
+
+  color: #e5e7eb;
+  background: #0b1220;
+
+  border: 1px solid #35455c;
+  border-radius: 8px;
+  font-size: 12px;
+}
+
+.stereo-mode-control select:focus {
+  outline: none;
+  border-color: #38bdf8;
+}
+
+.stereo-mode-control small {
+  color: #8495ab;
+  font-size: 10px;
+  line-height: 1.6;
+}
+
+.stereo-live-status {
+  padding: 12px;
+  margin-top: 15px;
+
+  background: #151f30;
+  border: 1px solid #293a50;
+  border-radius: 10px;
+}
+
+.stereo-live-status-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 9px;
+}
+
+.stereo-live-status-heading strong {
+  font-size: 12px;
+}
+
+.stereo-status-message {
+  color: #7dd3fc;
+  font-size: 11px;
+  line-height: 1.6;
+  margin: 10px 0;
+}
+
+.stereo-live-status .stereo-calibration-summary {
+  margin-top: 0;
+}
+
+.stereo-runtime-panel .technical-note {
+  margin-top: 13px;
+}
+
+@media (max-width: 480px) {
+  .stereo-runtime-heading {
+    flex-direction: column;
+  }
+
+  .stereo-calibration-file {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .stereo-calibration-file button {
+    width: 100%;
   }
 }

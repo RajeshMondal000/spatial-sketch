@@ -6,6 +6,7 @@ import type { SpatialPoint } from "../vision/spatialMapping";
 
 interface SpatialPreviewProps {
     point: SpatialPoint | null;
+    sourceLabel: string;
     workspaceDepthCm: number;
     horizontalFovDeg: number;
     focalLengthPx: number | null;
@@ -24,6 +25,7 @@ interface PreviewObjects {
 
 export default function SpatialPreview({
     point,
+    sourceLabel,
     workspaceDepthCm,
     horizontalFovDeg,
     focalLengthPx,
@@ -471,7 +473,9 @@ export default function SpatialPreview({
         <section className="spatial-preview-panel">
             <div className="spatial-preview-heading">
                 <div>
-                    <span className="eyebrow">LIVE 3D RECONSTRUCTION</span>
+                    <span className="eyebrow">
+                        LIVE 3D RECONSTRUCTION · {sourceLabel}
+                    </span>
                     <h3>Spatial Workspace</h3>
                 </div>
 
@@ -529,8 +533,8 @@ export default function SpatialPreview({
             </div>
 
             <p className="spatial-preview-note">
-                Position is estimated from image coordinates and calibrated
-                palm depth. It is not yet a fully calibrated fingertip position.
+                Position source: {sourceLabel}. Coordinates are camera-relative
+                and require independent physical validation.
             </p>
         </section>
     );

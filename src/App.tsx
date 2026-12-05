@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+} from "react";
+
 import type {
   NormalizedLandmark,
   HandLandmarker,
@@ -24,6 +31,13 @@ import {
   projectToCameraSpace,
   type SpatialPoint,
 } from "./vision/spatialMapping";
+
+import {
+  parseStereoCalibration,
+  triangulateStereoPoint,
+  type PixelObservation,
+  type StereoCalibration,
+} from "./vision/stereoReconstruction";
 
 import {
   chooseStereoCaptureFolder,
@@ -81,6 +95,38 @@ interface CameraStreamMetrics {
   frameArrivalGapMs: number | null;
   inferenceFps: number;
 }
+
+interface StereoRuntimeDiagnostics {
+  status: string;
+  pairSkewMs: number | null;
+  rayGapMm: number | null;
+  reprojectionErrorPx: number | null;
+  depthCm: number | null;
+}
+
+const INITIAL_STEREO_DIAGNOSTICS: StereoRuntimeDiagnostics = {
+  status: "Calibration not loaded",
+  pairSkewMs: null,
+  rayGapMm: null,
+  reprojectionErrorPx: null,
+  depthCm: null,
+};
+
+interface StereoThresholds {
+  maxPairSkewMs: number;
+  maxRayGapMm: number;
+  maxReprojectionErrorPx: number;
+  minDepthMm: number;
+  maxDepthMm: number;
+}
+
+const STEREO_THRESHOLDS: StereoThresholds = {
+  maxPairSkewMs: 75,
+  maxRayGapMm: 40,
+  maxReprojectionErrorPx: 8,
+  minDepthMm: 150,
+  maxDepthMm: 3000,
+};
 
 const INITIAL_CAMERA_METRICS: CameraStreamMetrics = {
   width: 0,
@@ -241,6 +287,28 @@ function App() {
 
   const secondaryRafRef = useRef<number | null>(null);
 
+  // Latest tracked fingertip in raw camera pixel coordinates.
+  const primaryStereoTipRef =
+    useRef<PixelObservation | null>(null);
+
+  const secondaryStereoTipRef =
+    useRef<PixelObservation | null>(null);
+
+  // Loaded stereo calibration.
+  const stereoCalibrationRef =
+    useRef<StereoCalibration | null>(null);
+
+  const stereoCalibrationFileInputRef =
+    useRef<HTMLInputElement>(null);
+
+  // Independent stereo smoothing.
+  const stereoFilterRef =
+    useRef(new OneEuroFilter3D());
+
+  // Prevent processing the same frame pair repeatedly.
+  const lastStereoPairKeyRef =
+    useRef("");
+
   // Device IDs of the currently active cameras.
   const primaryActiveDeviceIdRef = useRef("");
 
@@ -319,12 +387,12 @@ function App() {
   );
 
 
-  // Adjustable camera preview dimensions.
+  // Adjustable camera preview dimensions (fitted for a single laptop viewport).
   const [primaryPreviewHeight, setPrimaryPreviewHeight] =
-    useState(300);
+    useState(235);
 
   const [secondaryPreviewHeight, setSecondaryPreviewHeight] =
-    useState(270);
+    useState(225);
 
   // Stereo calibration capture.
   const stereoFolderRef =
@@ -361,6 +429,30 @@ function App() {
 
   const [spatialPoint, setSpatialPoint] =
     useState<SpatialPoint | null>(null);
+
+  // Loaded camera calibration.
+  const [stereoCalibration, setStereoCalibration] =
+    useState<StereoCalibration | null>(null);
+
+  const [stereoCalibrationFileName, setStereoCalibrationFileName] =
+    useState("");
+
+  const [stereoCalibrationError, setStereoCalibrationError] =
+    useState("");
+
+  // Independent stereo XYZ point.
+  const [stereoSpatialPoint, setStereoSpatialPoint] =
+    useState<SpatialPoint | null>(null);
+
+  // Default remains the existing monocular engine.
+  const [spatialInputMode, setSpatialInputMode] =
+    useState<"monocular" | "stereo">("monocular");
+
+  // Stereo quality information.
+  const [stereoDiagnostics, setStereoDiagnostics] =
+    useState<StereoRuntimeDiagnostics>(
+      INITIAL_STEREO_DIAGNOSTICS
+    );
 
   const focalLengthPxRef = useRef<number | null>(null);
 
@@ -452,6 +544,143 @@ function App() {
   const fovRef = useRef(65);
 
   const spatialFilterRef = useRef(new OneEuroFilter3D());
+
+
+  const updateStereoPoint = useCallback(() => {
+    const calibration = stereoCalibrationRef.current;
+
+    if (!calibration) return;
+
+    const primary = primaryStereoTipRef.current;
+    const secondary = secondaryStereoTipRef.current;
+
+    if (!primary || !secondary) {
+      setStereoSpatialPoint(null);
+
+      setStereoDiagnostics({
+        ...INITIAL_STEREO_DIAGNOSTICS,
+        status: !primary
+          ? "Waiting for Camera 1 hand"
+          : "Waiting for Camera 2 hand",
+      });
+
+      lastStereoPairKeyRef.current = "";
+      stereoFilterRef.current.reset();
+
+      return;
+    }
+
+    // Compare the timestamps at which the latest hand observations
+    // were processed by their respective video loops.
+    //
+    // This is a software timing approximation, not hardware exposure
+    // synchronization.
+    const pairSkewMs = Math.abs(
+      primary.timestamp - secondary.timestamp
+    );
+
+    if (pairSkewMs > STEREO_THRESHOLDS.maxPairSkewMs) {
+      setStereoDiagnostics((previous) => ({
+        ...previous,
+        status: "Waiting for a synchronized pair",
+        pairSkewMs,
+      }));
+
+      // Keep the last valid point, but do not add a new one.
+      return;
+    }
+
+    const pairKey =
+      `${primary.timestamp.toFixed(2)}:` +
+      `${secondary.timestamp.toFixed(2)}`;
+
+    if (pairKey === lastStereoPairKeyRef.current) {
+      return;
+    }
+
+    lastStereoPairKeyRef.current = pairKey;
+
+    const result = triangulateStereoPoint(
+      calibration,
+      primary,
+      secondary
+    );
+
+    if (!result) {
+      setStereoSpatialPoint(null);
+
+      setStereoDiagnostics({
+        status: "Triangulation failed",
+        pairSkewMs,
+        rayGapMm: null,
+        reprojectionErrorPx: null,
+        depthCm: null,
+      });
+
+      stereoFilterRef.current.reset();
+
+      return;
+    }
+
+    const depthMm = result.depthMm;
+
+    const qualityAccepted =
+      result.rayGapMm <=
+      STEREO_THRESHOLDS.maxRayGapMm &&
+      result.reprojectionErrorPx <=
+      STEREO_THRESHOLDS.maxReprojectionErrorPx &&
+      depthMm >= STEREO_THRESHOLDS.minDepthMm &&
+      depthMm <= STEREO_THRESHOLDS.maxDepthMm;
+
+    if (!qualityAccepted) {
+      setStereoSpatialPoint(null);
+
+      setStereoDiagnostics({
+        status: "Low-confidence reconstruction rejected",
+        pairSkewMs,
+        rayGapMm: result.rayGapMm,
+        reprojectionErrorPx: result.reprojectionErrorPx,
+        depthCm: depthMm / 10,
+      });
+
+      stereoFilterRef.current.reset();
+
+      return;
+    }
+
+    // Convert Camera 1 OpenCV coordinates (mm)
+    // to the existing SpatialSketch convention (metres).
+    //
+    // The two sign inversions preserve the existing
+    // mirrored X and upward-positive Y conventions.
+
+    const cameraPoint: SpatialPoint = {
+      x: -result.pointCamera1Mm.x / 1000,
+      y: -result.pointCamera1Mm.y / 1000,
+      z: result.pointCamera1Mm.z / 1000,
+    };
+
+    const pairTimestamp = Math.max(
+      primary.timestamp,
+      secondary.timestamp
+    );
+
+    const smoothedPoint = stereoFilterRef.current.update(
+      cameraPoint,
+      pairTimestamp
+    );
+
+    setStereoSpatialPoint(smoothedPoint);
+
+    setStereoDiagnostics({
+      status: "Stereo reconstruction active",
+      pairSkewMs,
+      rayGapMm: result.rayGapMm,
+      reprojectionErrorPx: result.reprojectionErrorPx,
+      depthCm: depthMm / 10,
+    });
+  }, []);
+
 
   useEffect(() => {
     fovRef.current = horizontalFovDeg;
@@ -1417,6 +1646,15 @@ function App() {
     ? calibration.quality.toUpperCase()
     : "NOT CALIBRATED";
 
+  const activeSpatialPoint =
+    spatialInputMode === "stereo"
+      ? stereoSpatialPoint
+      : spatialPoint;
+
+  const spatialSourceLabel =
+    spatialInputMode === "stereo"
+      ? "STEREO · CAMERA 1 + 2"
+      : "MONOCULAR · CAMERA 1";
 
   const downloadStereoCheckerboard = () => {
     const columns = Math.max(3, Math.floor(stereoBoardColumns));
@@ -1618,38 +1856,56 @@ function App() {
 
             {/* CAMERA 1: Infinix laptop webcam */}
             <section className="camera-panel primary-camera-panel">
-
-              <div className="panel-heading">
-                <div>
-                  <span className="eyebrow">CAMERA 01 / PRIMARY</span>
+              {/* Compact HUD writing & controls on top of the camera field */}
+              <div className="camera-hud-bar">
+                <div className="camera-hud-title">
+                  <span className="eyebrow">CAM 01</span>
                   <h3>Laptop Camera</h3>
+                  <span className="resolution">
+                    {cameraImageWidth} ×{" "}
+                    {Math.round(cameraImageWidth / cameraAspectRatio)}
+                  </span>
                 </div>
 
-                <span className={`detection-pill ${status === "running" ? "active" : ""
-                  }`}>
-                  {status === "running"
-                    ? debug.detected
-                      ? "HAND DETECTED"
-                      : "TRACKING"
-                    : status === "starting"
-                      ? "CONNECTING"
-                      : status === "error"
-                        ? "ERROR"
-                        : "OFFLINE"}
-                </span>
-              </div>
+                <div className="camera-hud-actions">
+                  <button
+                    className="primary-button"
+                    onClick={startCamera}
+                    disabled={status === "starting" || status === "running"}
+                  >
+                    {status === "starting" ? "Connecting..." : "Start tracking"}
+                  </button>
 
-              <span className="resolution">
-                {cameraImageWidth} × {
-                  Math.round(cameraImageWidth / cameraAspectRatio)
-                }
-              </span>
+                  <button
+                    className="secondary-button"
+                    onClick={stopCamera}
+                    disabled={status !== "running" && status !== "starting"}
+                  >
+                    Stop
+                  </button>
+
+                  <span
+                    className={`detection-pill ${status === "running" ? "active" : ""
+                      }`}
+                  >
+                    {status === "running"
+                      ? debug.detected
+                        ? "HAND DETECTED"
+                        : "TRACKING"
+                      : status === "starting"
+                        ? "CONNECTING"
+                        : status === "error"
+                          ? "ERROR"
+                          : "OFFLINE"}
+                  </span>
+                </div>
+              </div>
 
               <div
                 className="camera-stage"
                 style={{
                   height: `${primaryPreviewHeight}px`,
-                  flex: "0 0 auto",
+                  aspectRatio: `${cameraAspectRatio || 4 / 3}`,
                 }}
               >
                 <video
@@ -1668,92 +1924,69 @@ function App() {
                 {status !== "running" && (
                   <div className="camera-placeholder">
                     <div className="camera-placeholder-icon">◎</div>
-
                     <strong>
                       {status === "starting"
                         ? "Initializing laptop camera..."
                         : "Laptop camera offline"}
                     </strong>
-
                     <span>
                       {status === "idle"
-                        ? "Start Camera 1 from the controls."
+                        ? "Start Camera 1 from the top bar."
                         : error}
                     </span>
                   </div>
                 )}
               </div>
 
-              <div className="camera-controls">
-                <button
-                  className="primary-button"
-                  onClick={startCamera}
-                  disabled={
-                    status === "starting" ||
-                    status === "running"
-                  }
-                >
-                  {status === "starting"
-                    ? "Connecting..."
-                    : "Start tracking"}
-                </button>
-
-                <button
-                  className="secondary-button"
-                  onClick={stopCamera}
-                  disabled={
-                    status !== "running" &&
-                    status !== "starting"
-                  }
-                >
-                  Stop camera
-                </button>
-              </div>
-
               {status === "error" && (
-                <p className="error-message">{error}</p>
+                <p className="error-message camera-hud-error">{error}</p>
               )}
             </section>
 
-
             {/* CAMERA 2: Motorola DroidCam */}
             <section className="camera-panel secondary-camera-panel">
-
-              <div className="secondary-camera-header">
-                <div>
-                  <span className="eyebrow">
-                    CAMERA 02 / SECONDARY
-                  </span>
-
+              {/* Compact HUD writing & telemetry on top of the camera field */}
+              <div className="camera-hud-bar">
+                <div className="camera-hud-title">
+                  <span className="eyebrow">CAM 02</span>
                   <h3>Motorola · DroidCam</h3>
+                  <span className="resolution">
+                    {secondaryMetrics.width > 0
+                      ? `${secondaryMetrics.width} × ${secondaryMetrics.height}`
+                      : "640 × 480 target"}
+                  </span>
                 </div>
 
-                <span className={`detection-pill ${secondaryStatus === "running" ? "active" : ""
-                  }`}>
-                  {secondaryStatus === "running"
-                    ? secondaryHandDetected
-                      ? "HAND DETECTED"
-                      : "TRACKING"
-                    : secondaryStatus === "starting"
-                      ? "CONNECTING"
-                      : "OFFLINE"}
-                </span>
-              </div>
+                <div className="camera-hud-actions">
+                  <span className="hud-fps">
+                    {secondaryMetrics.inferenceFps.toFixed(1)} FPS
+                  </span>
 
-              <span className="resolution">
-                {secondaryMetrics.width > 0
-                  ? `${secondaryMetrics.width} × ${secondaryMetrics.height}`
-                  : "No video signal"}
-              </span>
+                  <span
+                    className={`detection-pill ${secondaryStatus === "running" ? "active" : ""
+                      }`}
+                  >
+                    {secondaryStatus === "running"
+                      ? secondaryHandDetected
+                        ? "HAND DETECTED"
+                        : "TRACKING"
+                      : secondaryStatus === "starting"
+                        ? "CONNECTING"
+                        : "OFFLINE"}
+                  </span>
+                </div>
+              </div>
 
               <div
                 className="secondary-camera-stage"
                 style={{
                   height: `${secondaryPreviewHeight}px`,
-                  flex: "0 0 auto",
+                  aspectRatio: `${secondaryMetrics.width > 0 && secondaryMetrics.height > 0
+                    ? secondaryMetrics.width / secondaryMetrics.height
+                    : 4 / 3
+                    }`,
                 }}
               >
-
                 <video
                   ref={secondaryVideoRef}
                   autoPlay
@@ -1761,9 +1994,7 @@ function App() {
                   playsInline
                   className="secondary-camera-video"
                   style={{
-                    transform: secondaryPreviewMirrored
-                      ? "scaleX(-1)"
-                      : "none",
+                    transform: secondaryPreviewMirrored ? "scaleX(-1)" : "none",
                   }}
                 />
 
@@ -1771,24 +2002,18 @@ function App() {
                   ref={secondaryLandmarkCanvasRef}
                   className="secondary-landmark-canvas"
                   style={{
-                    transform: secondaryPreviewMirrored
-                      ? "scaleX(-1)"
-                      : "none",
+                    transform: secondaryPreviewMirrored ? "scaleX(-1)" : "none",
                   }}
                 />
 
                 {secondaryStatus !== "running" && (
                   <div className="secondary-camera-placeholder">
-                    <span className="camera-placeholder-icon">
-                      📱
-                    </span>
-
+                    <span className="camera-placeholder-icon">📱</span>
                     <strong>
                       {secondaryStatus === "starting"
                         ? "Connecting to Moto G62..."
                         : "Phone camera offline"}
                     </strong>
-
                     <span>
                       {secondaryError ||
                         "Start Camera 2 from Camera Configuration."}
@@ -1796,19 +2021,6 @@ function App() {
                   </div>
                 )}
               </div>
-
-              <div className="secondary-feed-status">
-                <span>
-                  {secondaryMetrics.width > 0
-                    ? `${secondaryMetrics.width} × ${secondaryMetrics.height}`
-                    : "640 × 480 target"}
-                </span>
-
-                <span>
-                  {secondaryMetrics.inferenceFps.toFixed(1)} FPS inference
-                </span>
-              </div>
-
             </section>
 
           </div>
@@ -1829,8 +2041,8 @@ function App() {
                 type="button"
                 className="secondary-button"
                 onClick={() => {
-                  setPrimaryPreviewHeight(300);
-                  setSecondaryPreviewHeight(270);
+                  setPrimaryPreviewHeight(235);
+                  setSecondaryPreviewHeight(225);
                 }}
               >
                 Reset sizes
@@ -1848,9 +2060,9 @@ function App() {
               <input
                 id="primary-preview-size"
                 type="range"
-                min="180"
+                min="160"
                 max="450"
-                step="10"
+                step="5"
                 value={primaryPreviewHeight}
                 onChange={(event) =>
                   setPrimaryPreviewHeight(Number(event.target.value))
@@ -1869,9 +2081,9 @@ function App() {
               <input
                 id="secondary-preview-size"
                 type="range"
-                min="180"
+                min="160"
                 max="450"
-                step="10"
+                step="5"
                 value={secondaryPreviewHeight}
                 onChange={(event) =>
                   setSecondaryPreviewHeight(Number(event.target.value))
@@ -2517,7 +2729,9 @@ function App() {
           </section>
 
           <SpatialPreview
-            point={spatialPoint}
+            key={spatialInputMode}
+            point={activeSpatialPoint}
+            sourceLabel={spatialSourceLabel}
             workspaceDepthCm={validBackgroundDistance ?? 270}
             horizontalFovDeg={horizontalFovDeg}
             focalLengthPx={calibratedFocalLengthPx}
