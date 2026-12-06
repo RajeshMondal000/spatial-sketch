@@ -51,10 +51,14 @@ import { createHandLandmarker, type InferenceDelegate } from "./vision/handLandm
 import "./App.css";
 
 import SpatialAROverlay from "./vision/SpatialAROverlay";
+import * as THREE from "three";
+
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 
 import {
   createSpatialObjectId,
   createSpatialSceneObject,
+  createSpatialModelObject,
   type SpatialPrimitiveType,
   type SpatialSceneObject,
 } from "./vision/spatialScene";
@@ -699,6 +703,16 @@ function App() {
 
   const [interactionMessage, setInteractionMessage] =
     useState("Pinch near an object to grab and move it.");
+
+  // Imported 3D model management.
+  const modelFileInputRef =
+    useRef<HTMLInputElement>(null);
+
+  const [modelImportBusy, setModelImportBusy] =
+    useState(false);
+
+  const [modelImportMessage, setModelImportMessage] =
+    useState("Import a GLB or self-contained GLTF model.");
 
   // Refs used by the real-time tracking loop.
   const sceneObjectsRef = useRef(sceneObjects);
@@ -2398,6 +2412,163 @@ function App() {
   };
 
 
+  const handleModelImport = async (
+    event: ChangeEvent<HTMLInputElement>
+  ) => {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+
+    if (!file) return;
+
+    try {
+      setModelImportBusy(true);
+      setModelImportMessage(`Importing ${file.name}...`);
+
+      const extension = file.name
+        .split(".")
+        .pop()
+        ?.toLowerCase();
+
+      if (extension !== "glb" && extension !== "gltf") {
+        throw new Error(
+          "Unsupported model format. Select a .glb or .gltf file."
+        );
+      }
+
+      // Avoid unexpectedly large uploads on the local laptop.
+      const maximumFileSize = 100 * 1024 * 1024;
+
+      if (file.size > maximumFileSize) {
+        throw new Error(
+          "The model exceeds the 100 MB import limit."
+        );
+      }
+
+      let sourceData: ArrayBuffer | string;
+
+      if (extension === "glb") {
+        // GLB contains its geometry and embedded resources
+        // in a single binary file.
+        sourceData = await file.arrayBuffer();
+      } else {
+        // Only self-contained GLTF files are supported in
+        // this import pass.
+        const text = await file.text();
+
+        const document = JSON.parse(text) as {
+          buffers?: Array<{ uri?: string }>;
+          images?: Array<{ uri?: string }>;
+        };
+
+        const externalUris = [
+          ...(document.buffers ?? []),
+          ...(document.images ?? []),
+        ]
+          .map((resource) => resource.uri)
+          .filter(
+            (uri): uri is string =>
+              typeof uri === "string" &&
+              !uri.startsWith("data:")
+          );
+
+        if (externalUris.length > 0) {
+          throw new Error(
+            "This GLTF references separate texture or binary files. " +
+            "Please export it as a self-contained GLB, or use a GLTF " +
+            "with embedded data resources."
+          );
+        }
+
+        sourceData = text;
+      }
+
+      const loader = new GLTFLoader();
+
+      // Parse locally. No model is uploaded to a server.
+      const importedScene =
+        await new Promise<THREE.Object3D>(
+          (resolve, reject) => {
+            loader.parse(
+              sourceData,
+              "",
+              (gltf) => {
+                const root =
+                  gltf.scene ?? gltf.scenes[0];
+
+                if (!root) {
+                  reject(
+                    new Error(
+                      "The imported file does not contain a 3D scene."
+                    )
+                  );
+
+                  return;
+                }
+
+                resolve(root);
+              },
+              (error) => {
+                reject(
+                  error instanceof Error
+                    ? error
+                    : new Error(String(error))
+                );
+              }
+            );
+          }
+        );
+
+      const modelObject = createSpatialModelObject(
+        file.name,
+        importedScene,
+        sceneObjectsRef.current.length
+      );
+
+      const next = [
+        ...sceneObjectsRef.current,
+        modelObject,
+      ];
+
+      // Update runtime references and UI.
+      sceneObjectsRef.current = next;
+      setSceneObjects(next);
+
+      selectedSceneObjectIdRef.current =
+        modelObject.id;
+
+      setSelectedSceneObjectId(modelObject.id);
+
+      setModelImportMessage(
+        `${file.name} imported successfully. ` +
+        "Largest dimension normalized to 20 cm at scale 1."
+      );
+
+      setInteractionMessage(
+        `${modelObject.name} is ready. Select it or use pinch-to-grab.`
+      );
+
+    } catch (cause) {
+      const message =
+        cause instanceof Error
+          ? cause.message
+          : String(cause);
+
+      setModelImportMessage(
+        `Import failed: ${message}`
+      );
+
+      console.error("SpatialSketch model import:", cause);
+
+    } finally {
+      setModelImportBusy(false);
+
+      // Reset so the same file can be selected again.
+      input.value = "";
+    }
+  };
+
+
+
   const addSceneObject = (
     type: SpatialPrimitiveType
   ) => {
@@ -3098,6 +3269,61 @@ function App() {
                 ))}
               </div>
 
+
+              {/* Local GLB / GLTF model import */}
+              <input
+                ref={modelFileInputRef}
+                type="file"
+                accept=".glb,.gltf,model/gltf-binary,model/gltf+json"
+                hidden
+                onChange={(event) => void handleModelImport(event)}
+              />
+
+              <button
+                type="button"
+                className="primary-button"
+                disabled={modelImportBusy}
+                onClick={() => modelFileInputRef.current?.click()}
+                style={{
+                  width: "100%",
+                  marginTop: 12,
+                  padding: 12,
+                  fontSize: 11,
+                  opacity: modelImportBusy ? 0.6 : 1,
+                }}
+              >
+                {modelImportBusy
+                  ? "Importing 3D model..."
+                  : "＋ Import GLB / GLTF Model"}
+              </button>
+
+              <p
+                role="status"
+                aria-live="polite"
+                style={{
+                  margin: "7px 0 0",
+                  color: "#91a1b6",
+                  fontSize: 10,
+                  lineHeight: 1.6,
+                  overflowWrap: "anywhere",
+                }}
+              >
+                {modelImportMessage}
+              </p>
+
+              <small
+                style={{
+                  display: "block",
+                  marginTop: 5,
+                  color: "#71849c",
+                  fontSize: 9,
+                }}
+              >
+                GLB recommended. Self-contained GLTF supported.
+                Imported models are normalized to 20 cm at scale 1.
+              </small>
+
+
               {/* Object list */}
               <div style={{ marginTop: 17 }}>
                 <div
@@ -3195,9 +3421,9 @@ function App() {
                             </strong>
 
                             <small style={{ color: "#91a1b6", fontSize: 9 }}>
-                              {object.type.toUpperCase()} · Z {
-                                object.position.z.toFixed(2)
-                              } m
+                              {object.type === "model"
+                                ? `MODEL · ${object.modelFileName ?? "Imported asset"}`
+                                : `${object.type.toUpperCase()} · Z ${object.position.z.toFixed(2)} m`}
                             </small>
                           </span>
                         </button>
@@ -3382,11 +3608,15 @@ function App() {
                     </div>
                   </div>
 
-                  {/* Scale and color */}
+
+                  {/* Model and primitive properties */}
                   <div
                     style={{
                       display: "grid",
-                      gridTemplateColumns: "1fr 1fr",
+                      gridTemplateColumns:
+                        selectedSceneObject.type === "model"
+                          ? "1fr"
+                          : "1fr 1fr",
                       gap: 12,
                     }}
                   >
@@ -3410,7 +3640,12 @@ function App() {
                         onChange={(event) => {
                           const value = Number(event.target.value);
 
-                          if (!Number.isFinite(value) || value <= 0) return;
+                          if (
+                            !Number.isFinite(value) ||
+                            value <= 0
+                          ) {
+                            return;
+                          }
 
                           updateSceneObject(
                             selectedSceneObject.id,
@@ -3418,37 +3653,46 @@ function App() {
                           );
                         }}
                       />
+
+                      {selectedSceneObject.type === "model" && (
+                        <small style={{ color: "#71849c", lineHeight: 1.5 }}>
+                          Scale 1 represents a 20 cm maximum model dimension.
+                        </small>
+                      )}
                     </label>
 
-                    <label
-                      style={{
-                        display: "flex",
-                        flexDirection: "column",
-                        gap: 7,
-                        fontSize: 10,
-                        color: "#aabbd0",
-                      }}
-                    >
-                      Object Color
-
-                      <input
-                        type="color"
-                        value={selectedSceneObject.color}
-                        onChange={(event) =>
-                          updateSceneObject(
-                            selectedSceneObject.id,
-                            { color: event.target.value }
-                          )
-                        }
+                    {selectedSceneObject.type !== "model" && (
+                      <label
                         style={{
-                          width: "100%",
-                          height: 34,
-                          padding: 3,
-                          cursor: "pointer",
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: 7,
+                          fontSize: 10,
+                          color: "#aabbd0",
                         }}
-                      />
-                    </label>
+                      >
+                        Object Color
+
+                        <input
+                          type="color"
+                          value={selectedSceneObject.color}
+                          onChange={(event) =>
+                            updateSceneObject(
+                              selectedSceneObject.id,
+                              { color: event.target.value }
+                            )
+                          }
+                          style={{
+                            width: "100%",
+                            height: 34,
+                            padding: 3,
+                            cursor: "pointer",
+                          }}
+                        />
+                      </label>
+                    )}
                   </div>
+
 
                   {/* Object actions */}
                   <div

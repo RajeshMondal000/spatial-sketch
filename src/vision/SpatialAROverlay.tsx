@@ -1,6 +1,9 @@
 
 import { useEffect, useRef } from "react";
 import * as THREE from "three";
+import {
+    clone as cloneSkeleton,
+} from "three/addons/utils/SkeletonUtils.js";
 
 import type { SpatialPoint } from "./spatialMapping";
 import type { SpatialSceneObject } from "./spatialScene";
@@ -24,28 +27,23 @@ interface SpatialAROverlayProps {
 
 interface ObjectVisual {
     root: THREE.Group;
-    body: THREE.Mesh<
-        THREE.BufferGeometry,
-        THREE.MeshBasicMaterial
-    >;
-    edges: THREE.LineSegments<
-        THREE.EdgesGeometry,
-        THREE.LineBasicMaterial
-    >;
-}
 
-interface ObjectVisual {
-    root: THREE.Group;
-    body: THREE.Mesh<
+    body?: THREE.Mesh<
         THREE.BufferGeometry,
         THREE.MeshBasicMaterial
     >;
-    bodyMaterial: THREE.MeshBasicMaterial;
-    edges: THREE.LineSegments<
+
+    bodyMaterial?: THREE.MeshBasicMaterial;
+
+    edges?: THREE.LineSegments<
         THREE.EdgesGeometry,
         THREE.LineBasicMaterial
     >;
-    edgeMaterial: THREE.LineBasicMaterial;
+
+    edgeMaterial?: THREE.LineBasicMaterial;
+
+    modelRoot?: THREE.Object3D;
+    outline?: THREE.BoxHelper;
 }
 
 function getIntrinsics(
@@ -129,15 +127,23 @@ function configureProjection(
         .invert();
 }
 
-function createGeometry(
+function createPrimitiveGeometry(
     type: SpatialSceneObject["type"]
 ): THREE.BufferGeometry {
     switch (type) {
         case "cube":
-            return new THREE.BoxGeometry(0.12, 0.12, 0.12);
+            return new THREE.BoxGeometry(
+                0.12,
+                0.12,
+                0.12
+            );
 
         case "sphere":
-            return new THREE.SphereGeometry(0.065, 28, 20);
+            return new THREE.SphereGeometry(
+                0.065,
+                28,
+                20
+            );
 
         case "cylinder":
             return new THREE.CylinderGeometry(
@@ -161,15 +167,69 @@ function createGeometry(
                 12,
                 36
             );
+
         default:
-            return new THREE.BoxGeometry(0.12, 0.12, 0.12);
+            return new THREE.BoxGeometry(
+                0.12,
+                0.12,
+                0.12
+            );
     }
+}
+
+function cloneModelScene(
+    source: THREE.Object3D
+): THREE.Object3D {
+    const clone = cloneSkeleton(source);
+
+    // Clone materials so each imported model can have
+    // its own selection and visibility lifecycle.
+    clone.traverse((child) => {
+        if (child instanceof THREE.Mesh) {
+            child.material = Array.isArray(child.material)
+                ? child.material.map((material) => material.clone())
+                : child.material.clone();
+        }
+    });
+
+    return clone;
 }
 
 function createObjectVisual(
     object: SpatialSceneObject
 ): ObjectVisual {
-    const geometry = createGeometry(object.type);
+    const root = new THREE.Group();
+
+    // Imported GLB/GLTF model.
+    if (object.type === "model" && object.modelScene) {
+        const modelRoot = cloneModelScene(
+            object.modelScene
+        );
+
+        root.add(modelRoot);
+
+        // Highlight the selected model without destroying
+        // its original materials or textures.
+        const outline = new THREE.BoxHelper(
+            modelRoot,
+            0xfacc15
+        );
+
+        outline.visible = false;
+
+        root.add(outline);
+
+        return {
+            root,
+            modelRoot,
+            outline,
+        };
+    }
+
+    // Existing primitive geometry.
+    const geometry = createPrimitiveGeometry(
+        object.type
+    );
 
     const bodyMaterial = new THREE.MeshBasicMaterial({
         color: object.color,
@@ -184,7 +244,9 @@ function createObjectVisual(
         bodyMaterial
     );
 
-    const edgeGeometry = new THREE.EdgesGeometry(geometry);
+    const edgeGeometry = new THREE.EdgesGeometry(
+        geometry
+    );
 
     const edgeMaterial = new THREE.LineBasicMaterial({
         color: object.color,
@@ -196,8 +258,6 @@ function createObjectVisual(
         edgeGeometry,
         edgeMaterial
     );
-
-    const root = new THREE.Group();
 
     root.add(body);
     root.add(edges);
@@ -212,10 +272,54 @@ function createObjectVisual(
 }
 
 function disposeVisual(visual: ObjectVisual) {
-    visual.body.geometry.dispose();
-    visual.edges.geometry.dispose();
-    visual.bodyMaterial.dispose();
-    visual.edgeMaterial.dispose();
+    if (visual.body) {
+        visual.body.geometry.dispose();
+    }
+
+    if (visual.bodyMaterial) {
+        visual.bodyMaterial.dispose();
+    }
+
+    if (visual.edges) {
+        visual.edges.geometry.dispose();
+    }
+
+    if (visual.edgeMaterial) {
+        visual.edgeMaterial.dispose();
+    }
+
+    // Dispose the cloned model geometry and materials.
+    // Textures are shared by cloned materials and are not
+    // disposed here.
+    if (visual.modelRoot) {
+        visual.modelRoot.traverse((child) => {
+            if (child instanceof THREE.Mesh) {
+                child.geometry.dispose();
+
+                const materials = Array.isArray(child.material)
+                    ? child.material
+                    : [child.material];
+
+                materials.forEach((material) => {
+                    material.dispose();
+                });
+            }
+        });
+    }
+
+    if (visual.outline) {
+        visual.outline.geometry.dispose();
+
+        const materials = Array.isArray(
+            visual.outline.material
+        )
+            ? visual.outline.material
+            : [visual.outline.material];
+
+        materials.forEach((material) => {
+            material.dispose();
+        });
+    }
 }
 
 export default function SpatialAROverlay({
@@ -231,11 +335,11 @@ export default function SpatialAROverlay({
     selectedObjectId,
 }: SpatialAROverlayProps) {
     const hostRef = useRef<HTMLDivElement>(null);
+
     const objectsRef = useRef(objects);
     const selectedObjectIdRef = useRef(selectedObjectId);
     const pointRef = useRef(point);
 
-    // Keep renderer data current without rebuilding WebGL.
     useEffect(() => {
         objectsRef.current = objects;
     }, [objects]);
@@ -300,10 +404,7 @@ export default function SpatialAROverlay({
         const scene = new THREE.Scene();
         scene.background = null;
 
-        // Convert OpenCV's +Y-down, +Z-forward coordinates
-        // into Three.js camera coordinates.
         const cameraSpace = new THREE.Group();
-
         cameraSpace.rotation.x = Math.PI;
 
         scene.add(cameraSpace);
@@ -328,17 +429,26 @@ export default function SpatialAROverlay({
             })
         );
 
-        // Fingertip indicator.
+        // Camera-relative fingertip marker.
+        const markerGeometry = new THREE.SphereGeometry(
+            0.012,
+            16,
+            12
+        );
+
+        const markerMaterial = new THREE.MeshBasicMaterial({
+            color: 0xfacc15,
+            transparent: true,
+            opacity: 0.95,
+        });
+
         const marker = new THREE.Mesh(
-            new THREE.SphereGeometry(0.012, 16, 12),
-            new THREE.MeshBasicMaterial({
-                color: 0xfacc15,
-                transparent: true,
-                opacity: 0.95,
-            })
+            markerGeometry,
+            markerMaterial
         );
 
         marker.visible = false;
+
         cameraSpace.add(marker);
 
         const visuals = new Map<string, ObjectVisual>();
@@ -362,8 +472,7 @@ export default function SpatialAROverlay({
                 const selected =
                     object.id === selectedObjectIdRef.current;
 
-                // Scene positions use SpatialSketch coordinates.
-                // Convert them to raw camera coordinates.
+                // SpatialSketch coordinates to raw camera coordinates.
                 visual.root.position.set(
                     -object.position.x,
                     -object.position.y,
@@ -371,9 +480,15 @@ export default function SpatialAROverlay({
                 );
 
                 visual.root.rotation.set(
-                    THREE.MathUtils.degToRad(-object.rotation.x),
-                    THREE.MathUtils.degToRad(object.rotation.y),
-                    THREE.MathUtils.degToRad(-object.rotation.z)
+                    THREE.MathUtils.degToRad(
+                        -object.rotation.x
+                    ),
+                    THREE.MathUtils.degToRad(
+                        object.rotation.y
+                    ),
+                    THREE.MathUtils.degToRad(
+                        -object.rotation.z
+                    )
                 );
 
                 visual.root.scale.setScalar(
@@ -382,17 +497,36 @@ export default function SpatialAROverlay({
 
                 visual.root.visible = object.visible;
 
-                visual.bodyMaterial.color.set(object.color);
-                visual.bodyMaterial.opacity = selected ? 0.3 : 0.2;
+                if (
+                    visual.bodyMaterial &&
+                    visual.edgeMaterial
+                ) {
+                    visual.bodyMaterial.color.set(object.color);
+                    visual.bodyMaterial.opacity = selected
+                        ? 0.3
+                        : 0.2;
 
-                visual.edgeMaterial.color.set(
-                    selected ? "#facc15" : object.color
-                );
+                    visual.edgeMaterial.color.set(
+                        selected ? "#facc15" : object.color
+                    );
 
-                visual.edgeMaterial.opacity = selected ? 1 : 0.85;
+                    visual.edgeMaterial.opacity = selected
+                        ? 1
+                        : 0.85;
+                }
+
+                if (visual.modelRoot && visual.outline) {
+                    visual.modelRoot.updateMatrixWorld(true);
+
+                    visual.outline.visible = selected;
+
+                    if (selected) {
+                        visual.outline.update();
+                    }
+                }
             }
 
-            // Remove objects deleted from the scene manager.
+            // Remove deleted objects and release their GPU resources.
             for (const [id, visual] of visuals) {
                 if (!currentIds.has(id)) {
                     cameraSpace.remove(visual.root);
@@ -402,7 +536,8 @@ export default function SpatialAROverlay({
             }
         };
 
-        // Match the AR viewport to the actual contained video image.
+        // Align the transparent rendering viewport with the
+        // contained camera image and its letterbox boundaries.
         const resize = () => {
             if (!host.isConnected) return;
 

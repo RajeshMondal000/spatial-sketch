@@ -1,4 +1,9 @@
 
+import * as THREE from "three";
+import {
+    clone as cloneSkeleton,
+} from "three/addons/utils/SkeletonUtils.js";
+
 export type SpatialPrimitiveType =
     | "cube"
     | "sphere"
@@ -6,10 +11,14 @@ export type SpatialPrimitiveType =
     | "cone"
     | "torus";
 
+export type SpatialObjectType =
+    | SpatialPrimitiveType
+    | "model";
+
 export interface SpatialSceneObject {
     id: string;
     name: string;
-    type: SpatialPrimitiveType;
+    type: SpatialObjectType;
 
     position: {
         x: number;
@@ -26,6 +35,10 @@ export interface SpatialSceneObject {
     scale: number;
     color: string;
     visible: boolean;
+
+    // Present only for imported GLB/GLTF models.
+    modelScene?: THREE.Object3D;
+    modelFileName?: string;
 }
 
 export function createSpatialObjectId(): string {
@@ -53,7 +66,10 @@ const INITIAL_POSITIONS = [
     { x: -0.17, y: -0.16, z: 0.6 },
 ];
 
-const PRIMITIVE_COLORS: Record<SpatialPrimitiveType, string> = {
+const PRIMITIVE_COLORS: Record<
+    SpatialPrimitiveType,
+    string
+> = {
     cube: "#38bdf8",
     sphere: "#a78bfa",
     cylinder: "#34d399",
@@ -61,7 +77,10 @@ const PRIMITIVE_COLORS: Record<SpatialPrimitiveType, string> = {
     torus: "#f472b6",
 };
 
-const PRIMITIVE_NAMES: Record<SpatialPrimitiveType, string> = {
+const PRIMITIVE_NAMES: Record<
+    SpatialPrimitiveType,
+    string
+> = {
     cube: "Cube",
     sphere: "Sphere",
     cylinder: "Cylinder",
@@ -69,10 +88,7 @@ const PRIMITIVE_NAMES: Record<SpatialPrimitiveType, string> = {
     torus: "Torus",
 };
 
-export function createSpatialSceneObject(
-    type: SpatialPrimitiveType,
-    index = 0
-): SpatialSceneObject {
+function getInitialPosition(index: number) {
     const position =
         INITIAL_POSITIONS[index % INITIAL_POSITIONS.length];
 
@@ -81,25 +97,105 @@ export function createSpatialSceneObject(
     );
 
     return {
-        id: createSpatialObjectId(),
+        x: position.x,
+        y: position.y,
+        z: position.z + layer * 0.15,
+    };
+}
 
+export function createSpatialSceneObject(
+    type: SpatialPrimitiveType,
+    index = 0
+): SpatialSceneObject {
+    return {
+        id: createSpatialObjectId(),
         name: `${PRIMITIVE_NAMES[type]} ${index + 1}`,
         type,
-
-        position: {
-            x: position.x,
-            y: position.y,
-            z: position.z + layer * 0.15,
-        },
-
+        position: getInitialPosition(index),
         rotation: {
             x: 0,
             y: 0,
             z: 0,
         },
-
         scale: 1,
         color: PRIMITIVE_COLORS[type],
         visible: true,
+    };
+}
+
+/**
+ * Creates a normalized 3D model object.
+ *
+ * The model's largest bounding-box dimension is normalized
+ * to 0.20 metres. The model retains its original materials
+ * and textures.
+ */
+export function createSpatialModelObject(
+    fileName: string,
+    sourceScene: THREE.Object3D,
+    index = 0
+): SpatialSceneObject {
+    const model = cloneSkeleton(sourceScene);
+
+    model.updateMatrixWorld(true);
+
+    const bounds = new THREE.Box3().setFromObject(model);
+
+    if (bounds.isEmpty()) {
+        throw new Error(
+            "The imported model does not contain visible geometry."
+        );
+    }
+
+    const size = bounds.getSize(new THREE.Vector3());
+    const center = bounds.getCenter(new THREE.Vector3());
+
+    const largestDimension = Math.max(
+        size.x,
+        size.y,
+        size.z
+    );
+
+    if (
+        !Number.isFinite(largestDimension) ||
+        largestDimension <= 0
+    ) {
+        throw new Error(
+            "Unable to calculate the imported model dimensions."
+        );
+    }
+
+    const targetSizeMeters = 0.20;
+    const normalizationScale =
+        targetSizeMeters / largestDimension;
+
+    // Centre the model around its origin.
+    model.position.sub(center);
+
+    const normalizedScene = new THREE.Group();
+    normalizedScene.add(model);
+
+    normalizedScene.scale.setScalar(normalizationScale);
+
+    const cleanedName = fileName.replace(
+        /\.(glb|gltf)$/i,
+        ""
+    );
+
+    return {
+        id: createSpatialObjectId(),
+        name: cleanedName || "Imported Model",
+        type: "model",
+        position: getInitialPosition(index),
+        rotation: {
+            x: 0,
+            y: 0,
+            z: 0,
+        },
+        scale: 1,
+        color: "#e2e8f0",
+        visible: true,
+        modelScene: normalizedScene,
+        modelFileName: fileName,
     };
 }
