@@ -4,6 +4,8 @@ import {
   useRef,
   useState,
   type ChangeEvent,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
 } from "react";
 
 import type {
@@ -271,6 +273,224 @@ function loadSavedCalibration() {
   }
 }
 
+
+interface FloatingWindowRect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+interface FloatingWindowProps {
+  title: string;
+  visible: boolean;
+  onClose: () => void;
+  children: ReactNode;
+  defaultWidth: number;
+  defaultHeight: number;
+  placement?: "top-right" | "bottom-right";
+  className?: string;
+}
+
+function FloatingWindow({
+  title,
+  visible,
+  onClose,
+  children,
+  defaultWidth,
+  defaultHeight,
+  placement = "top-right",
+  className,
+}: FloatingWindowProps) {
+  const [rect, setRect] = useState<FloatingWindowRect>(() => {
+    const viewportWidth = typeof window === "undefined" ? 1440 : window.innerWidth;
+    const viewportHeight = typeof window === "undefined" ? 900 : window.innerHeight;
+    const width = Math.min(defaultWidth, Math.max(300, viewportWidth - 24));
+    const height = Math.min(defaultHeight, Math.max(220, viewportHeight - 100));
+
+    return {
+      left: Math.max(12, viewportWidth - width - 22),
+      top: placement === "bottom-right"
+        ? Math.max(78, viewportHeight - height - 22)
+        : 84,
+      width,
+      height,
+    };
+  });
+
+  const [zIndex, setZIndex] = useState(70);
+  const pointerSessionRef = useRef<{
+    mode: "drag" | "resize";
+    pointerId: number;
+    startX: number;
+    startY: number;
+    startRect: FloatingWindowRect;
+  } | null>(null);
+
+  const beginPointerAction = (
+    mode: "drag" | "resize",
+    event: ReactPointerEvent<HTMLDivElement>,
+  ) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    pointerSessionRef.current = {
+      mode,
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      startRect: rect,
+    };
+  };
+
+  const handlePointerMove = (event: ReactPointerEvent<HTMLElement>) => {
+    const session = pointerSessionRef.current;
+    if (!session || session.pointerId !== event.pointerId) return;
+
+    const dx = event.clientX - session.startX;
+    const dy = event.clientY - session.startY;
+
+    if (session.mode === "drag") {
+      setRect((current) => ({
+        ...current,
+        left: Math.max(
+          8,
+          Math.min(window.innerWidth - current.width - 8, session.startRect.left + dx),
+        ),
+        top: Math.max(
+          72,
+          Math.min(window.innerHeight - current.height - 8, session.startRect.top + dy),
+        ),
+      }));
+      return;
+    }
+
+    setRect((current) => ({
+      ...current,
+      width: Math.max(
+        300,
+        Math.min(window.innerWidth - current.left - 8, session.startRect.width + dx),
+      ),
+      height: Math.max(
+        220,
+        Math.min(window.innerHeight - current.top - 8, session.startRect.height + dy),
+      ),
+    }));
+  };
+
+  const finishPointerAction = (event: ReactPointerEvent<HTMLElement>) => {
+    if (pointerSessionRef.current?.pointerId === event.pointerId) {
+      pointerSessionRef.current = null;
+    }
+  };
+
+  return (
+    <section
+      className={className}
+      aria-hidden={!visible}
+      onPointerDown={() => setZIndex((current) => Math.min(current + 1, 110))}
+      onPointerMove={handlePointerMove}
+      onPointerUp={finishPointerAction}
+      onPointerCancel={finishPointerAction}
+      style={{
+        display: visible ? "flex" : "none",
+        position: "fixed",
+        left: rect.left,
+        top: rect.top,
+        width: rect.width,
+        height: rect.height,
+        minWidth: 300,
+        minHeight: 220,
+        zIndex,
+        flexDirection: "column",
+        overflow: "hidden",
+        boxSizing: "border-box",
+        border: "1px solid rgba(125, 211, 252, 0.32)",
+        borderRadius: 14,
+        background: "rgba(9, 15, 27, 0.97)",
+        boxShadow: "0 22px 70px rgba(0,0,0,0.55)",
+        backdropFilter: "blur(18px)",
+      }}
+    >
+      <div
+        onPointerDown={(event) => beginPointerAction("drag", event)}
+        style={{
+          height: 38,
+          minHeight: 38,
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 12,
+          padding: "0 10px 0 14px",
+          background: "rgba(20, 33, 51, 0.98)",
+          borderBottom: "1px solid #26384f",
+          cursor: "grab",
+          touchAction: "none",
+          userSelect: "none",
+        }}
+      >
+        <span style={{ color: "#dcecff", fontSize: 11, fontWeight: 750, letterSpacing: 0.5 }}>
+          {title}
+        </span>
+        <button
+          type="button"
+          aria-label={`Close ${title}`}
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={(event) => {
+            event.stopPropagation();
+            onClose();
+          }}
+          style={{
+            width: 26,
+            height: 26,
+            border: "1px solid #40516a",
+            borderRadius: 7,
+            background: "#1a2a40",
+            color: "#dbeafe",
+            cursor: "pointer",
+            fontSize: 17,
+            lineHeight: "20px",
+          }}
+        >
+          ×
+        </button>
+      </div>
+
+      <div
+        style={{
+          position: "relative",
+          display: "flex",
+          flex: "1 1 auto",
+          minWidth: 0,
+          minHeight: 0,
+          overflow: "hidden",
+        }}
+      >
+        {children}
+      </div>
+
+      <div
+        aria-label="Resize floating window"
+        title="Drag to resize"
+        onPointerDown={(event) => beginPointerAction("resize", event)}
+        style={{
+          position: "absolute",
+          right: 2,
+          bottom: 2,
+          width: 18,
+          height: 18,
+          zIndex: 5,
+          cursor: "nwse-resize",
+          touchAction: "none",
+          background: "linear-gradient(135deg, transparent 45%, #7dd3fc 46%, #7dd3fc 53%, transparent 54%, transparent 65%, #7dd3fc 66%, #7dd3fc 73%, transparent 74%)",
+          opacity: 0.8,
+        }}
+      />
+    </section>
+  );
+}
+
 function App() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const landmarkCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -330,7 +550,6 @@ function App() {
   const filteredDepthRef = useRef<number | null>(null);
 
   const [status, setStatus] = useState<Status>("idle");
-  const [delegate, setDelegate] = useState<InferenceDelegate | null>(null);
   const [error, setError] = useState("");
 
   // Available Windows webcam devices.
@@ -387,12 +606,6 @@ function App() {
   );
 
 
-  // Adjustable camera preview dimensions (fitted for a single laptop viewport).
-  const [primaryPreviewHeight, setPrimaryPreviewHeight] =
-    useState(235);
-
-  const [secondaryPreviewHeight, setSecondaryPreviewHeight] =
-    useState(225);
 
   // Stereo calibration capture.
   const stereoFolderRef =
@@ -447,6 +660,11 @@ function App() {
   // Default remains the existing monocular engine.
   const [spatialInputMode, setSpatialInputMode] =
     useState<"monocular" | "stereo">("monocular");
+
+  // Main studio overlays. Camera 2 keeps tracking when its preview is hidden.
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [showSecondaryWindow, setShowSecondaryWindow] = useState(false);
+  const [showSpatialWindow, setShowSpatialWindow] = useState(false);
 
   // Stereo quality information.
   const [stereoDiagnostics, setStereoDiagnostics] =
@@ -682,6 +900,79 @@ function App() {
   }, []);
 
 
+  const handleStereoCalibrationFile = async (
+    event: ChangeEvent<HTMLInputElement>
+  ) => {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+
+    if (!file) return;
+
+    try {
+      setStereoCalibrationError("");
+
+      const contents = await file.text();
+      const parsed: unknown = JSON.parse(contents);
+
+      // Validate the calibration generated by OpenCV.
+      const loadedCalibration =
+        parseStereoCalibration(parsed);
+
+      // Update the runtime reference.
+      stereoCalibrationRef.current = loadedCalibration;
+
+      // Update React state for the interface.
+      setStereoCalibration(loadedCalibration);
+      setStereoCalibrationFileName(file.name);
+
+      // Reset previous tracking results.
+      stereoFilterRef.current.reset();
+      lastStereoPairKeyRef.current = "";
+
+      setStereoSpatialPoint(null);
+
+      setStereoDiagnostics({
+        status: "Validated calibration loaded",
+        pairSkewMs: null,
+        rayGapMm: null,
+        reprojectionErrorPx: null,
+        depthCm: null,
+      });
+
+      console.log("Stereo calibration loaded:", {
+        baselineMm: loadedCalibration.baselineMm,
+        stereoRmsPx: loadedCalibration.stereoRmsPx,
+        camera2Transform: loadedCalibration.camera2ImageTransform,
+      });
+
+    } catch (cause) {
+      const message =
+        cause instanceof Error
+          ? cause.message
+          : String(cause);
+
+      stereoCalibrationRef.current = null;
+
+      setStereoCalibration(null);
+      setStereoCalibrationFileName("");
+      setStereoSpatialPoint(null);
+
+      setStereoCalibrationError(message);
+
+      setSpatialInputMode("monocular");
+
+      setStereoDiagnostics({
+        ...INITIAL_STEREO_DIAGNOSTICS,
+        status: "Calibration loading failed",
+      });
+
+    } finally {
+      input.value = "";
+    }
+  };
+
+
+
   useEffect(() => {
     fovRef.current = horizontalFovDeg;
   }, [horizontalFovDeg]);
@@ -850,9 +1141,16 @@ function App() {
     backgroundPixelsRef.current = null;
     spatialFilterRef.current.reset();
 
+    primaryStereoTipRef.current = null;
+
+    stereoFilterRef.current.reset();
+
+    lastStereoPairKeyRef.current = "";
+
+    setStereoSpatialPoint(null);
+
     setBackgroundCaptured(false);
     setSpatialPoint(null);
-    setDelegate(null);
     setDebug(INITIAL_DEBUG);
     setStatus("idle");
   }, []);
@@ -886,6 +1184,14 @@ function App() {
     }
 
     secondaryLatestFrameAtRef.current = null;
+
+    secondaryStereoTipRef.current = null;
+
+    stereoFilterRef.current.reset();
+
+    lastStereoPairKeyRef.current = "";
+
+    setStereoSpatialPoint(null);
 
     setSecondaryCameraLabel("");
     setSecondaryMetrics(INITIAL_CAMERA_METRICS);
@@ -1016,6 +1322,24 @@ function App() {
               const hand = result.landmarks?.[0];
               const overlay = secondaryLandmarkCanvasRef.current;
 
+
+              // Store Camera 2 index-fingertip observation.
+              const secondaryTip = hand?.[8];
+
+              secondaryStereoTipRef.current = secondaryTip
+                ? {
+                  x: secondaryTip.x * video.videoWidth,
+                  y: secondaryTip.y * video.videoHeight,
+                  width: video.videoWidth,
+                  height: video.videoHeight,
+                  timestamp: now,
+                }
+                : null;
+
+              // Attempt reconstruction with the latest Camera 1 observation.
+              updateStereoPoint();
+
+
               if (overlay) {
                 if (
                   overlay.width !== video.videoWidth ||
@@ -1113,6 +1437,7 @@ function App() {
     secondaryCameraId,
     primaryCameraId,
     stopSecondaryCamera,
+    updateStereoPoint,
   ]);
 
 
@@ -1200,7 +1525,6 @@ function App() {
 
       landmarkerRef.current = initialized.landmarker;
 
-      setDelegate(initialized.delegate);
       setStatus("running");
 
       let lastVideoTime = -1;
@@ -1253,6 +1577,25 @@ function App() {
           }
 
           const imageHand = result?.landmarks?.[0];
+
+
+          // Store Camera 1 index-fingertip observation.
+          const primaryTip = imageHand?.[8];
+
+          primaryStereoTipRef.current = primaryTip
+            ? {
+              x: primaryTip.x * video.videoWidth,
+              y: primaryTip.y * video.videoHeight,
+              width: video.videoWidth,
+              height: video.videoHeight,
+              timestamp: now,
+            }
+            : null;
+
+          // Attempt stereo reconstruction using the latest
+          // corresponding Camera 2 observation.
+          updateStereoPoint();
+
 
           let palmWidth: number | null;
           let rawDepth: number | null = null;
@@ -1438,6 +1781,7 @@ function App() {
     calculateBackgroundDifference,
     primaryCameraId,
     refreshCameraDevices,
+    updateStereoPoint,
   ]);
 
   const updateSampleDistance = (
@@ -1807,292 +2151,453 @@ function App() {
 
 
   return (
-    <main className="app">
-      <header className="topbar">
-        <div className="brand">
-          <div className="brand-icon">S</div>
-
-          <div>
-            <h1>SpatialSketch</h1>
-            <p>3D Spatial Drawing Laboratory</p>
+    <main
+      className="app spatial-app-shell"
+      style={{
+        width: "100vw",
+        maxWidth: "none",
+        height: "100dvh",
+        minHeight: "100vh",
+        margin: 0,
+        padding: 0,
+        display: "flex",
+        flexDirection: "column",
+        overflow: "hidden",
+        position: "relative",
+        background: "#070c14",
+        color: "#e8f2ff",
+        boxSizing: "border-box",
+      }}
+    >
+      {/* Minimal studio bar: camera remains the main workspace. */}
+      <header
+        style={{
+          height: 64,
+          minHeight: 64,
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 12,
+          padding: "0 18px",
+          background: "#0b1220",
+          borderBottom: "1px solid #1d2a3d",
+          zIndex: 120,
+          boxSizing: "border-box",
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "center", gap: 11, minWidth: 0 }}>
+          <div
+            style={{
+              width: 38,
+              height: 38,
+              display: "grid",
+              placeItems: "center",
+              borderRadius: 10,
+              background: "#12304a",
+              color: "#7dd3fc",
+              fontSize: 22,
+              fontWeight: 850,
+              flexShrink: 0,
+            }}
+          >
+            S
+          </div>
+          <div style={{ minWidth: 0 }}>
+            <div style={{ fontSize: 17, fontWeight: 800, lineHeight: 1.2 }}>
+              SpatialSketch
+            </div>
+            <div style={{ color: "#8295ad", fontSize: 11, marginTop: 3 }}>
+              3D interaction studio
+            </div>
           </div>
         </div>
 
-        <div className="system-status">
-          <span className={`status-dot ${status}`} />
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
+          <span
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 7,
+              color: status === "running" ? "#86efac" : "#91a1b6",
+              fontSize: 10,
+              letterSpacing: 0.8,
+              marginRight: 5,
+            }}
+          >
+            <span
+              style={{
+                width: 7,
+                height: 7,
+                borderRadius: "50%",
+                background: status === "running" ? "#22c55e" : "#64748b",
+                boxShadow: status === "running" ? "0 0 10px #22c55e88" : "none",
+              }}
+            />
+            {status === "running" ? "CAMERA ACTIVE" : status === "starting" ? "CONNECTING" : "CAMERA OFFLINE"}
+          </span>
 
-          {status === "running"
-            ? "TRACKING ACTIVE"
-            : status === "starting"
-              ? "INITIALIZING"
-              : status === "error"
-                ? "ERROR"
-                : "CAMERA OFFLINE"}
+          <button
+            type="button"
+            className="secondary-button"
+            aria-pressed={showSecondaryWindow}
+            onClick={() => setShowSecondaryWindow((value) => !value)}
+            style={{ padding: "8px 10px", fontSize: 11, whiteSpace: "nowrap" }}
+          >
+            {showSecondaryWindow ? "Hide phone" : "Phone view"}
+          </button>
+
+          <button
+            type="button"
+            className="secondary-button"
+            aria-pressed={showSpatialWindow}
+            onClick={() => setShowSpatialWindow((value) => !value)}
+            style={{ padding: "8px 10px", fontSize: 11, whiteSpace: "nowrap" }}
+          >
+            {showSpatialWindow ? "Hide 3D" : "3D workspace"}
+          </button>
+
+          <button
+            type="button"
+            aria-label={settingsOpen ? "Close settings" : "Open settings"}
+            aria-expanded={settingsOpen}
+            onClick={() => setSettingsOpen((value) => !value)}
+            style={{
+              width: 36,
+              height: 36,
+              border: "1px solid #34465e",
+              borderRadius: 9,
+              background: settingsOpen ? "#16415c" : "#172438",
+              color: "#dbeafe",
+              cursor: "pointer",
+              fontSize: 19,
+              lineHeight: 1,
+            }}
+          >
+            ⋯
+          </button>
         </div>
       </header>
 
-      <section className="intro">
-        <div>
-          <span className="eyebrow">STAGE 01 / MONOCULAR DEPTH</span>
-          <h2>Workspace Calibration</h2>
+      {/* Main camera workspace fills the entire remaining viewport. */}
+      <section
+        onClick={() => {
+          if (settingsOpen) setSettingsOpen(false);
+        }}
+        style={{
+          position: "relative",
+          flex: "1 1 auto",
+          minWidth: 0,
+          minHeight: 0,
+          overflow: "hidden",
+          background: "#03070d",
+        }}
+      >
+        <section
+          className="camera-panel primary-camera-panel"
+          style={{
+            position: "absolute",
+            inset: 0,
+            display: "flex",
+            flexDirection: "column",
+            minWidth: 0,
+            minHeight: 0,
+            padding: 0,
+            border: 0,
+            borderRadius: 0,
+            background: "#03070d",
+            overflow: "hidden",
+          }}
+        >
+          <div
+            onClick={(event) => event.stopPropagation()}
+            style={{
+              position: "absolute",
+              top: 14,
+              left: 16,
+              right: 16,
+              zIndex: 5,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 12,
+              pointerEvents: "none",
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 10,
+                padding: "8px 11px",
+                borderRadius: 10,
+                background: "rgba(5, 12, 22, 0.72)",
+                border: "1px solid rgba(100, 130, 160, 0.24)",
+                backdropFilter: "blur(10px)",
+              }}
+            >
+              <span className="eyebrow">CAM 01</span>
+              <strong style={{ fontSize: 12 }}>Laptop camera</strong>
+              <span style={{ color: "#8ea2bb", fontSize: 10 }}>
+                {cameraImageWidth} × {Math.round(cameraImageWidth / cameraAspectRatio)}
+              </span>
+            </div>
 
-          <p>
-            Map the background, record three measured hand positions
-            and establish camera-relative depth estimation.
-          </p>
-        </div>
-
-        <div className="runtime">
-          <span>Inference runtime</span>
-          <strong>{delegate ?? "Not initialized"}</strong>
-        </div>
-      </section>
-
-      <section className="studio-layout">
-
-        {/* LEFT: Both persistent camera feeds */}
-        <aside className="studio-camera-column">
-          <div className="studio-camera-stack">
-
-            {/* CAMERA 1: Infinix laptop webcam */}
-            <section className="camera-panel primary-camera-panel">
-              {/* Compact HUD writing & controls on top of the camera field */}
-              <div className="camera-hud-bar">
-                <div className="camera-hud-title">
-                  <span className="eyebrow">CAM 01</span>
-                  <h3>Laptop Camera</h3>
-                  <span className="resolution">
-                    {cameraImageWidth} ×{" "}
-                    {Math.round(cameraImageWidth / cameraAspectRatio)}
-                  </span>
-                </div>
-
-                <div className="camera-hud-actions">
-                  <button
-                    className="primary-button"
-                    onClick={startCamera}
-                    disabled={status === "starting" || status === "running"}
-                  >
-                    {status === "starting" ? "Connecting..." : "Start tracking"}
-                  </button>
-
-                  <button
-                    className="secondary-button"
-                    onClick={stopCamera}
-                    disabled={status !== "running" && status !== "starting"}
-                  >
-                    Stop
-                  </button>
-
-                  <span
-                    className={`detection-pill ${status === "running" ? "active" : ""
-                      }`}
-                  >
-                    {status === "running"
-                      ? debug.detected
-                        ? "HAND DETECTED"
-                        : "TRACKING"
-                      : status === "starting"
-                        ? "CONNECTING"
-                        : status === "error"
-                          ? "ERROR"
-                          : "OFFLINE"}
-                  </span>
-                </div>
-              </div>
-
-              <div
-                className="camera-stage"
-                style={{
-                  height: `${primaryPreviewHeight}px`,
-                  aspectRatio: `${cameraAspectRatio || 4 / 3}`,
+            <div
+              style={{ display: "flex", alignItems: "center", gap: 8, pointerEvents: "auto" }}
+            >
+              <span className={`detection-pill ${status === "running" ? "active" : ""}`}>
+                {status === "running" ? (debug.detected ? "HAND DETECTED" : "TRACKING") : status === "starting" ? "CONNECTING" : status === "error" ? "ERROR" : "OFFLINE"}
+              </span>
+              <button
+                type="button"
+                className="primary-button"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  void startCamera();
                 }}
+                disabled={status === "starting" || status === "running"}
+                style={{ padding: "9px 13px" }}
               >
-                <video
-                  ref={videoRef}
-                  autoPlay
-                  muted
-                  playsInline
-                  className="camera-video"
-                />
-
-                <canvas
-                  ref={landmarkCanvasRef}
-                  className="landmark-canvas"
-                />
-
-                {status !== "running" && (
-                  <div className="camera-placeholder">
-                    <div className="camera-placeholder-icon">◎</div>
-                    <strong>
-                      {status === "starting"
-                        ? "Initializing laptop camera..."
-                        : "Laptop camera offline"}
-                    </strong>
-                    <span>
-                      {status === "idle"
-                        ? "Start Camera 1 from the top bar."
-                        : error}
-                    </span>
-                  </div>
-                )}
-              </div>
-
-              {status === "error" && (
-                <p className="error-message camera-hud-error">{error}</p>
-              )}
-            </section>
-
-            {/* CAMERA 2: Motorola DroidCam */}
-            <section className="camera-panel secondary-camera-panel">
-              {/* Compact HUD writing & telemetry on top of the camera field */}
-              <div className="camera-hud-bar">
-                <div className="camera-hud-title">
-                  <span className="eyebrow">CAM 02</span>
-                  <h3>Motorola · DroidCam</h3>
-                  <span className="resolution">
-                    {secondaryMetrics.width > 0
-                      ? `${secondaryMetrics.width} × ${secondaryMetrics.height}`
-                      : "640 × 480 target"}
-                  </span>
-                </div>
-
-                <div className="camera-hud-actions">
-                  <span className="hud-fps">
-                    {secondaryMetrics.inferenceFps.toFixed(1)} FPS
-                  </span>
-
-                  <span
-                    className={`detection-pill ${secondaryStatus === "running" ? "active" : ""
-                      }`}
-                  >
-                    {secondaryStatus === "running"
-                      ? secondaryHandDetected
-                        ? "HAND DETECTED"
-                        : "TRACKING"
-                      : secondaryStatus === "starting"
-                        ? "CONNECTING"
-                        : "OFFLINE"}
-                  </span>
-                </div>
-              </div>
-
-              <div
-                className="secondary-camera-stage"
-                style={{
-                  height: `${secondaryPreviewHeight}px`,
-                  aspectRatio: `${secondaryMetrics.width > 0 && secondaryMetrics.height > 0
-                    ? secondaryMetrics.width / secondaryMetrics.height
-                    : 4 / 3
-                    }`,
-                }}
-              >
-                <video
-                  ref={secondaryVideoRef}
-                  autoPlay
-                  muted
-                  playsInline
-                  className="secondary-camera-video"
-                  style={{
-                    transform: secondaryPreviewMirrored ? "scaleX(-1)" : "none",
-                  }}
-                />
-
-                <canvas
-                  ref={secondaryLandmarkCanvasRef}
-                  className="secondary-landmark-canvas"
-                  style={{
-                    transform: secondaryPreviewMirrored ? "scaleX(-1)" : "none",
-                  }}
-                />
-
-                {secondaryStatus !== "running" && (
-                  <div className="secondary-camera-placeholder">
-                    <span className="camera-placeholder-icon">📱</span>
-                    <strong>
-                      {secondaryStatus === "starting"
-                        ? "Connecting to Moto G62..."
-                        : "Phone camera offline"}
-                    </strong>
-                    <span>
-                      {secondaryError ||
-                        "Start Camera 2 from Camera Configuration."}
-                    </span>
-                  </div>
-                )}
-              </div>
-            </section>
-
-          </div>
-        </aside>
-
-
-        {/* RIGHT: Independently scrollable settings */}
-        <div className="studio-settings-column">
-
-
-          <section className="camera-layout-settings">
-            <div className="camera-layout-heading">
-              <div>
-                <span className="eyebrow">WORKSPACE DISPLAY</span>
-                <h3>Camera Preview Sizing</h3>
-              </div>
+                {status === "starting" ? "Connecting..." : "Start camera"}
+              </button>
               <button
                 type="button"
                 className="secondary-button"
-                onClick={() => {
-                  setPrimaryPreviewHeight(235);
-                  setSecondaryPreviewHeight(225);
+                onClick={(event) => {
+                  event.stopPropagation();
+                  stopCamera();
                 }}
+                disabled={status !== "running" && status !== "starting"}
+                style={{ padding: "9px 13px" }}
               >
-                Reset sizes
+                Stop
               </button>
             </div>
+          </div>
 
-            <div className="preview-size-control">
-              <div className="preview-size-label">
-                <label htmlFor="primary-preview-size">
-                  Camera 1 · Laptop
-                </label>
-                <strong>{primaryPreviewHeight}px</strong>
+          <div
+            className="camera-stage"
+            onClick={() => {
+              if (settingsOpen) setSettingsOpen(false);
+            }}
+            style={{
+              position: "absolute",
+              inset: 0,
+              width: "100%",
+              height: "100%",
+              minHeight: 0,
+              aspectRatio: "auto",
+              border: 0,
+              borderRadius: 0,
+              background: "#03070d",
+              overflow: "hidden",
+            }}
+          >
+            <video
+              ref={videoRef}
+              autoPlay
+              muted
+              playsInline
+              className="camera-video"
+              style={{ objectFit: "contain" }}
+            />
+            <canvas
+              ref={landmarkCanvasRef}
+              className="landmark-canvas"
+              style={{ objectFit: "contain" }}
+            />
+            {status !== "running" && (
+              <div className="camera-placeholder" style={{ background: "#050a12" }}>
+                <div className="camera-placeholder-icon">◎</div>
+                <strong>
+                  {status === "starting" ? "Initializing laptop camera..." : "Camera is offline"}
+                </strong>
+                <span>
+                  {status === "idle" ? "Select your laptop camera in Settings, then start tracking." : error}
+                </span>
+                {status === "idle" && (
+                  <button
+                    type="button"
+                    className="primary-button"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      void startCamera();
+                    }}
+                  >
+                    Start camera
+                  </button>
+                )}
               </div>
+            )}
+          </div>
+          {status === "error" && (
+            <p className="error-message" style={{ position: "absolute", left: 18, bottom: 10, zIndex: 6 }}>
+              {error}
+            </p>
+          )}
+        </section>
 
-              <input
-                id="primary-preview-size"
-                type="range"
-                min="160"
-                max="450"
-                step="5"
-                value={primaryPreviewHeight}
-                onChange={(event) =>
-                  setPrimaryPreviewHeight(Number(event.target.value))
-                }
-              />
+        {/* Optional Camera 2 preview. Its stream and inference keep running when hidden. */}
+        <FloatingWindow
+          title="Phone camera · Moto G62"
+          visible={showSecondaryWindow}
+          onClose={() => setShowSecondaryWindow(false)}
+          defaultWidth={410}
+          defaultHeight={310}
+          placement="top-right"
+          className="phone-floating-window"
+        >
+          <div style={{ display: "flex", flexDirection: "column", width: "100%", height: "100%", minHeight: 0, padding: 8, gap: 7, boxSizing: "border-box" }}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexShrink: 0 }}>
+              <span style={{ color: "#9bb0c8", fontSize: 10 }}>
+                {secondaryMetrics.width > 0 ? `${secondaryMetrics.width} × ${secondaryMetrics.height}` : "640 × 480"}
+                {` · ${secondaryMetrics.inferenceFps.toFixed(1)} FPS`}
+              </span>
+              <span className={`detection-pill ${secondaryStatus === "running" ? "active" : ""}`}>
+                {secondaryStatus === "running" ? (secondaryHandDetected ? "HAND DETECTED" : "TRACKING") : secondaryStatus === "starting" ? "CONNECTING" : "OFFLINE"}
+              </span>
             </div>
-
-            <div className="preview-size-control">
-              <div className="preview-size-label">
-                <label htmlFor="secondary-preview-size">
-                  Camera 2 · Motorola
-                </label>
-                <strong>{secondaryPreviewHeight}px</strong>
-              </div>
-
-              <input
-                id="secondary-preview-size"
-                type="range"
-                min="160"
-                max="450"
-                step="5"
-                value={secondaryPreviewHeight}
-                onChange={(event) =>
-                  setSecondaryPreviewHeight(Number(event.target.value))
-                }
+            <div
+              className="secondary-camera-stage"
+              style={{
+                position: "relative",
+                flex: "1 1 auto",
+                width: "100%",
+                height: "100%",
+                minHeight: 0,
+                aspectRatio: "auto",
+                overflow: "hidden",
+                border: "1px solid #2b4058",
+                borderRadius: 8,
+                background: "#050a12",
+              }}
+            >
+              <video
+                ref={secondaryVideoRef}
+                autoPlay
+                muted
+                playsInline
+                className="secondary-camera-video"
+                style={{
+                  position: "absolute",
+                  inset: 0,
+                  width: "100%",
+                  height: "100%",
+                  objectFit: "contain",
+                  transform: secondaryPreviewMirrored ? "scaleX(-1)" : "none",
+                }}
               />
+              <canvas
+                ref={secondaryLandmarkCanvasRef}
+                className="secondary-landmark-canvas"
+                style={{
+                  position: "absolute",
+                  inset: 0,
+                  width: "100%",
+                  height: "100%",
+                  pointerEvents: "none",
+                  transform: secondaryPreviewMirrored ? "scaleX(-1)" : "none",
+                }}
+              />
+              {secondaryStatus !== "running" && (
+                <div className="secondary-camera-placeholder" style={{ position: "absolute", inset: 0, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 8, color: "#b6c7dc", background: "#080f1b" }}>
+                  <span style={{ fontSize: 28 }}>▣</span>
+                  <strong style={{ fontSize: 12 }}>{secondaryStatus === "starting" ? "Connecting to Moto G62..." : "Phone camera offline"}</strong>
+                  <span style={{ fontSize: 10, color: "#8799b0", textAlign: "center", padding: "0 16px" }}>
+                    {secondaryError || "Start Camera 2 from Settings."}
+                  </span>
+                </div>
+              )}
             </div>
-          </section>
+          </div>
+        </FloatingWindow>
 
+        {/* Optional draggable 3D viewport. Hidden without unmounting, so its trail is retained. */}
+        <FloatingWindow
+          title="3D spatial workspace"
+          visible={showSpatialWindow}
+          onClose={() => setShowSpatialWindow(false)}
+          defaultWidth={560}
+          defaultHeight={500}
+          placement="bottom-right"
+          className="spatial-floating-window"
+        >
+          <div style={{ display: "flex", width: "100%", height: "100%", minWidth: 0, minHeight: 0, overflow: "auto" }}>
+            <SpatialPreview
+              key={spatialInputMode}
+              point={activeSpatialPoint}
+              sourceLabel={spatialSourceLabel}
+              workspaceDepthCm={validBackgroundDistance ?? 270}
+              horizontalFovDeg={horizontalFovDeg}
+              focalLengthPx={calibratedFocalLengthPx}
+              imageWidth={cameraImageWidth}
+              imageAspectRatio={cameraAspectRatio}
+            />
+          </div>
+        </FloatingWindow>
 
+        {/* Settings drawer: all calibration and diagnostics stay here, hidden by default. */}
+        {settingsOpen && (
+          <div
+            onClick={() => setSettingsOpen(false)}
+            style={{
+              position: "absolute",
+              inset: 0,
+              zIndex: 90,
+              background: "rgba(2, 6, 12, 0.34)",
+              backdropFilter: "blur(2px)",
+            }}
+          />
+        )}
+
+        <aside
+          aria-hidden={!settingsOpen}
+          onClick={(event) => event.stopPropagation()}
+          style={{
+            position: "absolute",
+            top: 0,
+            right: 0,
+            bottom: 0,
+            width: "min(480px, 94vw)",
+            zIndex: 100,
+            display: "flex",
+            flexDirection: "column",
+            minHeight: 0,
+            background: "#0c1422",
+            borderLeft: "1px solid #2a3b52",
+            boxShadow: settingsOpen ? "-20px 0 55px rgba(0,0,0,0.38)" : "none",
+            transform: settingsOpen ? "translateX(0)" : "translateX(102%)",
+            transition: "transform 220ms ease",
+            pointerEvents: settingsOpen ? "auto" : "none",
+            boxSizing: "border-box",
+          }}
+        >
+          <div style={{ height: 54, minHeight: 54, display: "flex", alignItems: "center", justifyContent: "space-between", padding: "0 16px", borderBottom: "1px solid #26364b", background: "#101c2c" }}>
+            <div>
+              <div style={{ fontSize: 13, fontWeight: 800 }}>Studio Settings</div>
+              <div style={{ color: "#8498b2", fontSize: 10, marginTop: 3 }}>Cameras · Calibration · Tracking</div>
+            </div>
+            <button
+              type="button"
+              className="secondary-button"
+              onClick={() => setSettingsOpen(false)}
+              style={{ padding: "7px 10px" }}
+            >
+              Close
+            </button>
+          </div>
+          <div
+            className="studio-settings-column"
+            style={{
+              flex: "1 1 auto",
+              height: "auto",
+              minHeight: 0,
+              overflowY: "auto",
+              overflowX: "hidden",
+              padding: 12,
+              boxSizing: "border-box",
+            }}
+          >
           <section className="dual-camera-panel">
             <div className="dual-camera-heading">
               <div>
@@ -2478,6 +2983,225 @@ function App() {
           </section>
 
 
+          {/* STAGE 02D: LIVE STEREO RECONSTRUCTION */}
+
+          <section className="stereo-runtime-panel">
+
+            <div className="stereo-runtime-heading">
+              <div>
+                <span className="eyebrow">
+                  STAGE 02D / STEREO RECONSTRUCTION
+                </span>
+
+                <h3>3D Spatial Input</h3>
+
+                <p>
+                  Choose between your existing monocular tracking
+                  and calibrated dual-camera reconstruction.
+                </p>
+              </div>
+
+              <span className={`detection-pill ${stereoCalibration ? "active" : ""
+                }`}>
+                {stereoCalibration ? "CALIBRATED" : "NOT LOADED"}
+              </span>
+            </div>
+
+            {/* Calibration JSON loader */}
+            <input
+              ref={stereoCalibrationFileInputRef}
+              type="file"
+              accept=".json,application/json"
+              hidden
+              onChange={(event) =>
+                void handleStereoCalibrationFile(event)
+              }
+            />
+
+            <div className="stereo-calibration-file">
+              <div>
+                <strong>Stereo Calibration</strong>
+
+                <small>
+                  {stereoCalibrationFileName ||
+                    "No calibration file selected"}
+                </small>
+              </div>
+
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={() =>
+                  stereoCalibrationFileInputRef.current?.click()
+                }
+              >
+                {stereoCalibration
+                  ? "Replace JSON"
+                  : "Load Calibration JSON"}
+              </button>
+            </div>
+
+            {stereoCalibrationError && (
+              <p className="error-message">
+                {stereoCalibrationError}
+              </p>
+            )}
+
+            {/* Loaded calibration information */}
+            {stereoCalibration && (
+              <div className="stereo-calibration-summary">
+                <Metric
+                  label="Stereo Baseline"
+                  value={`${stereoCalibration.baselineMm.toFixed(2)} mm`}
+                  description="Camera separation"
+                />
+
+                <Metric
+                  label="Stereo RMS"
+                  value={`${stereoCalibration.stereoRmsPx.toFixed(3)} px`}
+                  description="Calibration reprojection error"
+                />
+
+                <Metric
+                  label="Camera 2 Transform"
+                  value={stereoCalibration.camera2ImageTransform}
+                  description="Raw image orientation"
+                />
+
+                <Metric
+                  label="Resolution"
+                  value={`${stereoCalibration.imageWidth} × ${stereoCalibration.imageHeight}`}
+                  description="Calibration reference"
+                />
+              </div>
+            )}
+
+            {/* Tracking source selection */}
+            <div className="stereo-mode-control">
+
+              <label htmlFor="spatial-input-mode">
+                Active 3D Tracking Source
+              </label>
+
+              <select
+                id="spatial-input-mode"
+                value={spatialInputMode}
+                onChange={(event) => {
+                  const mode =
+                    event.target.value as "monocular" | "stereo";
+
+                  setSpatialInputMode(mode);
+
+                  stereoFilterRef.current.reset();
+                  spatialFilterRef.current.reset();
+
+                  lastStereoPairKeyRef.current = "";
+
+                  setStereoSpatialPoint(null);
+                }}
+              >
+                <option value="monocular">
+                  Single Camera · Laptop
+                </option>
+
+                <option
+                  value="stereo"
+                  disabled={
+                    !stereoCalibration ||
+                    status !== "running" ||
+                    secondaryStatus !== "running"
+                  }
+                >
+                  Stereo · Laptop + Moto G62
+                </option>
+              </select>
+
+              <small>
+                {spatialInputMode === "monocular"
+                  ? "Using the existing monocular depth reconstruction."
+                  : "Using calibrated stereo triangulation."}
+              </small>
+
+            </div>
+
+            {/* Live reconstruction status */}
+            <div className="stereo-live-status">
+
+              <div className="stereo-live-status-heading">
+                <strong>Stereo Diagnostics</strong>
+
+                <span className={`detection-pill ${stereoSpatialPoint ? "active" : ""
+                  }`}>
+                  {stereoSpatialPoint
+                    ? "3D POINT VALID"
+                    : "WAITING"}
+                </span>
+              </div>
+
+              <p className="stereo-status-message">
+                {stereoDiagnostics.status}
+              </p>
+
+              <div className="stereo-calibration-summary">
+
+                <Metric
+                  label="Frame Pair Skew"
+                  value={
+                    stereoDiagnostics.pairSkewMs === null
+                      ? "--"
+                      : `${stereoDiagnostics.pairSkewMs.toFixed(1)} ms`
+                  }
+                  description="Processing timestamp difference"
+                />
+
+                <Metric
+                  label="Ray Separation"
+                  value={
+                    stereoDiagnostics.rayGapMm === null
+                      ? "--"
+                      : `${stereoDiagnostics.rayGapMm.toFixed(1)} mm`
+                  }
+                  description="Closest ray-point distance"
+                />
+
+                <Metric
+                  label="Reprojection Error"
+                  value={
+                    stereoDiagnostics.reprojectionErrorPx === null
+                      ? "--"
+                      : `${stereoDiagnostics.reprojectionErrorPx.toFixed(2)} px`
+                  }
+                  description="Current reconstruction error"
+                />
+
+                <Metric
+                  label="Stereo Depth"
+                  value={
+                    stereoDiagnostics.depthCm === null
+                      ? "--"
+                      : `${stereoDiagnostics.depthCm.toFixed(1)} cm`
+                  }
+                  description="Camera-relative depth"
+                />
+
+              </div>
+            </div>
+
+            <div className="technical-note">
+              <strong>Tracking information</strong>
+
+              <p>
+                Stereo mode requires both cameras to detect the same
+                hand. Frame pairing uses browser processing timestamps,
+                not hardware-synchronized camera exposure timestamps.
+                Begin testing with slow hand movements.
+              </p>
+            </div>
+
+          </section>
+
+
+
           <div className="diagnostics-panel">
             <div className="panel-heading">
               <div>
@@ -2728,16 +3452,7 @@ function App() {
             </div>
           </section>
 
-          <SpatialPreview
-            key={spatialInputMode}
-            point={activeSpatialPoint}
-            sourceLabel={spatialSourceLabel}
-            workspaceDepthCm={validBackgroundDistance ?? 270}
-            horizontalFovDeg={horizontalFovDeg}
-            focalLengthPx={calibratedFocalLengthPx}
-            imageWidth={cameraImageWidth}
-            imageAspectRatio={cameraAspectRatio}
-          />
+
 
           <section className="calibration-panel">
             <div className="calibration-heading">
@@ -2938,13 +3653,10 @@ function App() {
                 </div>
               )}
           </section>
-        </div>
+          </div>
+        </aside>
       </section>
-
-      <footer className="footer">
-        SPATIALSKETCH · DUAL CAMERA STREAM DIAGNOSTICS · LOCAL PROCESSING
-      </footer>
-    </main >
+    </main>
   );
 }
 

@@ -476,7 +476,6 @@ export default function SpatialPreview({
                     <span className="eyebrow">
                         LIVE 3D RECONSTRUCTION · {sourceLabel}
                     </span>
-                    <h3>Spatial Workspace</h3>
                 </div>
 
                 <div className="spatial-preview-actions">
@@ -531,11 +530,6 @@ export default function SpatialPreview({
                     <strong>{point ? `${point.z.toFixed(3)} m` : "--"}</strong>
                 </div>
             </div>
-
-            <p className="spatial-preview-note">
-                Position source: {sourceLabel}. Coordinates are camera-relative
-                and require independent physical validation.
-            </p>
         </section>
     );
 }
