@@ -2410,3 +2410,68 @@ body {
     padding: 7px 8px !important;
   }
 }
+
+
+/* =====================================================
+   CAMERA COMPOSITING FIX
+   Original video must always remain visible.
+   Hand landmarks are transparent overlays.
+   ===================================================== */
+
+.primary-camera-panel .camera-stage,
+.phone-floating-window .secondary-camera-stage {
+  position: relative !important;
+  isolation: isolate;
+  overflow: hidden;
+  background: #080d16;
+}
+
+/* Original camera pixels */
+.primary-camera-panel .camera-stage>video.camera-video,
+.phone-floating-window .secondary-camera-stage>video.secondary-camera-video {
+  position: absolute !important;
+  inset: 0 !important;
+
+  display: block !important;
+  width: 100% !important;
+  height: 100% !important;
+
+  opacity: 1 !important;
+  visibility: visible !important;
+
+  z-index: 0 !important;
+  background: transparent !important;
+
+  object-fit: contain !important;
+}
+
+/* Transparent landmark canvas */
+.primary-camera-panel .camera-stage>canvas.landmark-canvas,
+.phone-floating-window .secondary-camera-stage>canvas.secondary-landmark-canvas {
+  position: absolute !important;
+  inset: 0 !important;
+
+  display: block !important;
+  width: 100% !important;
+  height: 100% !important;
+
+  opacity: 1 !important;
+  visibility: visible !important;
+
+  z-index: 1 !important;
+  background: transparent !important;
+
+  pointer-events: none !important;
+}
+
+/* Camera status overlays */
+.primary-camera-panel .camera-stage>.camera-placeholder,
+.phone-floating-window .secondary-camera-stage>.secondary-camera-placeholder {
+  z-index: 2 !important;
+}
+
+/* Keep floating window headers above video content */
+.phone-floating-window>* {
+  min-width: 0;
+  min-height: 0;
+}
