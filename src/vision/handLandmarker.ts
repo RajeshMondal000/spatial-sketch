@@ -12,7 +12,8 @@ export interface HandLandmarkerInstance {
 }
 
 export async function createHandLandmarker(
-    preferredDelegate: InferenceDelegate = "GPU"
+    preferredDelegate: InferenceDelegate = "GPU",
+    numHands = 1
 ): Promise<HandLandmarkerInstance> {
     const vision = await FilesetResolver.forVisionTasks("/wasm");
 
@@ -25,7 +26,10 @@ export async function createHandLandmarker(
                 delegate,
             },
             runningMode: "VIDEO",
-            numHands: 1,
+            numHands: Math.max(
+                1,
+                Math.min(2, Math.floor(numHands))
+            ),
             minHandDetectionConfidence: 0.65,
             minHandPresenceConfidence: 0.65,
             minTrackingConfidence: 0.65,

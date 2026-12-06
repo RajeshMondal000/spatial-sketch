@@ -177,31 +177,34 @@ const SAMPLE_DEFINITIONS: Array<{
     { id: "far", label: "Far position" },
   ];
 
+
 function drawHand(
   canvas: HTMLCanvasElement,
-  points: NormalizedLandmark[]
+  points: NormalizedLandmark[],
+  clearCanvas = true,
+  handColor = "#38bdf8"
 ) {
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
 
-  // Always use a transparent overlay.
   ctx.globalCompositeOperation = "source-over";
   ctx.globalAlpha = 1;
 
   const width = canvas.width;
   const height = canvas.height;
 
-
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-  ctx.clearRect(0, 0, width, height);
+  // Clear only before drawing the first hand.
+  if (clearCanvas) {
+    ctx.clearRect(0, 0, width, height);
+  }
 
   const toX = (index: number) => points[index].x * width;
   const toY = (index: number) => points[index].y * height;
 
-  ctx.strokeStyle = "#38bdf8";
+  ctx.strokeStyle = handColor;
   ctx.lineWidth = Math.max(2, width / 320);
   ctx.lineCap = "round";
+  ctx.lineJoin = "round";
 
   for (const [start, end] of CONNECTIONS) {
     ctx.beginPath();
@@ -212,6 +215,7 @@ function drawHand(
 
   for (let i = 0; i < points.length; i++) {
     ctx.beginPath();
+
     ctx.arc(
       toX(i),
       toY(i),
@@ -220,10 +224,14 @@ function drawHand(
       Math.PI * 2
     );
 
-    ctx.fillStyle = i === 8 ? "#facc15" : "#f8fafc";
+    ctx.fillStyle = i === 8
+      ? "#facc15"
+      : "#f8fafc";
+
     ctx.fill();
   }
 }
+
 
 function format(value: number | null, digits = 2) {
   return value === null ? "--" : value.toFixed(digits);
@@ -712,6 +720,52 @@ function App() {
     "locked" | "tracked"
   >("locked");
 
+
+  // Two-hand transformation state.
+  const [twoHandStatus, setTwoHandStatus] = useState(
+    "Select an object, then pinch with both hands."
+  );
+
+  const twoHandStatusRef = useRef(
+    "Select an object, then pinch with both hands."
+  );
+
+  const twoHandGestureRef = useRef<{
+    active: boolean;
+    targetObjectId: string | null;
+
+    startDistancePx: number;
+    startScale: number;
+    objectDepth: number;
+
+    lastAngleRad: number;
+    rotationZ: number;
+
+    positionOffset: SpatialPoint | null;
+
+    lastUpdateAt: number;
+
+    // Prevent accidental single-hand grabbing immediately
+    // after a two-hand interaction ends.
+    suppressSingleUntilOpen: boolean;
+  }>({
+    active: false,
+    targetObjectId: null,
+
+    startDistancePx: 0,
+    startScale: 1,
+    objectDepth: 0.6,
+
+    lastAngleRad: 0,
+    rotationZ: 0,
+
+    positionOffset: null,
+
+    lastUpdateAt: 0,
+    suppressSingleUntilOpen: false,
+  });
+
+
   // Imported 3D model management.
   const modelFileInputRef =
     useRef<HTMLInputElement>(null);
@@ -1147,6 +1201,448 @@ function App() {
   const spatialFilterRef = useRef(new OneEuroFilter3D());
 
 
+  const handleTwoHandGesture = useCallback(
+    (
+      firstHand: NormalizedLandmark[] | null,
+      secondHand: NormalizedLandmark[] | null,
+      timestamp: number
+    ): boolean => {
+      const gesture = twoHandGestureRef.current;
+
+      const reportStatus = (message: string) => {
+        if (twoHandStatusRef.current !== message) {
+          twoHandStatusRef.current = message;
+          setTwoHandStatus(message);
+        }
+      };
+
+      const resetOneHandGesture = () => {
+        objectGestureRef.current = {
+          pinching: false,
+          grabbedObjectId: null,
+          offset: null,
+          lastMoveAt: 0,
+        };
+      };
+
+      const getHandMetrics = (
+        hand: NormalizedLandmark[]
+      ) => {
+        const pinchDistance = Math.hypot(
+          hand[4].x - hand[8].x,
+          hand[4].y - hand[8].y
+        );
+
+        const palmWidth = Math.max(
+          0.001,
+          Math.hypot(
+            hand[5].x - hand[17].x,
+            hand[5].y - hand[17].y
+          )
+        );
+
+        return {
+          pinchRatio: pinchDistance / palmWidth,
+
+          // Landmark 9 is the centre of the palm.
+          center: {
+            x: hand[9].x,
+            y: hand[9].y,
+          },
+        };
+      };
+
+      const normalizeAngle = (angle: number) => {
+        while (angle > Math.PI) angle -= Math.PI * 2;
+        while (angle < -Math.PI) angle += Math.PI * 2;
+
+        return angle;
+      };
+
+      // --------------------------------------------------
+      // HAND LOSS / TWO-HAND RELEASE HANDLING
+      // --------------------------------------------------
+
+      if (
+        !firstHand ||
+        !secondHand ||
+        firstHand.length < 21 ||
+        secondHand.length < 21
+      ) {
+        if (gesture.active) {
+          gesture.active = false;
+          gesture.targetObjectId = null;
+          gesture.positionOffset = null;
+          gesture.suppressSingleUntilOpen = true;
+
+          reportStatus(
+            "Second hand lost. Release both hands to reset."
+          );
+        }
+
+        if (gesture.suppressSingleUntilOpen) {
+          const firstOpen =
+            !firstHand ||
+            getHandMetrics(firstHand).pinchRatio > 0.48;
+
+          const secondOpen =
+            !secondHand ||
+            getHandMetrics(secondHand).pinchRatio > 0.48;
+
+          if (firstOpen && secondOpen) {
+            gesture.suppressSingleUntilOpen = false;
+
+            reportStatus(
+              "Two-hand controls ready. Pinch with both hands."
+            );
+
+            return false;
+          }
+
+          return true;
+        }
+
+        if (!firstHand && !secondHand) {
+          reportStatus(
+            "Show both hands to enable two-hand controls."
+          );
+        }
+
+        return false;
+      }
+
+      const first = getHandMetrics(firstHand);
+      const second = getHandMetrics(secondHand);
+
+      const bothPinching =
+        first.pinchRatio < 0.32 &&
+        second.pinchRatio < 0.32;
+
+      const bothReleased =
+        first.pinchRatio > 0.48 &&
+        second.pinchRatio > 0.48;
+
+      // After completing a two-hand gesture, wait for both
+      // hands to open before allowing one-hand grabbing again.
+      if (gesture.suppressSingleUntilOpen) {
+        if (bothReleased) {
+          gesture.suppressSingleUntilOpen = false;
+
+          reportStatus(
+            "Two-hand controls ready. Pinch with both hands."
+          );
+
+          return false;
+        }
+
+        return true;
+      }
+
+      // --------------------------------------------------
+      // RELEASE ACTIVE TWO-HAND TRANSFORMATION
+      // --------------------------------------------------
+
+      if (gesture.active && !(
+        first.pinchRatio < 0.48 &&
+        second.pinchRatio < 0.48
+      )) {
+        gesture.active = false;
+        gesture.targetObjectId = null;
+        gesture.positionOffset = null;
+        gesture.suppressSingleUntilOpen = true;
+
+        reportStatus("Two-hand transformation completed.");
+
+        return true;
+      }
+
+      // --------------------------------------------------
+      // MEASURE BOTH HANDS
+      // --------------------------------------------------
+
+      const video = videoRef.current;
+
+      const width = video?.videoWidth || 640;
+      const height = video?.videoHeight || 480;
+
+      const centerX =
+        (first.center.x + second.center.x) / 2;
+
+      const centerY =
+        (first.center.y + second.center.y) / 2;
+
+      // Calculate separation in actual camera pixels.
+      const deltaX =
+        (second.center.x - first.center.x) * width;
+
+      const deltaY =
+        (second.center.y - first.center.y) * height;
+
+      const handDistance = Math.hypot(
+        deltaX,
+        deltaY
+      );
+
+      const handAngle = Math.atan2(
+        deltaY,
+        deltaX
+      );
+
+      // --------------------------------------------------
+      // START TWO-HAND TRANSFORMATION
+      // --------------------------------------------------
+
+      if (!gesture.active) {
+        if (!bothPinching) {
+          return false;
+        }
+
+        // Avoid unstable scaling when the hands are too close.
+        if (handDistance < 45) {
+          reportStatus(
+            "Move your hands slightly apart before grabbing."
+          );
+
+          return true;
+        }
+
+        const objects = sceneObjectsRef.current;
+
+        const selected =
+          objects.find(
+            (object) =>
+              object.id === selectedSceneObjectIdRef.current &&
+              object.visible
+          ) ??
+          objects.find((object) => object.visible) ??
+          null;
+
+        if (!selected) {
+          reportStatus(
+            "Create or select an object before transforming."
+          );
+
+          return true;
+        }
+
+        const matrix =
+          stereoCalibrationRef.current?.camera1.matrix;
+
+        const fx =
+          matrix?.[0]?.[0] ??
+          focalLengthPxRef.current ??
+          width / (
+            2 * Math.tan(
+              fovRef.current * Math.PI / 360
+            )
+          );
+
+        const fy = matrix?.[1]?.[1] ?? fx;
+
+        const cx = matrix?.[0]?.[2] ?? width / 2;
+        const cy = matrix?.[1]?.[2] ?? height / 2;
+
+        // Project the midpoint of both hands onto the
+        // selected object's existing depth plane.
+        const midpointOnPlane = {
+          x: (
+            (1 - centerX) * width -
+            (width - cx)
+          ) * selected.position.z / fx,
+
+          y: (
+            cy - centerY * height
+          ) * selected.position.z / fy,
+
+          z: selected.position.z,
+        };
+
+        // Maintain the original offset between the object
+        // and the midpoint of the two hands.
+        gesture.positionOffset = {
+          x: selected.position.x - midpointOnPlane.x,
+          y: selected.position.y - midpointOnPlane.y,
+          z: 0,
+        };
+
+        gesture.active = true;
+        gesture.targetObjectId = selected.id;
+
+        gesture.startDistancePx = handDistance;
+        gesture.startScale = selected.scale;
+        gesture.objectDepth = selected.position.z;
+
+        gesture.lastAngleRad = handAngle;
+        gesture.rotationZ = selected.rotation.z;
+
+        gesture.lastUpdateAt = timestamp;
+
+        // Prevent the existing single-hand gesture controller
+        // from simultaneously manipulating another object.
+        resetOneHandGesture();
+
+        selectedSceneObjectIdRef.current = selected.id;
+        setSelectedSceneObjectId(selected.id);
+
+        reportStatus(
+          `Two-hand active: ${selected.name}. Spread to scale, rotate your hands, or move both together.`
+        );
+
+        setInteractionMessage(
+          `Two-hand manipulation active · ${selected.name}`
+        );
+
+        return true;
+      }
+
+      // --------------------------------------------------
+      // UPDATE ACTIVE TRANSFORMATION
+      // --------------------------------------------------
+
+      if (
+        !gesture.targetObjectId ||
+        !gesture.positionOffset ||
+        timestamp - gesture.lastUpdateAt < 33
+      ) {
+        return true;
+      }
+
+      const selectedObject =
+        sceneObjectsRef.current.find(
+          (object) =>
+            object.id === gesture.targetObjectId
+        );
+
+      if (!selectedObject) {
+        gesture.active = false;
+        gesture.targetObjectId = null;
+        gesture.suppressSingleUntilOpen = true;
+
+        reportStatus("Selected object no longer exists.");
+
+        return true;
+      }
+
+      // SCALE:
+      // The ratio between current and initial hand separation
+      // controls uniform object scale.
+      const scaleRatio =
+        handDistance / gesture.startDistancePx;
+
+      const targetScale = Math.max(
+        0.1,
+        Math.min(
+          5,
+          gesture.startScale * scaleRatio
+        )
+      );
+
+      // ROTATION:
+      // Track incremental angle changes to avoid an abrupt
+      // jump when the hand line crosses the +/-180 boundary.
+      const angleDelta = normalizeAngle(
+        handAngle - gesture.lastAngleRad
+      );
+
+      gesture.rotationZ -=
+        THREE.MathUtils.radToDeg(angleDelta);
+
+      gesture.lastAngleRad = handAngle;
+
+      // TRANSLATION:
+      // Move the midpoint onto the object's existing depth plane.
+      const matrix =
+        stereoCalibrationRef.current?.camera1.matrix;
+
+      const fx =
+        matrix?.[0]?.[0] ??
+        focalLengthPxRef.current ??
+        width / (
+          2 * Math.tan(
+            fovRef.current * Math.PI / 360
+          )
+        );
+
+      const fy = matrix?.[1]?.[1] ?? fx;
+
+      const cx = matrix?.[0]?.[2] ?? width / 2;
+      const cy = matrix?.[1]?.[2] ?? height / 2;
+
+      const currentMidpoint = {
+        x: (
+          (1 - centerX) * width -
+          (width - cx)
+        ) * gesture.objectDepth / fx,
+
+        y: (
+          cy - centerY * height
+        ) * gesture.objectDepth / fy,
+      };
+
+      const targetPosition = {
+        x: currentMidpoint.x + gesture.positionOffset.x,
+        y: currentMidpoint.y + gesture.positionOffset.y,
+        z: gesture.objectDepth,
+      };
+
+      // Light smoothing reduces hand-jitter without making
+      // the object feel excessively delayed.
+      const positionAlpha = 0.65;
+      const scaleAlpha = 0.45;
+      const rotationAlpha = 0.65;
+
+      const updatedObjects = sceneObjectsRef.current.map(
+        (object) => {
+          if (object.id !== gesture.targetObjectId) {
+            return object;
+          }
+
+          return {
+            ...object,
+
+            position: {
+              x:
+                object.position.x +
+                positionAlpha *
+                (targetPosition.x - object.position.x),
+
+              y:
+                object.position.y +
+                positionAlpha *
+                (targetPosition.y - object.position.y),
+
+              z: gesture.objectDepth,
+            },
+
+            scale:
+              object.scale +
+              scaleAlpha *
+              (targetScale - object.scale),
+
+            rotation: {
+              ...object.rotation,
+
+              z:
+                object.rotation.z +
+                rotationAlpha *
+                (gesture.rotationZ - object.rotation.z),
+            },
+          };
+        }
+      );
+
+      sceneObjectsRef.current = updatedObjects;
+      setSceneObjects(updatedObjects);
+
+      gesture.lastUpdateAt = timestamp;
+
+      return true;
+    },
+    []
+  );
+
+
+
   const updateStereoPoint = useCallback(() => {
     const calibration = stereoCalibrationRef.current;
 
@@ -1533,6 +2029,36 @@ function App() {
 
     primaryStereoTipRef.current = null;
 
+    // Reset both interaction controllers.
+    objectGestureRef.current = {
+      pinching: false,
+      grabbedObjectId: null,
+      offset: null,
+      lastMoveAt: 0,
+    };
+
+    twoHandGestureRef.current = {
+      active: false,
+      targetObjectId: null,
+
+      startDistancePx: 0,
+      startScale: 1,
+      objectDepth: 0.6,
+
+      lastAngleRad: 0,
+      rotationZ: 0,
+
+      positionOffset: null,
+
+      lastUpdateAt: 0,
+      suppressSingleUntilOpen: false,
+    };
+
+    twoHandStatusRef.current =
+      "Select an object, then pinch with both hands.";
+
+    setTwoHandStatus(twoHandStatusRef.current);
+
     stereoFilterRef.current.reset();
 
     lastStereoPairKeyRef.current = "";
@@ -1911,7 +2437,7 @@ function App() {
         actualWidth / actualHeight
       );
 
-      const initialized = await createHandLandmarker();
+      const initialized = await createHandLandmarker("GPU", 2);
 
       landmarkerRef.current = initialized.landmarker;
 
@@ -1966,8 +2492,30 @@ function App() {
             canvas.height = video.videoHeight;
           }
 
-          const imageHand = result?.landmarks?.[0];
-          primaryHandLandmarksRef.current = imageHand ?? null;
+
+          // Detect up to two hands.
+          // Sort by palm position so the left/right ordering stays
+          // consistent for the two-hand rotation calculation.
+          const detectedHands = [
+            ...(result?.landmarks ?? []),
+          ]
+            .slice(0, 2)
+            .sort(
+              (a, b) => a[9].x - b[9].x
+            );
+
+          const imageHand = detectedHands[0] ?? null;
+
+          primaryHandLandmarksRef.current = imageHand;
+
+          // Process the two-hand interaction before the existing
+          // one-hand grab controller.
+          const twoHandGestureActive = handleTwoHandGesture(
+            detectedHands[0] ?? null,
+            detectedHands[1] ?? null,
+            now
+          );
+
 
           const primaryTip = imageHand?.[8];
           primaryStereoTipRef.current = primaryTip
@@ -1990,6 +2538,18 @@ function App() {
 
           if (imageHand && canvas) {
             drawHand(canvas, imageHand);
+
+            // Draw the second hand without clearing the first hand.
+            for (let index = 1; index < detectedHands.length; index++) {
+              const additionalHand = detectedHands[index];
+
+              drawHand(
+                canvas,
+                additionalHand,
+                false,
+                "#a78bfa"
+              );
+            }
 
             const indexTip = imageHand[8];
 
@@ -2091,7 +2651,10 @@ function App() {
                   now
                 );
 
-                if (spatialInputModeRef.current === "monocular") {
+                if (
+                  spatialInputModeRef.current === "monocular" &&
+                  !twoHandGestureActive
+                ) {
                   handleSceneGesture(smoothed, imageHand, now);
                 }
 
@@ -2108,7 +2671,10 @@ function App() {
               spatialFilterRef.current.reset();
               setSpatialPoint(null);
 
-              if (spatialInputModeRef.current === "monocular") {
+              if (
+                spatialInputModeRef.current === "monocular" &&
+                !twoHandGestureActive
+              ) {
                 handleSceneGesture(null, imageHand, now);
               }
             }
@@ -2135,7 +2701,10 @@ function App() {
           } else {
             primaryHandLandmarksRef.current = null;
 
-            if (spatialInputModeRef.current === "monocular") {
+            if (
+              spatialInputModeRef.current === "monocular" &&
+              !twoHandGestureActive
+            ) {
               handleSceneGesture(null, null, now);
             }
 
@@ -2181,6 +2750,7 @@ function App() {
     refreshCameraDevices,
     updateStereoPoint,
     handleSceneGesture,
+    handleTwoHandGesture,
   ]);
 
   const updateSampleDistance = (
@@ -4076,6 +4646,129 @@ function App() {
                     follows the approximate monocular hand-depth estimate.
                   </small>
                 </div>
+
+
+                {/* Two-hand manipulation instructions */}
+                <div
+                  style={{
+                    marginTop: 12,
+                    padding: 12,
+                    background: "#13243a",
+                    border: "1px solid #28506b",
+                    borderRadius: 9,
+                  }}
+                >
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      gap: 8,
+                    }}
+                  >
+                    <strong
+                      style={{
+                        fontSize: 11,
+                        color: "#7dd3fc",
+                      }}
+                    >
+                      Two-Hand Transform
+                    </strong>
+
+                    <span
+                      className={`detection-pill ${twoHandGestureRef.current.active ? "active" : ""
+                        }`}
+                    >
+                      {twoHandGestureRef.current.active
+                        ? "ACTIVE"
+                        : "READY"}
+                    </span>
+                  </div>
+
+                  <p
+                    style={{
+                      color: "#e2e8f0",
+                      fontSize: 10,
+                      lineHeight: 1.6,
+                      margin: "9px 0 5px",
+                    }}
+                  >
+                    {twoHandStatus}
+                  </p>
+
+                  <div
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: "1fr 1fr",
+                      gap: 7,
+                      marginTop: 9,
+                    }}
+                  >
+                    {[
+                      ["✥", "Pinch both", "Grab object"],
+                      ["↔", "Spread / close", "Scale"],
+                      ["↻", "Rotate hands", "Rotate Z"],
+                      ["↕", "Move together", "Translate X/Y"],
+                    ].map(([symbol, label, description]) => (
+                      <div
+                        key={label}
+                        style={{
+                          padding: 9,
+                          background: "#101827",
+                          border: "1px solid #293a50",
+                          borderRadius: 7,
+                        }}
+                      >
+                        <strong
+                          style={{
+                            display: "block",
+                            color: "#7dd3fc",
+                            fontSize: 16,
+                          }}
+                        >
+                          {symbol}
+                        </strong>
+
+                        <span
+                          style={{
+                            display: "block",
+                            marginTop: 4,
+                            fontSize: 10,
+                            color: "#e2e8f0",
+                          }}
+                        >
+                          {label}
+                        </span>
+
+                        <small
+                          style={{
+                            display: "block",
+                            marginTop: 3,
+                            fontSize: 9,
+                            color: "#8498b2",
+                          }}
+                        >
+                          {description}
+                        </small>
+                      </div>
+                    ))}
+                  </div>
+
+                  <small
+                    style={{
+                      display: "block",
+                      color: "#91a1b6",
+                      fontSize: 9,
+                      lineHeight: 1.6,
+                      marginTop: 10,
+                    }}
+                  >
+                    Select an object in the Scene Manager before starting.
+                    Two-hand translation preserves its original Z depth.
+                    Rotation currently operates around the camera-facing axis.
+                  </small>
+                </div>
+
 
               </div>
 
