@@ -52,6 +52,13 @@ import "./App.css";
 
 import SpatialAROverlay from "./vision/SpatialAROverlay";
 
+import {
+  createSpatialObjectId,
+  createSpatialSceneObject,
+  type SpatialPrimitiveType,
+  type SpatialSceneObject,
+} from "./vision/spatialScene";
+
 type Status = "idle" | "starting" | "running" | "error";
 
 
@@ -675,6 +682,49 @@ function App() {
   const [showSecondaryWindow, setShowSecondaryWindow] = useState(false);
   const [showSpatialWindow, setShowSpatialWindow] = useState(false);
 
+
+  // 3D Scene Manager
+  const [sceneObjects, setSceneObjects] =
+    useState<SpatialSceneObject[]>(() => [
+      createSpatialSceneObject("cube", 0),
+    ]);
+
+  const [selectedSceneObjectId, setSelectedSceneObjectId] =
+    useState<string | null>(null);
+
+  const selectedSceneObject =
+    sceneObjects.find((object) => object.id === selectedSceneObjectId) ??
+    sceneObjects[0] ??
+    null;
+
+  const [interactionMessage, setInteractionMessage] =
+    useState("Pinch near an object to grab and move it.");
+
+  // Refs used by the real-time tracking loop.
+  const sceneObjectsRef = useRef(sceneObjects);
+
+  const selectedSceneObjectIdRef =
+    useRef(selectedSceneObjectId);
+
+  const spatialInputModeRef = useRef(spatialInputMode);
+
+  const primaryHandLandmarksRef =
+    useRef<NormalizedLandmark[] | null>(null);
+
+  // Gesture state with pinch hysteresis.
+  const objectGestureRef = useRef<{
+    pinching: boolean;
+    grabbedObjectId: string | null;
+    offset: SpatialPoint | null;
+    lastMoveAt: number;
+  }>({
+    pinching: false,
+    grabbedObjectId: null,
+    offset: null,
+    lastMoveAt: 0,
+  });
+
+
   // Stereo quality information.
   const [stereoDiagnostics, setStereoDiagnostics] =
     useState<StereoRuntimeDiagnostics>(
@@ -766,6 +816,181 @@ function App() {
       );
     };
   }, [refreshCameraDevices]);
+
+  useEffect(() => {
+    sceneObjectsRef.current = sceneObjects;
+    selectedSceneObjectIdRef.current = selectedSceneObjectId;
+    spatialInputModeRef.current = spatialInputMode;
+  }, [
+    sceneObjects,
+    selectedSceneObjectId,
+    spatialInputMode,
+  ]);
+
+
+  const updateSceneObject = useCallback(
+    (
+      id: string,
+      patch: Partial<SpatialSceneObject>
+    ) => {
+      const updated = sceneObjectsRef.current.map((object) =>
+        object.id === id
+          ? { ...object, ...patch }
+          : object
+      );
+
+      sceneObjectsRef.current = updated;
+      setSceneObjects(updated);
+    },
+    []
+  );
+
+
+  const handleSceneGesture = useCallback(
+    (
+      point: SpatialPoint | null,
+      landmarks: NormalizedLandmark[] | null,
+      timestamp: number
+    ) => {
+      const gesture = objectGestureRef.current;
+
+      if (!point || !landmarks || landmarks.length < 21) {
+        if (gesture.pinching) {
+          gesture.pinching = false;
+          gesture.grabbedObjectId = null;
+          gesture.offset = null;
+
+          setInteractionMessage("Object released.");
+        }
+
+        return;
+      }
+
+      const distance2D = (
+        a: NormalizedLandmark,
+        b: NormalizedLandmark
+      ) => Math.hypot(
+        a.x - b.x,
+        a.y - b.y
+      );
+
+      // Thumb tip = 4
+      // Index fingertip = 8
+      // Palm reference = MCP 5 to MCP 17
+      const pinchDistance = distance2D(
+        landmarks[4],
+        landmarks[8]
+      );
+
+      const palmSpan = Math.max(
+        0.001,
+        distance2D(landmarks[5], landmarks[17])
+      );
+
+      const pinchRatio = pinchDistance / palmSpan;
+
+      // Hysteresis prevents rapid grab/release switching.
+      const pinching = gesture.pinching
+        ? pinchRatio < 0.48
+        : pinchRatio < 0.30;
+
+      // Pinch started.
+      if (!gesture.pinching && pinching) {
+        gesture.pinching = true;
+
+        const objects = sceneObjectsRef.current;
+
+        let nearestObject: SpatialSceneObject | null = null;
+        let nearestDistance = Infinity;
+
+        for (const object of objects) {
+          if (!object.visible) continue;
+
+          const distance = Math.hypot(
+            object.position.x - point.x,
+            object.position.y - point.y,
+            object.position.z - point.z
+          );
+
+          if (distance < nearestDistance) {
+            nearestDistance = distance;
+            nearestObject = object;
+          }
+        }
+
+        // A small 3D grab radius prevents distant objects
+        // from unexpectedly attaching to the hand.
+        if (nearestObject && nearestDistance <= 0.25) {
+          gesture.grabbedObjectId = nearestObject.id;
+
+          gesture.offset = {
+            x: nearestObject.position.x - point.x,
+            y: nearestObject.position.y - point.y,
+            z: nearestObject.position.z - point.z,
+          };
+
+          selectedSceneObjectIdRef.current =
+            nearestObject.id;
+
+          setSelectedSceneObjectId(nearestObject.id);
+
+          setInteractionMessage(
+            `Grabbing ${nearestObject.name} · Move your hand to translate it.`
+          );
+        } else {
+          gesture.grabbedObjectId = null;
+          gesture.offset = null;
+
+          setInteractionMessage(
+            "No nearby object. Move your pointer closer and pinch again."
+          );
+        }
+      }
+
+      // Pinch released.
+      if (gesture.pinching && !pinching) {
+        gesture.pinching = false;
+        gesture.grabbedObjectId = null;
+        gesture.offset = null;
+
+        setInteractionMessage("Object released.");
+        return;
+      }
+
+      // Translate the grabbed object.
+      if (
+        gesture.pinching &&
+        gesture.grabbedObjectId &&
+        gesture.offset &&
+        timestamp - gesture.lastMoveAt >= 40
+      ) {
+        const id = gesture.grabbedObjectId;
+
+        const nextPosition: SpatialPoint = {
+          x: point.x + gesture.offset.x,
+          y: point.y + gesture.offset.y,
+          z: point.z + gesture.offset.z,
+        };
+
+        const updated = sceneObjectsRef.current.map((object) =>
+          object.id === id
+            ? {
+              ...object,
+              position: nextPosition,
+            }
+            : object
+        );
+
+        sceneObjectsRef.current = updated;
+        setSceneObjects(updated);
+
+        gesture.lastMoveAt = timestamp;
+      }
+    },
+    []
+  );
+
+
 
 
   const fovRef = useRef(65);
@@ -899,6 +1124,14 @@ function App() {
 
     setStereoSpatialPoint(smoothedPoint);
 
+    if (spatialInputModeRef.current === "stereo") {
+      handleSceneGesture(
+        smoothedPoint,
+        primaryHandLandmarksRef.current,
+        pairTimestamp
+      );
+    }
+
     setStereoDiagnostics({
       status: "Stereo reconstruction active",
       pairSkewMs,
@@ -906,8 +1139,7 @@ function App() {
       reprojectionErrorPx: result.reprojectionErrorPx,
       depthCm: depthMm / 10,
     });
-  }, []);
-
+  }, [handleSceneGesture]);
 
   const handleStereoCalibrationFile = async (
     event: ChangeEvent<HTMLInputElement>
@@ -1586,11 +1818,9 @@ function App() {
           }
 
           const imageHand = result?.landmarks?.[0];
+          primaryHandLandmarksRef.current = imageHand ?? null;
 
-
-          // Store Camera 1 index-fingertip observation.
           const primaryTip = imageHand?.[8];
-
           primaryStereoTipRef.current = primaryTip
             ? {
               x: primaryTip.x * video.videoWidth,
@@ -1600,11 +1830,7 @@ function App() {
               timestamp: now,
             }
             : null;
-
-          // Attempt stereo reconstruction using the latest
-          // corresponding Camera 2 observation.
           updateStereoPoint();
-
 
           let palmWidth: number | null;
           let rawDepth: number | null = null;
@@ -1716,6 +1942,10 @@ function App() {
                   now
                 );
 
+                if (spatialInputModeRef.current === "monocular") {
+                  handleSceneGesture(smoothed, imageHand, now);
+                }
+
                 // Update at up to 30 Hz instead of 15 Hz.
                 if (now - lastSpatialUiUpdate >= 33) {
                   setSpatialPoint(smoothed);
@@ -1728,6 +1958,10 @@ function App() {
             } else {
               spatialFilterRef.current.reset();
               setSpatialPoint(null);
+
+              if (spatialInputModeRef.current === "monocular") {
+                handleSceneGesture(null, imageHand, now);
+              }
             }
 
 
@@ -1750,6 +1984,12 @@ function App() {
               lastUiUpdate = now;
             }
           } else {
+            primaryHandLandmarksRef.current = null;
+
+            if (spatialInputModeRef.current === "monocular") {
+              handleSceneGesture(null, null, now);
+            }
+
             if (canvas) {
               const ctx = canvas.getContext("2d");
               ctx?.clearRect(0, 0, canvas.width, canvas.height);
@@ -1791,6 +2031,7 @@ function App() {
     primaryCameraId,
     refreshCameraDevices,
     updateStereoPoint,
+    handleSceneGesture,
   ]);
 
   const updateSampleDistance = (
@@ -2157,6 +2398,99 @@ function App() {
   };
 
 
+  const addSceneObject = (
+    type: SpatialPrimitiveType
+  ) => {
+    const object = createSpatialSceneObject(
+      type,
+      sceneObjectsRef.current.length
+    );
+
+    const next = [
+      ...sceneObjectsRef.current,
+      object,
+    ];
+
+    sceneObjectsRef.current = next;
+    setSceneObjects(next);
+
+    selectedSceneObjectIdRef.current = object.id;
+    setSelectedSceneObjectId(object.id);
+  };
+
+  const duplicateSceneObject = () => {
+    const selected = sceneObjectsRef.current.find(
+      (object) =>
+        object.id === selectedSceneObjectIdRef.current
+    );
+
+    if (!selected) return;
+
+    const duplicate: SpatialSceneObject = {
+      ...selected,
+
+      id: createSpatialObjectId(),
+
+      name: `${selected.name} Copy`,
+
+      position: {
+        x: selected.position.x + 0.10,
+        y: selected.position.y,
+        z: selected.position.z,
+      },
+
+      rotation: { ...selected.rotation },
+    };
+
+    const next = [
+      ...sceneObjectsRef.current,
+      duplicate,
+    ];
+
+    sceneObjectsRef.current = next;
+    setSceneObjects(next);
+
+    selectedSceneObjectIdRef.current = duplicate.id;
+    setSelectedSceneObjectId(duplicate.id);
+  };
+
+  const deleteSelectedSceneObject = () => {
+    const selectedId = selectedSceneObjectIdRef.current;
+
+    if (!selectedId) return;
+
+    const next = sceneObjectsRef.current.filter(
+      (object) => object.id !== selectedId
+    );
+
+    sceneObjectsRef.current = next;
+    setSceneObjects(next);
+
+    const nextSelectedId = next[0]?.id ?? null;
+
+    selectedSceneObjectIdRef.current = nextSelectedId;
+    setSelectedSceneObjectId(nextSelectedId);
+  };
+
+  const clearSceneObjects = () => {
+    sceneObjectsRef.current = [];
+    setSceneObjects([]);
+
+    selectedSceneObjectIdRef.current = null;
+    setSelectedSceneObjectId(null);
+
+    objectGestureRef.current = {
+      pinching: false,
+      grabbedObjectId: null,
+      offset: null,
+      lastMoveAt: 0,
+    };
+
+    setInteractionMessage("Scene cleared. Create a new object to begin.");
+  };
+
+
+
 
 
   return (
@@ -2454,9 +2788,7 @@ function App() {
                 Math.round(cameraImageWidth / cameraAspectRatio)
               )}
               focalLengthPx={calibratedFocalLengthPx}
-              cameraMatrix={
-                stereoCalibration?.camera1.matrix ?? null
-              }
+              cameraMatrix={stereoCalibration?.camera1.matrix ?? null}
               calibrationImageWidth={
                 stereoCalibration?.imageWidth ?? cameraImageWidth
               }
@@ -2464,12 +2796,9 @@ function App() {
                 stereoCalibration?.imageHeight ??
                 Math.round(cameraImageWidth / cameraAspectRatio)
               }
-              showTestCube={true}
+              objects={sceneObjects}
+              selectedObjectId={selectedSceneObject?.id ?? null}
             />
-
-
-
-
             {status !== "running" && (
               <div className="camera-placeholder" style={{ background: "#050a12" }}>
                 <div className="camera-placeholder-icon">◎</div>
@@ -2681,6 +3010,506 @@ function App() {
               boxSizing: "border-box",
             }}
           >
+
+            {/* =====================================================
+    STAGE 3B: 3D SCENE MANAGER
+   ===================================================== */}
+
+            <section
+              className="scene-manager-panel"
+              style={{
+                padding: 14,
+                marginBottom: 14,
+                background: "#101827",
+                border: "1px solid #293a50",
+                borderRadius: 12,
+              }}
+            >
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 10,
+                  marginBottom: 13,
+                }}
+              >
+                <div>
+                  <span className="eyebrow">
+                    STAGE 03B / OBJECT CREATION
+                  </span>
+
+                  <h3 style={{ margin: "5px 0", fontSize: 16 }}>
+                    3D Scene Manager
+                  </h3>
+
+                  <p
+                    style={{
+                      color: "#91a1b6",
+                      fontSize: 10,
+                      lineHeight: 1.5,
+                      margin: 0,
+                    }}
+                  >
+                    Create and manipulate objects in your live camera space.
+                  </p>
+                </div>
+
+                <span className="detection-pill active">
+                  {sceneObjects.length} OBJECTS
+                </span>
+              </div>
+
+              {/* Primitive creation */}
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
+                  gap: 7,
+                }}
+              >
+                {(
+                  [
+                    ["cube", "Cube", "⬡"],
+                    ["sphere", "Sphere", "●"],
+                    ["cylinder", "Cylinder", "▤"],
+                    ["cone", "Cone", "△"],
+                    ["torus", "Torus", "◎"],
+                  ] as const
+                ).map(([type, label, icon]) => (
+                  <button
+                    key={type}
+                    type="button"
+                    onClick={() => addSceneObject(type)}
+                    className="secondary-button"
+                    style={{
+                      minWidth: 0,
+                      padding: "11px 7px",
+                      display: "flex",
+                      flexDirection: "column",
+                      alignItems: "center",
+                      gap: 5,
+                      fontSize: 10,
+                    }}
+                  >
+                    <span style={{ fontSize: 19 }}>{icon}</span>
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Object list */}
+              <div style={{ marginTop: 17 }}>
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    marginBottom: 9,
+                  }}
+                >
+                  <strong style={{ fontSize: 11 }}>
+                    Scene Objects
+                  </strong>
+
+                  <button
+                    type="button"
+                    className="secondary-button"
+                    onClick={clearSceneObjects}
+                    disabled={sceneObjects.length === 0}
+                    style={{ padding: "6px 9px", fontSize: 9 }}
+                  >
+                    Clear scene
+                  </button>
+                </div>
+
+                <div
+                  style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 6,
+                    maxHeight: 190,
+                    overflowY: "auto",
+                  }}
+                >
+                  {sceneObjects.map((object) => {
+                    const selected =
+                      object.id === selectedSceneObject?.id;
+
+                    return (
+                      <div
+                        key={object.id}
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 7,
+                          padding: 7,
+                          borderRadius: 8,
+                          background: selected
+                            ? "#19344b"
+                            : "#151f30",
+                          border: `1px solid ${selected ? "#38bdf8" : "#293a50"
+                            }`,
+                        }}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            selectedSceneObjectIdRef.current = object.id;
+                            setSelectedSceneObjectId(object.id);
+                          }}
+                          style={{
+                            flex: 1,
+                            minWidth: 0,
+                            display: "flex",
+                            alignItems: "center",
+                            gap: 9,
+                            border: 0,
+                            background: "transparent",
+                            color: "#e2e8f0",
+                            textAlign: "left",
+                            cursor: "pointer",
+                            padding: 3,
+                          }}
+                        >
+                          <span
+                            style={{
+                              width: 10,
+                              height: 10,
+                              flexShrink: 0,
+                              borderRadius: 3,
+                              background: object.color,
+                            }}
+                          />
+
+                          <span
+                            style={{
+                              display: "flex",
+                              flexDirection: "column",
+                              gap: 3,
+                              minWidth: 0,
+                            }}
+                          >
+                            <strong style={{ fontSize: 11 }}>
+                              {object.name}
+                            </strong>
+
+                            <small style={{ color: "#91a1b6", fontSize: 9 }}>
+                              {object.type.toUpperCase()} · Z {
+                                object.position.z.toFixed(2)
+                              } m
+                            </small>
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          aria-label={
+                            object.visible
+                              ? `Hide ${object.name}`
+                              : `Show ${object.name}`
+                          }
+                          title={
+                            object.visible ? "Hide object" : "Show object"
+                          }
+                          onClick={() =>
+                            updateSceneObject(object.id, {
+                              visible: !object.visible,
+                            })
+                          }
+                          style={{
+                            width: 30,
+                            height: 30,
+                            flexShrink: 0,
+                            border: "1px solid #35455c",
+                            borderRadius: 7,
+                            background: "#0b1220",
+                            color: object.visible ? "#7dd3fc" : "#64748b",
+                            cursor: "pointer",
+                          }}
+                        >
+                          {object.visible ? "◉" : "○"}
+                        </button>
+                      </div>
+                    );
+                  })}
+
+                  {sceneObjects.length === 0 && (
+                    <p
+                      style={{
+                        padding: 13,
+                        color: "#8495ab",
+                        background: "#151f30",
+                        borderRadius: 8,
+                        textAlign: "center",
+                        fontSize: 10,
+                      }}
+                    >
+                      Your scene is empty. Create a primitive to begin.
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {/* Selected object properties */}
+              {selectedSceneObject && (
+                <div style={{ marginTop: 17 }}>
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      gap: 8,
+                      marginBottom: 10,
+                    }}
+                  >
+                    <strong style={{ fontSize: 12 }}>
+                      Object Properties
+                    </strong>
+
+                    <span
+                      style={{
+                        color: "#7dd3fc",
+                        fontSize: 9,
+                        textTransform: "uppercase",
+                      }}
+                    >
+                      {selectedSceneObject.type}
+                    </span>
+                  </div>
+
+                  {/* Position */}
+                  <div style={{ marginBottom: 13 }}>
+                    <span className="eyebrow">POSITION · METRES</span>
+
+                    <div
+                      style={{
+                        display: "grid",
+                        gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
+                        gap: 8,
+                        marginTop: 7,
+                      }}
+                    >
+                      {(["x", "y", "z"] as const).map((axis) => (
+                        <label
+                          key={axis}
+                          style={{
+                            display: "flex",
+                            flexDirection: "column",
+                            gap: 5,
+                            color: "#aabbd0",
+                            fontSize: 10,
+                          }}
+                        >
+                          {axis.toUpperCase()}
+
+                          <input
+                            type="number"
+                            step="0.01"
+                            min={axis === "z" ? 0.05 : -3}
+                            max={3}
+                            value={selectedSceneObject.position[axis]}
+                            onChange={(event) => {
+                              const value = Number(event.target.value);
+
+                              if (!Number.isFinite(value)) return;
+
+                              updateSceneObject(
+                                selectedSceneObject.id,
+                                {
+                                  position: {
+                                    ...selectedSceneObject.position,
+                                    [axis]: value,
+                                  },
+                                }
+                              );
+                            }}
+                          />
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Rotation */}
+                  <div style={{ marginBottom: 13 }}>
+                    <span className="eyebrow">ROTATION · DEGREES</span>
+
+                    <div
+                      style={{
+                        display: "grid",
+                        gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
+                        gap: 8,
+                        marginTop: 7,
+                      }}
+                    >
+                      {(["x", "y", "z"] as const).map((axis) => (
+                        <label
+                          key={axis}
+                          style={{
+                            display: "flex",
+                            flexDirection: "column",
+                            gap: 5,
+                            color: "#aabbd0",
+                            fontSize: 10,
+                          }}
+                        >
+                          {axis.toUpperCase()}
+
+                          <input
+                            type="number"
+                            min={-360}
+                            max={360}
+                            step="5"
+                            value={selectedSceneObject.rotation[axis]}
+                            onChange={(event) => {
+                              const value = Number(event.target.value);
+
+                              if (!Number.isFinite(value)) return;
+
+                              updateSceneObject(
+                                selectedSceneObject.id,
+                                {
+                                  rotation: {
+                                    ...selectedSceneObject.rotation,
+                                    [axis]: value,
+                                  },
+                                }
+                              );
+                            }}
+                          />
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Scale and color */}
+                  <div
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: "1fr 1fr",
+                      gap: 12,
+                    }}
+                  >
+                    <label
+                      style={{
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 7,
+                        fontSize: 10,
+                        color: "#aabbd0",
+                      }}
+                    >
+                      Uniform Scale
+
+                      <input
+                        type="number"
+                        min="0.1"
+                        max="5"
+                        step="0.1"
+                        value={selectedSceneObject.scale}
+                        onChange={(event) => {
+                          const value = Number(event.target.value);
+
+                          if (!Number.isFinite(value) || value <= 0) return;
+
+                          updateSceneObject(
+                            selectedSceneObject.id,
+                            { scale: Math.min(5, value) }
+                          );
+                        }}
+                      />
+                    </label>
+
+                    <label
+                      style={{
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 7,
+                        fontSize: 10,
+                        color: "#aabbd0",
+                      }}
+                    >
+                      Object Color
+
+                      <input
+                        type="color"
+                        value={selectedSceneObject.color}
+                        onChange={(event) =>
+                          updateSceneObject(
+                            selectedSceneObject.id,
+                            { color: event.target.value }
+                          )
+                        }
+                        style={{
+                          width: "100%",
+                          height: 34,
+                          padding: 3,
+                          cursor: "pointer",
+                        }}
+                      />
+                    </label>
+                  </div>
+
+                  {/* Object actions */}
+                  <div
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: "1fr 1fr",
+                      gap: 8,
+                      marginTop: 15,
+                    }}
+                  >
+                    <button
+                      type="button"
+                      className="secondary-button"
+                      onClick={duplicateSceneObject}
+                    >
+                      Duplicate object
+                    </button>
+
+                    <button
+                      type="button"
+                      className="secondary-button"
+                      onClick={deleteSelectedSceneObject}
+                      style={{
+                        color: "#fca5a5",
+                        borderColor: "#7f3434",
+                      }}
+                    >
+                      Delete object
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Gesture interaction status */}
+              <div
+                style={{
+                  marginTop: 13,
+                  padding: 10,
+                  borderRadius: 8,
+                  background: "#151f30",
+                  color: "#9bb0c8",
+                  fontSize: 10,
+                  lineHeight: 1.6,
+                }}
+              >
+                <strong style={{ color: "#7dd3fc" }}>
+                  Gesture interaction
+                </strong>
+
+                <p style={{ margin: "5px 0 0" }}>
+                  {interactionMessage}
+                </p>
+
+                <small>
+                  Pinch near an object, move your hand, and release.
+                  The pointer uses the currently selected spatial input.
+                </small>
+              </div>
+
+            </section>
+
             <section className="dual-camera-panel">
               <div className="dual-camera-heading">
                 <div>

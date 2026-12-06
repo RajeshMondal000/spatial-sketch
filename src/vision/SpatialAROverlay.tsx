@@ -1,7 +1,9 @@
 
 import { useEffect, useRef } from "react";
 import * as THREE from "three";
+
 import type { SpatialPoint } from "./spatialMapping";
+import type { SpatialSceneObject } from "./spatialScene";
 
 interface SpatialAROverlayProps {
     point: SpatialPoint | null;
@@ -16,12 +18,34 @@ interface SpatialAROverlayProps {
     calibrationImageWidth?: number;
     calibrationImageHeight?: number;
 
-    showTestCube?: boolean;
+    objects: SpatialSceneObject[];
+    selectedObjectId: string | null;
 }
 
-interface ARObjects {
-    marker: THREE.Mesh;
-    testCube: THREE.Group | null;
+interface ObjectVisual {
+    root: THREE.Group;
+    body: THREE.Mesh<
+        THREE.BufferGeometry,
+        THREE.MeshBasicMaterial
+    >;
+    edges: THREE.LineSegments<
+        THREE.EdgesGeometry,
+        THREE.LineBasicMaterial
+    >;
+}
+
+interface ObjectVisual {
+    root: THREE.Group;
+    body: THREE.Mesh<
+        THREE.BufferGeometry,
+        THREE.MeshBasicMaterial
+    >;
+    bodyMaterial: THREE.MeshBasicMaterial;
+    edges: THREE.LineSegments<
+        THREE.EdgesGeometry,
+        THREE.LineBasicMaterial
+    >;
+    edgeMaterial: THREE.LineBasicMaterial;
 }
 
 function getIntrinsics(
@@ -105,6 +129,95 @@ function configureProjection(
         .invert();
 }
 
+function createGeometry(
+    type: SpatialSceneObject["type"]
+): THREE.BufferGeometry {
+    switch (type) {
+        case "cube":
+            return new THREE.BoxGeometry(0.12, 0.12, 0.12);
+
+        case "sphere":
+            return new THREE.SphereGeometry(0.065, 28, 20);
+
+        case "cylinder":
+            return new THREE.CylinderGeometry(
+                0.05,
+                0.05,
+                0.14,
+                28
+            );
+
+        case "cone":
+            return new THREE.ConeGeometry(
+                0.065,
+                0.14,
+                28
+            );
+
+        case "torus":
+            return new THREE.TorusGeometry(
+                0.055,
+                0.016,
+                12,
+                36
+            );
+        default:
+            return new THREE.BoxGeometry(0.12, 0.12, 0.12);
+    }
+}
+
+function createObjectVisual(
+    object: SpatialSceneObject
+): ObjectVisual {
+    const geometry = createGeometry(object.type);
+
+    const bodyMaterial = new THREE.MeshBasicMaterial({
+        color: object.color,
+        transparent: true,
+        opacity: 0.22,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+    });
+
+    const body = new THREE.Mesh(
+        geometry,
+        bodyMaterial
+    );
+
+    const edgeGeometry = new THREE.EdgesGeometry(geometry);
+
+    const edgeMaterial = new THREE.LineBasicMaterial({
+        color: object.color,
+        transparent: true,
+        opacity: 0.98,
+    });
+
+    const edges = new THREE.LineSegments(
+        edgeGeometry,
+        edgeMaterial
+    );
+
+    const root = new THREE.Group();
+
+    root.add(body);
+    root.add(edges);
+
+    return {
+        root,
+        body,
+        bodyMaterial,
+        edges,
+        edgeMaterial,
+    };
+}
+
+function disposeVisual(visual: ObjectVisual) {
+    visual.body.geometry.dispose();
+    visual.edges.geometry.dispose();
+    visual.bodyMaterial.dispose();
+    visual.edgeMaterial.dispose();
+}
+
 export default function SpatialAROverlay({
     point,
     enabled,
@@ -114,13 +227,23 @@ export default function SpatialAROverlay({
     cameraMatrix = null,
     calibrationImageWidth,
     calibrationImageHeight,
-    showTestCube = true,
+    objects,
+    selectedObjectId,
 }: SpatialAROverlayProps) {
     const hostRef = useRef<HTMLDivElement>(null);
-    const objectsRef = useRef<ARObjects | null>(null);
+    const objectsRef = useRef(objects);
+    const selectedObjectIdRef = useRef(selectedObjectId);
     const pointRef = useRef(point);
 
-    // Keep the newest point available to the render loop.
+    // Keep renderer data current without rebuilding WebGL.
+    useEffect(() => {
+        objectsRef.current = objects;
+    }, [objects]);
+
+    useEffect(() => {
+        selectedObjectIdRef.current = selectedObjectId;
+    }, [selectedObjectId]);
+
     useEffect(() => {
         pointRef.current = point;
     }, [point]);
@@ -128,9 +251,9 @@ export default function SpatialAROverlay({
     useEffect(() => {
         const host = hostRef.current;
 
-        if (!host || !enabled) return;
-
         if (
+            !host ||
+            !enabled ||
             imageWidth <= 0 ||
             imageHeight <= 0
         ) {
@@ -142,13 +265,13 @@ export default function SpatialAROverlay({
         try {
             renderer = new THREE.WebGLRenderer({
                 alpha: true,
-                antialias: true,
+                antialias: false,
                 premultipliedAlpha: false,
                 powerPreference: "low-power",
             });
         } catch (error) {
             console.error(
-                "SpatialAROverlay WebGL initialization failed:",
+                "Spatial AR WebGL initialization failed:",
                 error
             );
             return;
@@ -159,7 +282,7 @@ export default function SpatialAROverlay({
         );
 
         renderer.setClearColor(0x000000, 0);
-        renderer.autoClear = true;
+        renderer.setClearAlpha(0);
 
         const canvas = renderer.domElement;
 
@@ -168,9 +291,6 @@ export default function SpatialAROverlay({
             display: "block",
             pointerEvents: "none",
             zIndex: "1",
-
-            // The primary camera preview is horizontally mirrored.
-            // Mirror the AR projection to match it.
             transform: "scaleX(-1)",
             transformOrigin: "center center",
         });
@@ -180,40 +300,35 @@ export default function SpatialAROverlay({
         const scene = new THREE.Scene();
         scene.background = null;
 
-        // OpenCV camera coordinates:
-        // +X right, +Y down, +Z forward.
-        //
-        // Three.js camera coordinates:
-        // +X right, +Y up, -Z forward.
-        //
-        // Rotate the entire scene to convert between them.
+        // Convert OpenCV's +Y-down, +Z-forward coordinates
+        // into Three.js camera coordinates.
         const cameraSpace = new THREE.Group();
 
         cameraSpace.rotation.x = Math.PI;
+
         scene.add(cameraSpace);
 
-        // Custom camera projection based on OpenCV intrinsics.
         const camera = new THREE.Camera();
-
-        const intrinsics = getIntrinsics({
-            point: null,
-            enabled: true,
-            imageWidth,
-            imageHeight,
-            focalLengthPx,
-            cameraMatrix,
-            calibrationImageWidth,
-            calibrationImageHeight,
-        });
 
         configureProjection(
             camera,
             imageWidth,
             imageHeight,
-            intrinsics
+            getIntrinsics({
+                point: null,
+                enabled: true,
+                imageWidth,
+                imageHeight,
+                focalLengthPx,
+                cameraMatrix,
+                calibrationImageWidth,
+                calibrationImageHeight,
+                objects: [],
+                selectedObjectId: null,
+            })
         );
 
-        // Live fingertip marker.
+        // Fingertip indicator.
         const marker = new THREE.Mesh(
             new THREE.SphereGeometry(0.012, 16, 12),
             new THREE.MeshBasicMaterial({
@@ -226,55 +341,68 @@ export default function SpatialAROverlay({
         marker.visible = false;
         cameraSpace.add(marker);
 
-        // Temporary test asset to verify camera registration.
-        let testCube: THREE.Group | null = null;
+        const visuals = new Map<string, ObjectVisual>();
 
-        if (showTestCube) {
-            testCube = new THREE.Group();
+        const syncSceneObjects = () => {
+            const currentObjects = objectsRef.current;
+            const currentIds = new Set<string>();
 
-            const geometry = new THREE.BoxGeometry(
-                0.08,
-                0.08,
-                0.08
-            );
+            for (const object of currentObjects) {
+                currentIds.add(object.id);
 
-            const body = new THREE.Mesh(
-                geometry,
-                new THREE.MeshBasicMaterial({
-                    color: 0x38bdf8,
-                    transparent: true,
-                    opacity: 0.12,
-                    side: THREE.DoubleSide,
-                    depthWrite: false,
-                })
-            );
+                let visual = visuals.get(object.id);
 
-            const edges = new THREE.LineSegments(
-                new THREE.EdgesGeometry(geometry),
-                new THREE.LineBasicMaterial({
-                    color: 0x38bdf8,
-                    transparent: true,
-                    opacity: 0.95,
-                })
-            );
+                if (!visual) {
+                    visual = createObjectVisual(object);
 
-            testCube.add(body);
-            testCube.add(edges);
+                    visuals.set(object.id, visual);
+                    cameraSpace.add(visual.root);
+                }
 
-            // Initial position: directly in front of Camera 1,
-            // approximately 60 cm away.
-            testCube.position.set(0, 0, 0.6);
+                const selected =
+                    object.id === selectedObjectIdRef.current;
 
-            cameraSpace.add(testCube);
-        }
+                // Scene positions use SpatialSketch coordinates.
+                // Convert them to raw camera coordinates.
+                visual.root.position.set(
+                    -object.position.x,
+                    -object.position.y,
+                    object.position.z
+                );
 
-        objectsRef.current = {
-            marker,
-            testCube,
+                visual.root.rotation.set(
+                    THREE.MathUtils.degToRad(-object.rotation.x),
+                    THREE.MathUtils.degToRad(object.rotation.y),
+                    THREE.MathUtils.degToRad(-object.rotation.z)
+                );
+
+                visual.root.scale.setScalar(
+                    Math.max(0.05, Math.min(5, object.scale))
+                );
+
+                visual.root.visible = object.visible;
+
+                visual.bodyMaterial.color.set(object.color);
+                visual.bodyMaterial.opacity = selected ? 0.3 : 0.2;
+
+                visual.edgeMaterial.color.set(
+                    selected ? "#facc15" : object.color
+                );
+
+                visual.edgeMaterial.opacity = selected ? 1 : 0.85;
+            }
+
+            // Remove objects deleted from the scene manager.
+            for (const [id, visual] of visuals) {
+                if (!currentIds.has(id)) {
+                    cameraSpace.remove(visual.root);
+                    disposeVisual(visual);
+                    visuals.delete(id);
+                }
+            }
         };
 
-        // Keep the AR rendering viewport exactly aligned with
-        // the contained camera image, including letterbox offsets.
+        // Match the AR viewport to the actual contained video image.
         const resize = () => {
             if (!host.isConnected) return;
 
@@ -313,8 +441,8 @@ export default function SpatialAROverlay({
         };
 
         const observer = new ResizeObserver(resize);
-        observer.observe(host);
 
+        observer.observe(host);
         resize();
 
         let animationId = 0;
@@ -327,8 +455,6 @@ export default function SpatialAROverlay({
             if (currentPoint) {
                 marker.visible = true;
 
-                // Convert SpatialSketch convention back to
-                // raw OpenCV Camera 1 coordinates.
                 marker.position.set(
                     -currentPoint.x,
                     -currentPoint.y,
@@ -337,6 +463,8 @@ export default function SpatialAROverlay({
             } else {
                 marker.visible = false;
             }
+
+            syncSceneObjects();
 
             renderer.render(scene, camera);
         };
@@ -347,29 +475,15 @@ export default function SpatialAROverlay({
             cancelAnimationFrame(animationId);
             observer.disconnect();
 
-            objectsRef.current = null;
+            for (const visual of visuals.values()) {
+                cameraSpace.remove(visual.root);
+                disposeVisual(visual);
+            }
 
-            scene.traverse((object) => {
-                if (object instanceof THREE.Mesh) {
-                    object.geometry.dispose();
+            visuals.clear();
 
-                    const materials = Array.isArray(object.material)
-                        ? object.material
-                        : [object.material];
-
-                    materials.forEach((material) => material.dispose());
-                }
-
-                if (object instanceof THREE.LineSegments) {
-                    object.geometry.dispose();
-
-                    const materials = Array.isArray(object.material)
-                        ? object.material
-                        : [object.material];
-
-                    materials.forEach((material) => material.dispose());
-                }
-            });
+            marker.geometry.dispose();
+            marker.material.dispose();
 
             renderer.dispose();
 
@@ -385,7 +499,6 @@ export default function SpatialAROverlay({
         cameraMatrix,
         calibrationImageWidth,
         calibrationImageHeight,
-        showTestCube,
     ]);
 
     return (
