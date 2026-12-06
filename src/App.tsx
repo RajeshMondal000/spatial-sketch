@@ -25,7 +25,9 @@ import {
   type DepthSample,
 } from "./vision/depthCalibration";
 
-import SpatialPreview from "./vision/SpatialPreview";
+import SpatialPreview, {
+  type SpatialHandPosition,
+} from "./vision/SpatialPreview";
 
 import {
   OneEuroFilter3D,
@@ -101,6 +103,11 @@ interface WidthReading {
   length: number;
 }
 
+interface GrabbedObjectInfo {
+  objectId: string;
+  objectName: string;
+  mode: "one-hand" | "two-hand";
+}
 
 interface CameraStreamMetrics {
   width: number;
@@ -230,6 +237,65 @@ function drawHand(
 
     ctx.fill();
   }
+}
+
+function estimateTrackedHandPoint(
+  hand: NormalizedLandmark[],
+  imageWidth: number,
+  imageHeight: number,
+  calibration: DepthCalibration | null,
+  focalLengthPx: number | null,
+  horizontalFovDeg: number,
+  filter: OneEuroFilter3D,
+  timestamp: number
+): SpatialPoint | null {
+  if (!calibration || hand.length < 21) {
+    return null;
+  }
+
+  const palmWidth = getPalmWidthPx(
+    hand,
+    imageWidth,
+    imageHeight
+  );
+  const palmLength = getPalmLengthPx(
+    hand,
+    imageWidth,
+    imageHeight
+  );
+
+  if (palmWidth === null || palmLength === null) {
+    return null;
+  }
+
+  const depthCm = estimateDepthCm(
+    palmWidth,
+    calibration,
+    palmLength
+  );
+  const poseConfidence = estimatePalmPoseConfidence(
+    palmWidth,
+    palmLength,
+    calibration
+  );
+
+  if (depthCm === null || poseConfidence < 0.45) {
+    return null;
+  }
+
+  const tip = hand[8];
+  const candidate = projectToCameraSpace({
+    normalizedX: tip.x,
+    normalizedY: tip.y,
+    depthCm,
+    imageWidth,
+    imageHeight,
+    focalLengthPx,
+    horizontalFovDeg,
+    mirrorX: true,
+  });
+
+  return candidate ? filter.update(candidate, timestamp) : null;
 }
 
 
@@ -670,6 +736,9 @@ function App() {
 
   const [spatialPoint, setSpatialPoint] =
     useState<SpatialPoint | null>(null);
+  // Independent XYZ positions for both tracked hands.
+  const [spatialHandPositions, setSpatialHandPositions] =
+    useState<SpatialHandPosition[]>([]);
 
   // Loaded camera calibration.
   const [stereoCalibration, setStereoCalibration] =
@@ -711,6 +780,30 @@ function App() {
 
   const [interactionMessage, setInteractionMessage] =
     useState("Pinch near an object to grab and move it.");
+
+  // Visible feedback for successful object grabbing.
+  const [grabbedObjectInfo, setGrabbedObjectInfo] =
+    useState<GrabbedObjectInfo | null>(null);
+
+  const grabbedObjectInfoRef =
+    useRef<GrabbedObjectInfo | null>(null);
+
+  const setGrabFeedback = useCallback(
+    (next: GrabbedObjectInfo | null) => {
+      const previous = grabbedObjectInfoRef.current;
+
+      if (
+        previous?.objectId === next?.objectId &&
+        previous?.mode === next?.mode
+      ) {
+        return;
+      }
+
+      grabbedObjectInfoRef.current = next;
+      setGrabbedObjectInfo(next);
+    },
+    []
+  );
   // Single-camera depth interaction.
   // Locked is the more stable default for monocular tracking.
   const [gestureDepthMode, setGestureDepthMode] =
@@ -725,6 +818,7 @@ function App() {
   const [twoHandStatus, setTwoHandStatus] = useState(
     "Select an object, then pinch with both hands."
   );
+  const [twoHandActive, setTwoHandActive] = useState(false);
 
   const twoHandStatusRef = useRef(
     "Select an object, then pinch with both hands."
@@ -738,15 +832,18 @@ function App() {
     startScale: number;
     objectDepth: number;
 
-    lastAngleRad: number;
-    rotationZ: number;
+    startHandVector: SpatialPoint | null;
+    startScreenAngle: number;
+
+    startRotation: {
+      x: number;
+      y: number;
+      z: number;
+    };
 
     positionOffset: SpatialPoint | null;
 
     lastUpdateAt: number;
-
-    // Prevent accidental single-hand grabbing immediately
-    // after a two-hand interaction ends.
     suppressSingleUntilOpen: boolean;
   }>({
     active: false,
@@ -756,8 +853,14 @@ function App() {
     startScale: 1,
     objectDepth: 0.6,
 
-    lastAngleRad: 0,
-    rotationZ: 0,
+    startHandVector: null,
+    startScreenAngle: 0,
+
+    startRotation: {
+      x: 0,
+      y: 0,
+      z: 0,
+    },
 
     positionOffset: null,
 
@@ -940,6 +1043,7 @@ function App() {
           gesture.offset = null;
 
           setInteractionMessage("Object released.");
+          setGrabFeedback(null);
         }
 
         return;
@@ -983,7 +1087,7 @@ function App() {
         matrix?.[0]?.[0] ??
         focalLengthPxRef.current ??
         width / (
-          2 * Math.tan(fovRef.current * Math.PI / 360)
+          2 * Math.tan(horizontalFovDeg * Math.PI / 360)
         );
 
       const fy = matrix?.[1]?.[1] ?? fx;
@@ -1111,6 +1215,12 @@ function App() {
           setInteractionMessage(
             `Grabbing ${nearestObject.name}. Move your hand to translate it.`
           );
+
+          setGrabFeedback({
+            objectId: nearestObject.id,
+            objectName: nearestObject.name,
+            mode: "one-hand",
+          });
         } else {
           gesture.grabbedObjectId = null;
           gesture.offset = null;
@@ -1118,6 +1228,7 @@ function App() {
           setInteractionMessage(
             "No object under your fingertip. Pinch directly over the visible object."
           );
+          setGrabFeedback(null);
         }
       }
 
@@ -1131,6 +1242,7 @@ function App() {
         gesture.offset = null;
 
         setInteractionMessage("Object released.");
+        setGrabFeedback(null);
         return;
       }
 
@@ -1189,23 +1301,29 @@ function App() {
         gesture.lastMoveAt = timestamp;
       }
     },
-    []
+    [setGrabFeedback, horizontalFovDeg]
   );
 
 
 
 
 
-  const fovRef = useRef(65);
-
   const spatialFilterRef = useRef(new OneEuroFilter3D());
+
+  // Keep the two hand tracks independent from the primary spatial filter.
+  const handSpatialFiltersRef = useRef([
+    new OneEuroFilter3D(),
+    new OneEuroFilter3D(),
+  ]);
 
 
   const handleTwoHandGesture = useCallback(
     (
       firstHand: NormalizedLandmark[] | null,
       secondHand: NormalizedLandmark[] | null,
-      timestamp: number
+      timestamp: number,
+      firstSpatialPoint: SpatialPoint | null,
+      secondSpatialPoint: SpatialPoint | null
     ): boolean => {
       const gesture = twoHandGestureRef.current;
 
@@ -1271,9 +1389,11 @@ function App() {
       ) {
         if (gesture.active) {
           gesture.active = false;
+          setTwoHandActive(false);
           gesture.targetObjectId = null;
           gesture.positionOffset = null;
           gesture.suppressSingleUntilOpen = true;
+          setGrabFeedback(null);
 
           reportStatus(
             "Second hand lost. Release both hands to reset."
@@ -1347,11 +1467,13 @@ function App() {
         second.pinchRatio < 0.48
       )) {
         gesture.active = false;
+        setTwoHandActive(false);
         gesture.targetObjectId = null;
         gesture.positionOffset = null;
         gesture.suppressSingleUntilOpen = true;
 
         reportStatus("Two-hand transformation completed.");
+        setGrabFeedback(null);
 
         return true;
       }
@@ -1433,7 +1555,7 @@ function App() {
           focalLengthPxRef.current ??
           width / (
             2 * Math.tan(
-              fovRef.current * Math.PI / 360
+              horizontalFovDeg * Math.PI / 360
             )
           );
 
@@ -1466,14 +1588,29 @@ function App() {
         };
 
         gesture.active = true;
+        setTwoHandActive(true);
         gesture.targetObjectId = selected.id;
 
         gesture.startDistancePx = handDistance;
         gesture.startScale = selected.scale;
         gesture.objectDepth = selected.position.z;
 
-        gesture.lastAngleRad = handAngle;
-        gesture.rotationZ = selected.rotation.z;
+        // Record the initial 3D vector between the two tracked fingertips.
+        gesture.startHandVector =
+          firstSpatialPoint && secondSpatialPoint
+            ? {
+              x: secondSpatialPoint.x - firstSpatialPoint.x,
+              y: secondSpatialPoint.y - firstSpatialPoint.y,
+              z: secondSpatialPoint.z - firstSpatialPoint.z,
+            }
+            : null;
+
+        gesture.startScreenAngle = handAngle;
+
+        // Preserve the object's initial Euler rotation.
+        gesture.startRotation = {
+          ...selected.rotation,
+        };
 
         gesture.lastUpdateAt = timestamp;
 
@@ -1491,6 +1628,12 @@ function App() {
         setInteractionMessage(
           `Two-hand manipulation active · ${selected.name}`
         );
+
+        setGrabFeedback({
+          objectId: selected.id,
+          objectName: selected.name,
+          mode: "two-hand",
+        });
 
         return true;
       }
@@ -1515,6 +1658,7 @@ function App() {
 
       if (!selectedObject) {
         gesture.active = false;
+        setTwoHandActive(false);
         gesture.targetObjectId = null;
         gesture.suppressSingleUntilOpen = true;
 
@@ -1537,17 +1681,106 @@ function App() {
         )
       );
 
-      // ROTATION:
-      // Track incremental angle changes to avoid an abrupt
-      // jump when the hand line crosses the +/-180 boundary.
-      const angleDelta = normalizeAngle(
-        handAngle - gesture.lastAngleRad
+
+      // --------------------------------------------------
+      // ROTATION: APPROXIMATE 3D HAND-BASELINE ORIENTATION
+      // --------------------------------------------------
+
+      const rotationTarget = {
+        ...gesture.startRotation,
+      };
+
+      // Z rotation: rotation of the line between hands in
+      // the camera image plane.
+      const screenRotationDelta = normalizeAngle(
+        handAngle - gesture.startScreenAngle
       );
 
-      gesture.rotationZ -=
-        THREE.MathUtils.radToDeg(angleDelta);
+      rotationTarget.z =
+        gesture.startRotation.z -
+        THREE.MathUtils.radToDeg(screenRotationDelta);
 
-      gesture.lastAngleRad = handAngle;
+      // X/Y rotation: changes in the estimated 3D direction
+      // of the line joining the two index fingertips.
+      //
+      // This is an approximate monocular measurement.
+      if (
+        gesture.startHandVector &&
+        firstSpatialPoint &&
+        secondSpatialPoint
+      ) {
+        const startVector = gesture.startHandVector;
+
+        const currentVector = {
+          x: secondSpatialPoint.x - firstSpatialPoint.x,
+          y: secondSpatialPoint.y - firstSpatialPoint.y,
+          z: secondSpatialPoint.z - firstSpatialPoint.z,
+        };
+
+        const startMagnitude = Math.hypot(
+          startVector.x,
+          startVector.y,
+          startVector.z
+        );
+
+        const currentMagnitude = Math.hypot(
+          currentVector.x,
+          currentVector.y,
+          currentVector.z
+        );
+
+        if (
+          startMagnitude > 0.025 &&
+          currentMagnitude > 0.025
+        ) {
+          const getDirectionAngles = (
+            vector: SpatialPoint
+          ) => ({
+            yaw: Math.atan2(vector.x, vector.z),
+
+            pitch: Math.atan2(
+              vector.y,
+              Math.hypot(vector.x, vector.z)
+            ),
+          });
+
+          const startAngles = getDirectionAngles(startVector);
+          const currentAngles = getDirectionAngles(currentVector);
+
+          const yawDelta = normalizeAngle(
+            currentAngles.yaw - startAngles.yaw
+          );
+
+          const pitchDelta = normalizeAngle(
+            currentAngles.pitch - startAngles.pitch
+          );
+
+          // Restrict the initial gesture range to prevent
+          // sudden jumps from noisy monocular depth estimates.
+          const yawDegrees = Math.max(
+            -100,
+            Math.min(
+              100,
+              THREE.MathUtils.radToDeg(yawDelta)
+            )
+          );
+
+          const pitchDegrees = Math.max(
+            -100,
+            Math.min(
+              100,
+              THREE.MathUtils.radToDeg(pitchDelta)
+            )
+          );
+
+          rotationTarget.x =
+            gesture.startRotation.x + pitchDegrees;
+
+          rotationTarget.y =
+            gesture.startRotation.y + yawDegrees;
+        }
+      }
+
 
       // TRANSLATION:
       // Move the midpoint onto the object's existing depth plane.
@@ -1559,7 +1792,7 @@ function App() {
         focalLengthPxRef.current ??
         width / (
           2 * Math.tan(
-            fovRef.current * Math.PI / 360
+            horizontalFovDeg * Math.PI / 360
           )
         );
 
@@ -1620,12 +1853,20 @@ function App() {
               (targetScale - object.scale),
 
             rotation: {
-              ...object.rotation,
+              x:
+                object.rotation.x +
+                rotationAlpha *
+                (rotationTarget.x - object.rotation.x),
+
+              y:
+                object.rotation.y +
+                rotationAlpha *
+                (rotationTarget.y - object.rotation.y),
 
               z:
                 object.rotation.z +
                 rotationAlpha *
-                (gesture.rotationZ - object.rotation.z),
+                (rotationTarget.z - object.rotation.z),
             },
           };
         }
@@ -1638,7 +1879,7 @@ function App() {
 
       return true;
     },
-    []
+    [setGrabFeedback, setTwoHandActive, horizontalFovDeg]
   );
 
 
@@ -1859,10 +2100,6 @@ function App() {
 
 
 
-  useEffect(() => {
-    fovRef.current = horizontalFovDeg;
-  }, [horizontalFovDeg]);
-
   const [sampleDistances, setSampleDistances] = useState<
     Record<CalibrationPointId, string>
   >({
@@ -2045,14 +2282,27 @@ function App() {
       startScale: 1,
       objectDepth: 0.6,
 
-      lastAngleRad: 0,
-      rotationZ: 0,
+      startHandVector: null,
+      startScreenAngle: 0,
+
+      startRotation: {
+        x: 0,
+        y: 0,
+        z: 0,
+      },
 
       positionOffset: null,
 
       lastUpdateAt: 0,
       suppressSingleUntilOpen: false,
     };
+
+    setTwoHandActive(false);
+    setGrabFeedback(null);
+    setSpatialHandPositions([]);
+    handSpatialFiltersRef.current.forEach(
+      (filter) => filter.reset()
+    );
 
     twoHandStatusRef.current =
       "Select an object, then pinch with both hands.";
@@ -2069,7 +2319,9 @@ function App() {
     setSpatialPoint(null);
     setDebug(INITIAL_DEBUG);
     setStatus("idle");
-  }, []);
+  },
+    [setGrabFeedback, setTwoHandActive]
+  );
 
 
 
@@ -2447,6 +2699,7 @@ function App() {
       let lastDetectionAt = 0;
       let lastUiUpdate = 0;
       let lastSpatialUiUpdate = 0;
+      let lastHandPreviewUpdate = 0;
 
       let fpsWindowStart = performance.now();
       let processedFrames = 0;
@@ -2504,17 +2757,73 @@ function App() {
               (a, b) => a[9].x - b[9].x
             );
 
+
           const imageHand = detectedHands[0] ?? null;
 
           primaryHandLandmarksRef.current = imageHand;
 
-          // Process the two-hand interaction before the existing
-          // one-hand grab controller.
+          // Estimate an independent camera-relative XYZ point
+          // for each detected hand.
+          const handSpatialPoints: Array<SpatialPoint | null> =
+            detectedHands.map((hand, index) =>
+              estimateTrackedHandPoint(
+                hand,
+                video.videoWidth,
+                video.videoHeight,
+                calibrationRef.current,
+                focalLengthPxRef.current,
+                horizontalFovDeg,
+                handSpatialFiltersRef.current[index],
+                now
+              )
+            );
+
+          // Reset filters when the corresponding hand disappears.
+          if (!detectedHands[0]) {
+            handSpatialFiltersRef.current[0].reset();
+          }
+
+          if (!detectedHands[1]) {
+            handSpatialFiltersRef.current[1].reset();
+          }
+
+          // Process two-hand transformation before one-hand grabbing.
           const twoHandGestureActive = handleTwoHandGesture(
             detectedHands[0] ?? null,
             detectedHands[1] ?? null,
-            now
+            now,
+            handSpatialPoints[0] ?? null,
+            handSpatialPoints[1] ?? null
           );
+
+          // Publish both hand coordinates at approximately 15 FPS.
+          if (now - lastHandPreviewUpdate >= 66) {
+            const isGrabActive =
+              twoHandGestureRef.current.active ||
+              Boolean(objectGestureRef.current.grabbedObjectId);
+
+            const previewHands = handSpatialPoints.flatMap(
+              (handPoint, index) => {
+                if (!handPoint) return [];
+
+                return [{
+                  id: `hand-${index + 1}`,
+                  label: `Hand ${index + 1}`,
+                  point: handPoint,
+                  color: isGrabActive
+                    ? "#22c55e"
+                    : index === 0
+                      ? "#38bdf8"
+                      : "#a78bfa",
+                }];
+              }
+            );
+
+            setSpatialHandPositions(previewHands);
+
+            lastHandPreviewUpdate = now;
+          }
+
 
 
           const primaryTip = imageHand?.[8];
@@ -2536,20 +2845,32 @@ function App() {
           const backgroundDifference =
             calculateBackgroundDifference(video);
 
-          if (imageHand && canvas) {
-            drawHand(canvas, imageHand);
 
-            // Draw the second hand without clearing the first hand.
-            for (let index = 1; index < detectedHands.length; index++) {
-              const additionalHand = detectedHands[index];
+          if (imageHand && canvas) {
+            const twoHandGrabActive =
+              twoHandGestureRef.current.active;
+
+            const oneHandGrabActive =
+              Boolean(objectGestureRef.current.grabbedObjectId);
+
+            detectedHands.forEach((hand, index) => {
+              const isGrabbing =
+                twoHandGrabActive ||
+                (index === 0 && oneHandGrabActive);
+
+              const handColor = isGrabbing
+                ? "#22c55e"
+                : index === 0
+                  ? "#38bdf8"
+                  : "#a78bfa";
 
               drawHand(
                 canvas,
-                additionalHand,
-                false,
-                "#a78bfa"
+                hand,
+                index === 0,
+                handColor
               );
-            }
+            });
 
             const indexTip = imageHand[8];
 
@@ -2639,7 +2960,7 @@ function App() {
                 focalLengthPx: focalLengthPxRef.current,
 
                 // Fallback only when physical palm span is unavailable.
-                horizontalFovDeg: fovRef.current,
+                horizontalFovDeg,
 
                 // Match the mirrored camera preview.
                 mirrorX: true,
@@ -2751,6 +3072,7 @@ function App() {
     updateStereoPoint,
     handleSceneGesture,
     handleTwoHandGesture,
+    horizontalFovDeg,
   ]);
 
   const updateSampleDistance = (
@@ -2897,108 +3219,108 @@ function App() {
   };
 
 
-  const saveBackgroundDistance = (value: string) => {
-    setBackgroundDistance(value);
+const saveBackgroundDistance = (value: string) => {
+  setBackgroundDistance(value);
 
-    localStorage.setItem(
-      STORAGE_KEY,
-      JSON.stringify({
-        samples,
-        backgroundDistance: value,
-      })
-    );
-  };
+  localStorage.setItem(
+    STORAGE_KEY,
+    JSON.stringify({
+      samples,
+      backgroundDistance: value,
+    })
+  );
+};
 
-  const resetCalibration = () => {
-    setSamples([]);
-    setCalibration(null);
-    calibrationRef.current = null;
-    setCalibrationMessage("Calibration cleared. Capture three new positions.");
-    filteredDepthRef.current = null;
-    spatialFilterRef.current.reset();
-    setSpatialPoint(null);
-    localStorage.removeItem(STORAGE_KEY);
-  };
+const resetCalibration = () => {
+  setSamples([]);
+  setCalibration(null);
+  calibrationRef.current = null;
+  setCalibrationMessage("Calibration cleared. Capture three new positions.");
+  filteredDepthRef.current = null;
+  spatialFilterRef.current.reset();
+  setSpatialPoint(null);
+  localStorage.removeItem(STORAGE_KEY);
+};
 
-  const validBackgroundDistance =
-    Number(backgroundDistance) > 0
-      ? Number(backgroundDistance)
-      : null;
+const validBackgroundDistance =
+  Number(backgroundDistance) > 0
+    ? Number(backgroundDistance)
+    : null;
 
-  const backgroundBoundaryWarning =
-    backgroundCaptured &&
-    validBackgroundDistance !== null &&
-    debug.filteredDepth !== null &&
-    debug.filteredDepth >= validBackgroundDistance - 5;
+const backgroundBoundaryWarning =
+  backgroundCaptured &&
+  validBackgroundDistance !== null &&
+  debug.filteredDepth !== null &&
+  debug.filteredDepth >= validBackgroundDistance - 5;
 
-  useEffect(() => {
-    return () => {
-      if (rafRef.current !== null) {
-        cancelAnimationFrame(rafRef.current);
-      }
-
-      if (secondaryRafRef.current !== null) {
-        cancelAnimationFrame(secondaryRafRef.current);
-      }
-
-      landmarkerRef.current?.close();
-      secondaryLandmarkerRef.current?.close();
-      secondaryLandmarkerRef.current = null;
-
-      streamRef.current
-        ?.getTracks()
-        .forEach((track) => track.stop());
-
-      secondaryStreamRef.current
-        ?.getTracks()
-        .forEach((track) => track.stop());
-    };
-  }, []);
-
-  const qualityLabel = calibration
-    ? calibration.quality.toUpperCase()
-    : "NOT CALIBRATED";
-
-  const activeSpatialPoint =
-    spatialInputMode === "stereo"
-      ? stereoSpatialPoint
-      : spatialPoint;
-
-  const spatialSourceLabel =
-    spatialInputMode === "stereo"
-      ? "STEREO · CAMERA 1 + 2"
-      : "MONOCULAR · CAMERA 1";
-
-  const downloadStereoCheckerboard = () => {
-    const columns = Math.max(3, Math.floor(stereoBoardColumns));
-    const rows = Math.max(3, Math.floor(stereoBoardRows));
-    const square = Number(stereoSquareSizeMm);
-
-    if (!Number.isFinite(square) || square <= 0) {
-      setStereoCaptureMessage("Enter a valid square size.");
-      return;
+useEffect(() => {
+  return () => {
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
     }
 
-    const margin = square / 2;
-
-    const width = (columns + 2) * square;
-    const height = (rows + 2) * square;
-
-    let squares = "";
-
-    // A 9 x 6 inner-corner board needs 10 x 7 squares.
-    for (let row = 0; row <= rows; row++) {
-      for (let col = 0; col <= columns; col++) {
-        if ((row + col) % 2 === 0) {
-          const x = margin + col * square;
-          const y = margin + row * square;
-
-          squares += `<rect x="${x}" y="${y}" width="${square}" height="${square}" fill="#000"/>`;
-        }
-      }
+    if (secondaryRafRef.current !== null) {
+      cancelAnimationFrame(secondaryRafRef.current);
     }
 
-    const svg = `
+    landmarkerRef.current?.close();
+    secondaryLandmarkerRef.current?.close();
+    secondaryLandmarkerRef.current = null;
+
+    streamRef.current
+      ?.getTracks()
+      .forEach((track) => track.stop());
+
+    secondaryStreamRef.current
+      ?.getTracks()
+      .forEach((track) => track.stop());
+  };
+}, []);
+
+const qualityLabel = calibration
+  ? calibration.quality.toUpperCase()
+  : "NOT CALIBRATED";
+
+const activeSpatialPoint =
+  spatialInputMode === "stereo"
+    ? stereoSpatialPoint
+    : spatialPoint;
+
+const spatialSourceLabel =
+  spatialInputMode === "stereo"
+    ? "STEREO · CAMERA 1 + 2"
+    : "MONOCULAR · CAMERA 1";
+
+const downloadStereoCheckerboard = () => {
+  const columns = Math.max(3, Math.floor(stereoBoardColumns));
+  const rows = Math.max(3, Math.floor(stereoBoardRows));
+  const square = Number(stereoSquareSizeMm);
+
+  if (!Number.isFinite(square) || square <= 0) {
+    setStereoCaptureMessage("Enter a valid square size.");
+    return;
+  }
+
+  const margin = square / 2;
+
+  const width = (columns + 2) * square;
+  const height = (rows + 2) * square;
+
+  let squares = "";
+
+  // A 9 x 6 inner-corner board needs 10 x 7 squares.
+  for (let row = 0; row <= rows; row++) {
+    for (let col = 0; col <= columns; col++) {
+      if ((row + col) % 2 === 0) {
+        const x = margin + col * square;
+        const y = margin + row * square;
+
+        squares += `<rect x="${x}" y="${y}" width="${square}" height="${square}" fill="#000"/>`;
+      }
+    }
+  }
+
+  const svg = `
     <svg xmlns="http://www.w3.org/2000/svg"
          width="${width}mm"
          height="${height}mm"
@@ -3008,618 +3330,790 @@ function App() {
     </svg>
   `;
 
-    const blob = new Blob([svg], {
-      type: "image/svg+xml",
-    });
+  const blob = new Blob([svg], {
+    type: "image/svg+xml",
+  });
 
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
 
-    anchor.href = url;
-    anchor.download = "spatial-sketch-stereo-checkerboard.svg";
+  anchor.href = url;
+  anchor.download = "spatial-sketch-stereo-checkerboard.svg";
 
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
 
-    URL.revokeObjectURL(url);
-  };
-
-
-  const selectStereoCaptureFolder = async () => {
-    try {
-      const folder = await chooseStereoCaptureFolder();
-
-      stereoFolderRef.current = folder;
-      stereoPairIndexRef.current = 1;
-
-      setStereoFolderName(folder.name);
-      setStereoPairCount(0);
-
-      setStereoCaptureMessage(
-        `Output folder selected: ${folder.name}. Ready to capture calibration pairs.`
-      );
-    } catch (cause) {
-      const message =
-        cause instanceof Error
-          ? cause.message
-          : String(cause);
-
-      if (
-        cause instanceof DOMException &&
-        cause.name === "AbortError"
-      ) {
-        return;
-      }
-
-      setStereoCaptureMessage(message);
-    }
-  };
+  URL.revokeObjectURL(url);
+};
 
 
-  const captureStereoCalibrationPair = async () => {
-    const primaryVideo = videoRef.current;
-    const secondaryVideo = secondaryVideoRef.current;
-    const folder = stereoFolderRef.current;
+const selectStereoCaptureFolder = async () => {
+  try {
+    const folder = await chooseStereoCaptureFolder();
+
+    stereoFolderRef.current = folder;
+    stereoPairIndexRef.current = 1;
+
+    setStereoFolderName(folder.name);
+    setStereoPairCount(0);
+
+    setStereoCaptureMessage(
+      `Output folder selected: ${folder.name}. Ready to capture calibration pairs.`
+    );
+  } catch (cause) {
+    const message =
+      cause instanceof Error
+        ? cause.message
+        : String(cause);
 
     if (
-      status !== "running" ||
-      secondaryStatus !== "running"
+      cause instanceof DOMException &&
+      cause.name === "AbortError"
     ) {
-      setStereoCaptureMessage(
-        "Both cameras must be running before capturing a stereo pair."
-      );
       return;
     }
 
-    if (!primaryVideo || !secondaryVideo || !folder) {
-      setStereoCaptureMessage(
-        "Select an output folder and connect both cameras first."
+    setStereoCaptureMessage(message);
+  }
+};
+
+
+const captureStereoCalibrationPair = async () => {
+  const primaryVideo = videoRef.current;
+  const secondaryVideo = secondaryVideoRef.current;
+  const folder = stereoFolderRef.current;
+
+  if (
+    status !== "running" ||
+    secondaryStatus !== "running"
+  ) {
+    setStereoCaptureMessage(
+      "Both cameras must be running before capturing a stereo pair."
+    );
+    return;
+  }
+
+  if (!primaryVideo || !secondaryVideo || !folder) {
+    setStereoCaptureMessage(
+      "Select an output folder and connect both cameras first."
+    );
+    return;
+  }
+
+  setStereoCaptureBusy(true);
+
+  try {
+    const pairIndex = stereoPairIndexRef.current;
+
+    await captureStereoPairFiles(
+      primaryVideo,
+      secondaryVideo,
+      folder,
+      pairIndex,
+      {
+        innerCornersColumns: stereoBoardColumns,
+        innerCornersRows: stereoBoardRows,
+        squareSizeMm: stereoSquareSizeMm,
+        nominalBaselineMm: Math.hypot(160, 15),
+      }
+    );
+
+    stereoPairIndexRef.current++;
+
+    setStereoPairCount((count) => count + 1);
+
+    setStereoCaptureMessage(
+      `Pair ${pairIndex} saved successfully. Move the checkerboard to another position and capture the next pair.`
+    );
+  } catch (cause) {
+    const message =
+      cause instanceof Error
+        ? cause.message
+        : String(cause);
+
+    setStereoCaptureMessage(message);
+  } finally {
+    setStereoCaptureBusy(false);
+  }
+};
+
+
+const handleModelImport = async (
+  event: ChangeEvent<HTMLInputElement>
+) => {
+  const input = event.currentTarget;
+  const file = input.files?.[0];
+
+  if (!file) return;
+
+  try {
+    setModelImportBusy(true);
+    setModelImportMessage(`Importing ${file.name}...`);
+
+    const extension = file.name
+      .split(".")
+      .pop()
+      ?.toLowerCase();
+
+    if (extension !== "glb" && extension !== "gltf") {
+      throw new Error(
+        "Unsupported model format. Select a .glb or .gltf file."
       );
-      return;
     }
 
-    setStereoCaptureBusy(true);
+    // Avoid unexpectedly large uploads on the local laptop.
+    const maximumFileSize = 100 * 1024 * 1024;
 
-    try {
-      const pairIndex = stereoPairIndexRef.current;
-
-      await captureStereoPairFiles(
-        primaryVideo,
-        secondaryVideo,
-        folder,
-        pairIndex,
-        {
-          innerCornersColumns: stereoBoardColumns,
-          innerCornersRows: stereoBoardRows,
-          squareSizeMm: stereoSquareSizeMm,
-          nominalBaselineMm: Math.hypot(160, 15),
-        }
+    if (file.size > maximumFileSize) {
+      throw new Error(
+        "The model exceeds the 100 MB import limit."
       );
-
-      stereoPairIndexRef.current++;
-
-      setStereoPairCount((count) => count + 1);
-
-      setStereoCaptureMessage(
-        `Pair ${pairIndex} saved successfully. Move the checkerboard to another position and capture the next pair.`
-      );
-    } catch (cause) {
-      const message =
-        cause instanceof Error
-          ? cause.message
-          : String(cause);
-
-      setStereoCaptureMessage(message);
-    } finally {
-      setStereoCaptureBusy(false);
     }
-  };
 
+    let sourceData: ArrayBuffer | string;
 
-  const handleModelImport = async (
-    event: ChangeEvent<HTMLInputElement>
-  ) => {
-    const input = event.currentTarget;
-    const file = input.files?.[0];
+    if (extension === "glb") {
+      // GLB contains its geometry and embedded resources
+      // in a single binary file.
+      sourceData = await file.arrayBuffer();
+    } else {
+      // Only self-contained GLTF files are supported in
+      // this import pass.
+      const text = await file.text();
 
-    if (!file) return;
+      const document = JSON.parse(text) as {
+        buffers?: Array<{ uri?: string }>;
+        images?: Array<{ uri?: string }>;
+      };
 
-    try {
-      setModelImportBusy(true);
-      setModelImportMessage(`Importing ${file.name}...`);
+      const externalUris = [
+        ...(document.buffers ?? []),
+        ...(document.images ?? []),
+      ]
+        .map((resource) => resource.uri)
+        .filter(
+          (uri): uri is string =>
+            typeof uri === "string" &&
+            !uri.startsWith("data:")
+        );
 
-      const extension = file.name
-        .split(".")
-        .pop()
-        ?.toLowerCase();
-
-      if (extension !== "glb" && extension !== "gltf") {
+      if (externalUris.length > 0) {
         throw new Error(
-          "Unsupported model format. Select a .glb or .gltf file."
+          "This GLTF references separate texture or binary files. " +
+          "Please export it as a self-contained GLB, or use a GLTF " +
+          "with embedded data resources."
         );
       }
 
-      // Avoid unexpectedly large uploads on the local laptop.
-      const maximumFileSize = 100 * 1024 * 1024;
+      sourceData = text;
+    }
 
-      if (file.size > maximumFileSize) {
-        throw new Error(
-          "The model exceeds the 100 MB import limit."
-        );
-      }
+    const loader = new GLTFLoader();
 
-      let sourceData: ArrayBuffer | string;
+    // Parse locally. No model is uploaded to a server.
+    const importedScene =
+      await new Promise<THREE.Object3D>(
+        (resolve, reject) => {
+          loader.parse(
+            sourceData,
+            "",
+            (gltf) => {
+              const root =
+                gltf.scene ?? gltf.scenes[0];
 
-      if (extension === "glb") {
-        // GLB contains its geometry and embedded resources
-        // in a single binary file.
-        sourceData = await file.arrayBuffer();
-      } else {
-        // Only self-contained GLTF files are supported in
-        // this import pass.
-        const text = await file.text();
-
-        const document = JSON.parse(text) as {
-          buffers?: Array<{ uri?: string }>;
-          images?: Array<{ uri?: string }>;
-        };
-
-        const externalUris = [
-          ...(document.buffers ?? []),
-          ...(document.images ?? []),
-        ]
-          .map((resource) => resource.uri)
-          .filter(
-            (uri): uri is string =>
-              typeof uri === "string" &&
-              !uri.startsWith("data:")
-          );
-
-        if (externalUris.length > 0) {
-          throw new Error(
-            "This GLTF references separate texture or binary files. " +
-            "Please export it as a self-contained GLB, or use a GLTF " +
-            "with embedded data resources."
-          );
-        }
-
-        sourceData = text;
-      }
-
-      const loader = new GLTFLoader();
-
-      // Parse locally. No model is uploaded to a server.
-      const importedScene =
-        await new Promise<THREE.Object3D>(
-          (resolve, reject) => {
-            loader.parse(
-              sourceData,
-              "",
-              (gltf) => {
-                const root =
-                  gltf.scene ?? gltf.scenes[0];
-
-                if (!root) {
-                  reject(
-                    new Error(
-                      "The imported file does not contain a 3D scene."
-                    )
-                  );
-
-                  return;
-                }
-
-                resolve(root);
-              },
-              (error) => {
+              if (!root) {
                 reject(
-                  error instanceof Error
-                    ? error
-                    : new Error(String(error))
+                  new Error(
+                    "The imported file does not contain a 3D scene."
+                  )
                 );
+
+                return;
               }
-            );
-          }
-        );
 
-      const modelObject = createSpatialModelObject(
-        file.name,
-        importedScene,
-        sceneObjectsRef.current.length
+              resolve(root);
+            },
+            (error) => {
+              reject(
+                error instanceof Error
+                  ? error
+                  : new Error(String(error))
+              );
+            }
+          );
+        }
       );
 
-      const next = [
-        ...sceneObjectsRef.current,
-        modelObject,
-      ];
-
-      // Update runtime references and UI.
-      sceneObjectsRef.current = next;
-      setSceneObjects(next);
-
-      selectedSceneObjectIdRef.current =
-        modelObject.id;
-
-      setSelectedSceneObjectId(modelObject.id);
-
-      setModelImportMessage(
-        `${file.name} imported successfully. ` +
-        "Largest dimension normalized to 20 cm at scale 1."
-      );
-
-      setInteractionMessage(
-        `${modelObject.name} is ready. Select it or use pinch-to-grab.`
-      );
-
-    } catch (cause) {
-      const message =
-        cause instanceof Error
-          ? cause.message
-          : String(cause);
-
-      setModelImportMessage(
-        `Import failed: ${message}`
-      );
-
-      console.error("SpatialSketch model import:", cause);
-
-    } finally {
-      setModelImportBusy(false);
-
-      // Reset so the same file can be selected again.
-      input.value = "";
-    }
-  };
-
-
-
-  const addSceneObject = (
-    type: SpatialPrimitiveType
-  ) => {
-    const object = createSpatialSceneObject(
-      type,
+    const modelObject = createSpatialModelObject(
+      file.name,
+      importedScene,
       sceneObjectsRef.current.length
     );
 
     const next = [
       ...sceneObjectsRef.current,
-      object,
+      modelObject,
     ];
 
+    // Update runtime references and UI.
     sceneObjectsRef.current = next;
     setSceneObjects(next);
 
-    selectedSceneObjectIdRef.current = object.id;
-    setSelectedSceneObjectId(object.id);
-  };
+    selectedSceneObjectIdRef.current =
+      modelObject.id;
 
-  const duplicateSceneObject = () => {
-    const selected = sceneObjectsRef.current.find(
-      (object) =>
-        object.id === selectedSceneObjectIdRef.current
+    setSelectedSceneObjectId(modelObject.id);
+
+    setModelImportMessage(
+      `${file.name} imported successfully. ` +
+      "Largest dimension normalized to 20 cm at scale 1."
     );
 
-    if (!selected) return;
-
-    const duplicate: SpatialSceneObject = {
-      ...selected,
-
-      id: createSpatialObjectId(),
-
-      name: `${selected.name} Copy`,
-
-      position: {
-        x: selected.position.x + 0.10,
-        y: selected.position.y,
-        z: selected.position.z,
-      },
-
-      rotation: { ...selected.rotation },
-    };
-
-    const next = [
-      ...sceneObjectsRef.current,
-      duplicate,
-    ];
-
-    sceneObjectsRef.current = next;
-    setSceneObjects(next);
-
-    selectedSceneObjectIdRef.current = duplicate.id;
-    setSelectedSceneObjectId(duplicate.id);
-  };
-
-  const deleteSelectedSceneObject = () => {
-    const selectedId = selectedSceneObjectIdRef.current;
-
-    if (!selectedId) return;
-
-    const next = sceneObjectsRef.current.filter(
-      (object) => object.id !== selectedId
+    setInteractionMessage(
+      `${modelObject.name} is ready. Select it or use pinch-to-grab.`
     );
 
-    sceneObjectsRef.current = next;
-    setSceneObjects(next);
+  } catch (cause) {
+    const message =
+      cause instanceof Error
+        ? cause.message
+        : String(cause);
 
-    const nextSelectedId = next[0]?.id ?? null;
+    setModelImportMessage(
+      `Import failed: ${message}`
+    );
 
-    selectedSceneObjectIdRef.current = nextSelectedId;
-    setSelectedSceneObjectId(nextSelectedId);
+    console.error("SpatialSketch model import:", cause);
+
+  } finally {
+    setModelImportBusy(false);
+
+    // Reset so the same file can be selected again.
+    input.value = "";
+  }
+};
+
+
+
+const addSceneObject = (
+  type: SpatialPrimitiveType
+) => {
+  const object = createSpatialSceneObject(
+    type,
+    sceneObjectsRef.current.length
+  );
+
+  const next = [
+    ...sceneObjectsRef.current,
+    object,
+  ];
+
+  sceneObjectsRef.current = next;
+  setSceneObjects(next);
+
+  selectedSceneObjectIdRef.current = object.id;
+  setSelectedSceneObjectId(object.id);
+};
+
+const duplicateSceneObject = () => {
+  const selected = sceneObjectsRef.current.find(
+    (object) =>
+      object.id === selectedSceneObjectIdRef.current
+  );
+
+  if (!selected) return;
+
+  const duplicate: SpatialSceneObject = {
+    ...selected,
+
+    id: createSpatialObjectId(),
+
+    name: `${selected.name} Copy`,
+
+    position: {
+      x: selected.position.x + 0.10,
+      y: selected.position.y,
+      z: selected.position.z,
+    },
+
+    rotation: { ...selected.rotation },
   };
 
-  const clearSceneObjects = () => {
-    sceneObjectsRef.current = [];
-    setSceneObjects([]);
+  const next = [
+    ...sceneObjectsRef.current,
+    duplicate,
+  ];
 
-    selectedSceneObjectIdRef.current = null;
-    setSelectedSceneObjectId(null);
+  sceneObjectsRef.current = next;
+  setSceneObjects(next);
 
-    objectGestureRef.current = {
-      pinching: false,
-      grabbedObjectId: null,
-      offset: null,
-      lastMoveAt: 0,
-    };
+  selectedSceneObjectIdRef.current = duplicate.id;
+  setSelectedSceneObjectId(duplicate.id);
+};
 
-    setInteractionMessage("Scene cleared. Create a new object to begin.");
+const deleteSelectedSceneObject = () => {
+  const selectedId = selectedSceneObjectIdRef.current;
+
+  if (!selectedId) return;
+
+  const next = sceneObjectsRef.current.filter(
+    (object) => object.id !== selectedId
+  );
+
+  sceneObjectsRef.current = next;
+  setSceneObjects(next);
+
+  const nextSelectedId = next[0]?.id ?? null;
+
+  selectedSceneObjectIdRef.current = nextSelectedId;
+  setSelectedSceneObjectId(nextSelectedId);
+};
+
+const clearSceneObjects = () => {
+  sceneObjectsRef.current = [];
+  setSceneObjects([]);
+
+  selectedSceneObjectIdRef.current = null;
+  setSelectedSceneObjectId(null);
+
+  objectGestureRef.current = {
+    pinching: false,
+    grabbedObjectId: null,
+    offset: null,
+    lastMoveAt: 0,
   };
 
+  setInteractionMessage("Scene cleared. Create a new object to begin.");
+};
 
 
 
 
-  return (
-    <main
-      className="app spatial-app-shell"
+
+return (
+  <main
+    className="app spatial-app-shell"
+    style={{
+      width: "100vw",
+      maxWidth: "none",
+      height: "100dvh",
+      minHeight: "100vh",
+      margin: 0,
+      padding: 0,
+      display: "flex",
+      flexDirection: "column",
+      overflow: "hidden",
+      position: "relative",
+      background: "#070c14",
+      color: "#e8f2ff",
+      boxSizing: "border-box",
+    }}
+  >
+    {/* Minimal studio bar: camera remains the main workspace. */}
+    <header
       style={{
-        width: "100vw",
-        maxWidth: "none",
-        height: "100dvh",
-        minHeight: "100vh",
-        margin: 0,
-        padding: 0,
+        height: 64,
+        minHeight: 64,
         display: "flex",
-        flexDirection: "column",
-        overflow: "hidden",
-        position: "relative",
-        background: "#070c14",
-        color: "#e8f2ff",
+        alignItems: "center",
+        justifyContent: "space-between",
+        gap: 12,
+        padding: "0 18px",
+        background: "#0b1220",
+        borderBottom: "1px solid #1d2a3d",
+        zIndex: 120,
         boxSizing: "border-box",
       }}
     >
-      {/* Minimal studio bar: camera remains the main workspace. */}
-      <header
-        style={{
-          height: 64,
-          minHeight: 64,
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 12,
-          padding: "0 18px",
-          background: "#0b1220",
-          borderBottom: "1px solid #1d2a3d",
-          zIndex: 120,
-          boxSizing: "border-box",
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", gap: 11, minWidth: 0 }}>
-          <div
-            style={{
-              width: 38,
-              height: 38,
-              display: "grid",
-              placeItems: "center",
-              borderRadius: 10,
-              background: "#12304a",
-              color: "#7dd3fc",
-              fontSize: 22,
-              fontWeight: 850,
-              flexShrink: 0,
-            }}
-          >
-            S
+      <div style={{ display: "flex", alignItems: "center", gap: 11, minWidth: 0 }}>
+        <div
+          style={{
+            width: 38,
+            height: 38,
+            display: "grid",
+            placeItems: "center",
+            borderRadius: 10,
+            background: "#12304a",
+            color: "#7dd3fc",
+            fontSize: 22,
+            fontWeight: 850,
+            flexShrink: 0,
+          }}
+        >
+          S
+        </div>
+        <div style={{ minWidth: 0 }}>
+          <div style={{ fontSize: 17, fontWeight: 800, lineHeight: 1.2 }}>
+            SpatialSketch
           </div>
-          <div style={{ minWidth: 0 }}>
-            <div style={{ fontSize: 17, fontWeight: 800, lineHeight: 1.2 }}>
-              SpatialSketch
-            </div>
-            <div style={{ color: "#8295ad", fontSize: 11, marginTop: 3 }}>
-              3D interaction studio
-            </div>
+          <div style={{ color: "#8295ad", fontSize: 11, marginTop: 3 }}>
+            3D interaction studio
           </div>
         </div>
+      </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
+        <span
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 7,
+            color: status === "running" ? "#86efac" : "#91a1b6",
+            fontSize: 10,
+            letterSpacing: 0.8,
+            marginRight: 5,
+          }}
+        >
           <span
             style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 7,
-              color: status === "running" ? "#86efac" : "#91a1b6",
-              fontSize: 10,
-              letterSpacing: 0.8,
-              marginRight: 5,
+              width: 7,
+              height: 7,
+              borderRadius: "50%",
+              background: status === "running" ? "#22c55e" : "#64748b",
+              boxShadow: status === "running" ? "0 0 10px #22c55e88" : "none",
             }}
-          >
-            <span
-              style={{
-                width: 7,
-                height: 7,
-                borderRadius: "50%",
-                background: status === "running" ? "#22c55e" : "#64748b",
-                boxShadow: status === "running" ? "0 0 10px #22c55e88" : "none",
-              }}
-            />
-            {status === "running" ? "CAMERA ACTIVE" : status === "starting" ? "CONNECTING" : "CAMERA OFFLINE"}
-          </span>
+          />
+          {status === "running" ? "CAMERA ACTIVE" : status === "starting" ? "CONNECTING" : "CAMERA OFFLINE"}
+        </span>
 
-          <button
-            type="button"
-            className="secondary-button"
-            aria-pressed={showSecondaryWindow}
-            onClick={() => setShowSecondaryWindow((value) => !value)}
-            style={{ padding: "8px 10px", fontSize: 11, whiteSpace: "nowrap" }}
-          >
-            {showSecondaryWindow ? "Hide phone" : "Phone view"}
-          </button>
+        <button
+          type="button"
+          className="secondary-button"
+          aria-pressed={showSecondaryWindow}
+          onClick={() => setShowSecondaryWindow((value) => !value)}
+          style={{ padding: "8px 10px", fontSize: 11, whiteSpace: "nowrap" }}
+        >
+          {showSecondaryWindow ? "Hide phone" : "Phone view"}
+        </button>
 
-          <button
-            type="button"
-            className="secondary-button"
-            aria-pressed={showSpatialWindow}
-            onClick={() => setShowSpatialWindow((value) => !value)}
-            style={{ padding: "8px 10px", fontSize: 11, whiteSpace: "nowrap" }}
-          >
-            {showSpatialWindow ? "Hide 3D" : "3D workspace"}
-          </button>
+        <button
+          type="button"
+          className="secondary-button"
+          aria-pressed={showSpatialWindow}
+          onClick={() => setShowSpatialWindow((value) => !value)}
+          style={{ padding: "8px 10px", fontSize: 11, whiteSpace: "nowrap" }}
+        >
+          {showSpatialWindow ? "Hide 3D" : "3D workspace"}
+        </button>
 
-          <button
-            type="button"
-            aria-label={settingsOpen ? "Close settings" : "Open settings"}
-            aria-expanded={settingsOpen}
-            onClick={() => setSettingsOpen((value) => !value)}
-            style={{
-              width: 36,
-              height: 36,
-              border: "1px solid #34465e",
-              borderRadius: 9,
-              background: settingsOpen ? "#16415c" : "#172438",
-              color: "#dbeafe",
-              cursor: "pointer",
-              fontSize: 19,
-              lineHeight: 1,
-            }}
-          >
-            ⋯
-          </button>
-        </div>
-      </header>
+        <button
+          type="button"
+          aria-label={settingsOpen ? "Close settings" : "Open settings"}
+          aria-expanded={settingsOpen}
+          onClick={() => setSettingsOpen((value) => !value)}
+          style={{
+            width: 36,
+            height: 36,
+            border: "1px solid #34465e",
+            borderRadius: 9,
+            background: settingsOpen ? "#16415c" : "#172438",
+            color: "#dbeafe",
+            cursor: "pointer",
+            fontSize: 19,
+            lineHeight: 1,
+          }}
+        >
+          ⋯
+        </button>
+      </div>
+    </header>
 
-      {/* Main camera workspace fills the entire remaining viewport. */}
+    {/* Main camera workspace fills the entire remaining viewport. */}
+    <section
+      onClick={() => {
+        if (settingsOpen) setSettingsOpen(false);
+      }}
+      style={{
+        position: "relative",
+        flex: "1 1 auto",
+        minWidth: 0,
+        minHeight: 0,
+        overflow: "hidden",
+        background: "#03070d",
+      }}
+    >
       <section
-        onClick={() => {
-          if (settingsOpen) setSettingsOpen(false);
-        }}
+        className="camera-panel primary-camera-panel"
         style={{
-          position: "relative",
-          flex: "1 1 auto",
+          position: "absolute",
+          inset: 0,
+          display: "flex",
+          flexDirection: "column",
           minWidth: 0,
           minHeight: 0,
-          overflow: "hidden",
+          padding: 0,
+          border: 0,
+          borderRadius: 0,
           background: "#03070d",
+          overflow: "hidden",
         }}
       >
-        <section
-          className="camera-panel primary-camera-panel"
+        <div
+          onClick={(event) => event.stopPropagation()}
+          style={{
+            position: "absolute",
+            top: 14,
+            left: 16,
+            right: 16,
+            zIndex: 5,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 12,
+            pointerEvents: "none",
+          }}
+        >
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 10,
+              padding: "8px 11px",
+              borderRadius: 10,
+              background: "rgba(5, 12, 22, 0.72)",
+              border: "1px solid rgba(100, 130, 160, 0.24)",
+              backdropFilter: "blur(10px)",
+            }}
+          >
+            <span className="eyebrow">CAM 01</span>
+            <strong style={{ fontSize: 12 }}>Laptop camera</strong>
+            <span style={{ color: "#8ea2bb", fontSize: 10 }}>
+              {cameraImageWidth} × {Math.round(cameraImageWidth / cameraAspectRatio)}
+            </span>
+          </div>
+
+          <div
+            style={{ display: "flex", alignItems: "center", gap: 8, pointerEvents: "auto" }}
+          >
+            <span className={`detection-pill ${status === "running" ? "active" : ""}`}>
+              {status === "running" ? (debug.detected ? "HAND DETECTED" : "TRACKING") : status === "starting" ? "CONNECTING" : status === "error" ? "ERROR" : "OFFLINE"}
+            </span>
+
+            {grabbedObjectInfo && (
+              <div
+                role="status"
+                aria-live="polite"
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 8,
+                  padding: "9px 13px",
+                  borderRadius: 9,
+                  background: "rgba(20, 83, 45, 0.92)",
+                  border: "1px solid #22c55e",
+                  color: "#bbf7d0",
+                  fontSize: 11,
+                  fontWeight: 800,
+                  boxShadow: "0 0 18px rgba(34,197,94,0.18)",
+                  maxWidth: 260,
+                }}
+              >
+                <span
+                  style={{
+                    width: 8,
+                    height: 8,
+                    borderRadius: "50%",
+                    background: "#4ade80",
+                    boxShadow: "0 0 10px #4ade80",
+                    flexShrink: 0,
+                  }}
+                />
+
+                <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
+                  GRABBED · {grabbedObjectInfo.objectName}
+                </span>
+
+                <span style={{ fontSize: 9, whiteSpace: "nowrap" }}>
+                  {grabbedObjectInfo.mode === "two-hand"
+                    ? "2 HANDS"
+                    : "1 HAND"}
+                </span>
+              </div>
+            )}
+
+            <button
+              type="button"
+              className="primary-button"
+              onClick={(event) => {
+                event.stopPropagation();
+                void startCamera();
+              }}
+              disabled={status === "starting" || status === "running"}
+              style={{ padding: "9px 13px" }}
+            >
+              {status === "starting" ? "Connecting..." : "Start camera"}
+            </button>
+            <button
+              type="button"
+              className="secondary-button"
+              onClick={(event) => {
+                event.stopPropagation();
+                stopCamera();
+              }}
+              disabled={status !== "running" && status !== "starting"}
+              style={{ padding: "9px 13px" }}
+            >
+              Stop
+            </button>
+          </div>
+        </div>
+
+        <div
+          className="camera-stage"
+          onClick={() => {
+            if (settingsOpen) setSettingsOpen(false);
+          }}
           style={{
             position: "absolute",
             inset: 0,
-            display: "flex",
-            flexDirection: "column",
-            minWidth: 0,
+            width: "100%",
+            height: "100%",
             minHeight: 0,
-            padding: 0,
+            aspectRatio: "auto",
             border: 0,
             borderRadius: 0,
             background: "#03070d",
             overflow: "hidden",
           }}
         >
-          <div
-            onClick={(event) => event.stopPropagation()}
-            style={{
-              position: "absolute",
-              top: 14,
-              left: 16,
-              right: 16,
-              zIndex: 5,
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: 12,
-              pointerEvents: "none",
-            }}
-          >
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 10,
-                padding: "8px 11px",
-                borderRadius: 10,
-                background: "rgba(5, 12, 22, 0.72)",
-                border: "1px solid rgba(100, 130, 160, 0.24)",
-                backdropFilter: "blur(10px)",
-              }}
-            >
-              <span className="eyebrow">CAM 01</span>
-              <strong style={{ fontSize: 12 }}>Laptop camera</strong>
-              <span style={{ color: "#8ea2bb", fontSize: 10 }}>
-                {cameraImageWidth} × {Math.round(cameraImageWidth / cameraAspectRatio)}
-              </span>
-            </div>
 
-            <div
-              style={{ display: "flex", alignItems: "center", gap: 8, pointerEvents: "auto" }}
-            >
-              <span className={`detection-pill ${status === "running" ? "active" : ""}`}>
-                {status === "running" ? (debug.detected ? "HAND DETECTED" : "TRACKING") : status === "starting" ? "CONNECTING" : status === "error" ? "ERROR" : "OFFLINE"}
-              </span>
-              <button
-                type="button"
-                className="primary-button"
-                onClick={(event) => {
-                  event.stopPropagation();
-                  void startCamera();
-                }}
-                disabled={status === "starting" || status === "running"}
-                style={{ padding: "9px 13px" }}
-              >
-                {status === "starting" ? "Connecting..." : "Start camera"}
-              </button>
-              <button
-                type="button"
-                className="secondary-button"
-                onClick={(event) => {
-                  event.stopPropagation();
-                  stopCamera();
-                }}
-                disabled={status !== "running" && status !== "starting"}
-                style={{ padding: "9px 13px" }}
-              >
-                Stop
-              </button>
-            </div>
-          </div>
-
-          <div
-            className="camera-stage"
-            onClick={() => {
-              if (settingsOpen) setSettingsOpen(false);
-            }}
+          {/* Layer 1: Original camera image */}
+          <video
+            ref={videoRef}
+            autoPlay
+            muted
+            playsInline
+            className="camera-video"
             style={{
               position: "absolute",
               inset: 0,
+              display: "block",
+              width: "100%",
+              height: "100%",
+              objectFit: "contain",
+              opacity: 1,
+              visibility: "visible",
+              zIndex: 0,
+              background: "transparent",
+              backfaceVisibility: "hidden",
+            }}
+          />
+
+          {/* Layer 2: Transparent hand landmark overlay */}
+          <canvas
+            ref={landmarkCanvasRef}
+            className="landmark-canvas"
+            style={{
+              position: "absolute",
+              inset: 0,
+              display: "block",
+              width: "100%",
+              height: "100%",
+              objectFit: "contain",
+              background: "transparent",
+              opacity: 1,
+              zIndex: 3,
+              pointerEvents: "none",
+            }}
+          />
+
+
+          {/* Layer 3: Live camera-registered 3D scene */}
+          <SpatialAROverlay
+            point={activeSpatialPoint}
+            enabled={status === "running"}
+            imageWidth={cameraImageWidth}
+            imageHeight={Math.max(
+              1,
+              Math.round(cameraImageWidth / cameraAspectRatio)
+            )}
+            focalLengthPx={calibratedFocalLengthPx}
+            cameraMatrix={stereoCalibration?.camera1.matrix ?? null}
+            calibrationImageWidth={
+              stereoCalibration?.imageWidth ?? cameraImageWidth
+            }
+            calibrationImageHeight={
+              stereoCalibration?.imageHeight ??
+              Math.round(cameraImageWidth / cameraAspectRatio)
+            }
+            objects={sceneObjects}
+            selectedObjectId={selectedSceneObject?.id ?? null}
+          />
+          {status !== "running" && (
+            <div className="camera-placeholder" style={{ background: "#050a12" }}>
+              <div className="camera-placeholder-icon">◎</div>
+              <strong>
+                {status === "starting" ? "Initializing laptop camera..." : "Camera is offline"}
+              </strong>
+              <span>
+                {status === "idle" ? "Select your laptop camera in Settings, then start tracking." : error}
+              </span>
+              {status === "idle" && (
+                <button
+                  type="button"
+                  className="primary-button"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    void startCamera();
+                  }}
+                >
+                  Start camera
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+        {status === "error" && (
+          <p className="error-message" style={{ position: "absolute", left: 18, bottom: 10, zIndex: 6 }}>
+            {error}
+          </p>
+        )}
+      </section>
+
+      {/* Optional Camera 2 preview. Its stream and inference keep running when hidden. */}
+      <FloatingWindow
+        title="Phone camera · Moto G62"
+        visible={showSecondaryWindow}
+        onClose={() => setShowSecondaryWindow(false)}
+        defaultWidth={410}
+        defaultHeight={310}
+        placement="top-right"
+        className="phone-floating-window"
+      >
+        <div style={{ display: "flex", flexDirection: "column", width: "100%", height: "100%", minHeight: 0, padding: 8, gap: 7, boxSizing: "border-box" }}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexShrink: 0 }}>
+            <span style={{ color: "#9bb0c8", fontSize: 10 }}>
+              {secondaryMetrics.width > 0 ? `${secondaryMetrics.width} × ${secondaryMetrics.height}` : "640 × 480"}
+              {` · ${secondaryMetrics.inferenceFps.toFixed(1)} FPS`}
+            </span>
+            <span className={`detection-pill ${secondaryStatus === "running" ? "active" : ""}`}>
+              {secondaryStatus === "running" ? (secondaryHandDetected ? "HAND DETECTED" : "TRACKING") : secondaryStatus === "starting" ? "CONNECTING" : "OFFLINE"}
+            </span>
+          </div>
+          <div
+            className="secondary-camera-stage"
+            style={{
+              position: "relative",
+              flex: "1 1 auto",
               width: "100%",
               height: "100%",
               minHeight: 0,
               aspectRatio: "auto",
-              border: 0,
-              borderRadius: 0,
-              background: "#03070d",
               overflow: "hidden",
+              border: "1px solid #2b4058",
+              borderRadius: 8,
+              background: "#050a12",
             }}
           >
 
-            {/* Layer 1: Original camera image */}
+            {/* Original Motorola camera image */}
             <video
-              ref={videoRef}
+              ref={secondaryVideoRef}
               autoPlay
               muted
               playsInline
-              className="camera-video"
+              className="secondary-camera-video"
               style={{
                 position: "absolute",
                 inset: 0,
@@ -3632,829 +4126,746 @@ function App() {
                 zIndex: 0,
                 background: "transparent",
                 backfaceVisibility: "hidden",
+                transform: secondaryPreviewMirrored
+                  ? "scaleX(-1)"
+                  : "none",
               }}
             />
 
-            {/* Layer 2: Transparent hand landmark overlay */}
+            {/* Transparent Motorola hand tracking */}
             <canvas
-              ref={landmarkCanvasRef}
-              className="landmark-canvas"
+              ref={secondaryLandmarkCanvasRef}
+              className="secondary-landmark-canvas"
               style={{
                 position: "absolute",
                 inset: 0,
                 display: "block",
                 width: "100%",
                 height: "100%",
-                objectFit: "contain",
                 background: "transparent",
                 opacity: 1,
-                zIndex: 3,
+                zIndex: 1,
                 pointerEvents: "none",
+                transform: secondaryPreviewMirrored
+                  ? "scaleX(-1)"
+                  : "none",
               }}
             />
 
-
-            {/* Layer 3: Live camera-registered 3D scene */}
-            <SpatialAROverlay
-              point={activeSpatialPoint}
-              enabled={status === "running"}
-              imageWidth={cameraImageWidth}
-              imageHeight={Math.max(
-                1,
-                Math.round(cameraImageWidth / cameraAspectRatio)
-              )}
-              focalLengthPx={calibratedFocalLengthPx}
-              cameraMatrix={stereoCalibration?.camera1.matrix ?? null}
-              calibrationImageWidth={
-                stereoCalibration?.imageWidth ?? cameraImageWidth
-              }
-              calibrationImageHeight={
-                stereoCalibration?.imageHeight ??
-                Math.round(cameraImageWidth / cameraAspectRatio)
-              }
-              objects={sceneObjects}
-              selectedObjectId={selectedSceneObject?.id ?? null}
-            />
-            {status !== "running" && (
-              <div className="camera-placeholder" style={{ background: "#050a12" }}>
-                <div className="camera-placeholder-icon">◎</div>
-                <strong>
-                  {status === "starting" ? "Initializing laptop camera..." : "Camera is offline"}
-                </strong>
-                <span>
-                  {status === "idle" ? "Select your laptop camera in Settings, then start tracking." : error}
+            {secondaryStatus !== "running" && (
+              <div className="secondary-camera-placeholder" style={{ position: "absolute", inset: 0, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 8, color: "#b6c7dc", background: "#080f1b" }}>
+                <span style={{ fontSize: 28 }}>▣</span>
+                <strong style={{ fontSize: 12 }}>{secondaryStatus === "starting" ? "Connecting to Moto G62..." : "Phone camera offline"}</strong>
+                <span style={{ fontSize: 10, color: "#8799b0", textAlign: "center", padding: "0 16px" }}>
+                  {secondaryError || "Start Camera 2 from Settings."}
                 </span>
-                {status === "idle" && (
-                  <button
-                    type="button"
-                    className="primary-button"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      void startCamera();
-                    }}
-                  >
-                    Start camera
-                  </button>
-                )}
               </div>
             )}
           </div>
-          {status === "error" && (
-            <p className="error-message" style={{ position: "absolute", left: 18, bottom: 10, zIndex: 6 }}>
-              {error}
-            </p>
-          )}
-        </section>
+        </div>
+      </FloatingWindow>
 
-        {/* Optional Camera 2 preview. Its stream and inference keep running when hidden. */}
-        <FloatingWindow
-          title="Phone camera · Moto G62"
-          visible={showSecondaryWindow}
-          onClose={() => setShowSecondaryWindow(false)}
-          defaultWidth={410}
-          defaultHeight={310}
-          placement="top-right"
-          className="phone-floating-window"
-        >
-          <div style={{ display: "flex", flexDirection: "column", width: "100%", height: "100%", minHeight: 0, padding: 8, gap: 7, boxSizing: "border-box" }}>
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexShrink: 0 }}>
-              <span style={{ color: "#9bb0c8", fontSize: 10 }}>
-                {secondaryMetrics.width > 0 ? `${secondaryMetrics.width} × ${secondaryMetrics.height}` : "640 × 480"}
-                {` · ${secondaryMetrics.inferenceFps.toFixed(1)} FPS`}
-              </span>
-              <span className={`detection-pill ${secondaryStatus === "running" ? "active" : ""}`}>
-                {secondaryStatus === "running" ? (secondaryHandDetected ? "HAND DETECTED" : "TRACKING") : secondaryStatus === "starting" ? "CONNECTING" : "OFFLINE"}
-              </span>
-            </div>
-            <div
-              className="secondary-camera-stage"
-              style={{
-                position: "relative",
-                flex: "1 1 auto",
-                width: "100%",
-                height: "100%",
-                minHeight: 0,
-                aspectRatio: "auto",
-                overflow: "hidden",
-                border: "1px solid #2b4058",
-                borderRadius: 8,
-                background: "#050a12",
-              }}
-            >
-
-              {/* Original Motorola camera image */}
-              <video
-                ref={secondaryVideoRef}
-                autoPlay
-                muted
-                playsInline
-                className="secondary-camera-video"
-                style={{
-                  position: "absolute",
-                  inset: 0,
-                  display: "block",
-                  width: "100%",
-                  height: "100%",
-                  objectFit: "contain",
-                  opacity: 1,
-                  visibility: "visible",
-                  zIndex: 0,
-                  background: "transparent",
-                  backfaceVisibility: "hidden",
-                  transform: secondaryPreviewMirrored
-                    ? "scaleX(-1)"
-                    : "none",
-                }}
-              />
-
-              {/* Transparent Motorola hand tracking */}
-              <canvas
-                ref={secondaryLandmarkCanvasRef}
-                className="secondary-landmark-canvas"
-                style={{
-                  position: "absolute",
-                  inset: 0,
-                  display: "block",
-                  width: "100%",
-                  height: "100%",
-                  background: "transparent",
-                  opacity: 1,
-                  zIndex: 1,
-                  pointerEvents: "none",
-                  transform: secondaryPreviewMirrored
-                    ? "scaleX(-1)"
-                    : "none",
-                }}
-              />
-
-              {secondaryStatus !== "running" && (
-                <div className="secondary-camera-placeholder" style={{ position: "absolute", inset: 0, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 8, color: "#b6c7dc", background: "#080f1b" }}>
-                  <span style={{ fontSize: 28 }}>▣</span>
-                  <strong style={{ fontSize: 12 }}>{secondaryStatus === "starting" ? "Connecting to Moto G62..." : "Phone camera offline"}</strong>
-                  <span style={{ fontSize: 10, color: "#8799b0", textAlign: "center", padding: "0 16px" }}>
-                    {secondaryError || "Start Camera 2 from Settings."}
-                  </span>
-                </div>
-              )}
-            </div>
-          </div>
-        </FloatingWindow>
-
-        {/* Optional draggable 3D viewport. Hidden without unmounting, so its trail is retained. */}
-        <FloatingWindow
-          title="3D spatial workspace"
-          visible={showSpatialWindow}
-          onClose={() => setShowSpatialWindow(false)}
-          defaultWidth={560}
-          defaultHeight={500}
-          placement="bottom-right"
-          className="spatial-floating-window"
-        >
-          <div style={{ display: "flex", width: "100%", height: "100%", minWidth: 0, minHeight: 0, overflow: "auto" }}>
-            <SpatialPreview
-              key={spatialInputMode}
-              point={activeSpatialPoint}
-              sourceLabel={spatialSourceLabel}
-              workspaceDepthCm={validBackgroundDistance ?? 270}
-              horizontalFovDeg={horizontalFovDeg}
-              focalLengthPx={calibratedFocalLengthPx}
-              imageWidth={cameraImageWidth}
-              imageAspectRatio={cameraAspectRatio}
-            />
-          </div>
-        </FloatingWindow>
-
-        {/* Settings drawer: all calibration and diagnostics stay here, hidden by default. */}
-        {settingsOpen && (
-          <div
-            onClick={() => setSettingsOpen(false)}
-            style={{
-              position: "absolute",
-              inset: 0,
-              zIndex: 90,
-              background: "rgba(2, 6, 12, 0.34)",
-              backdropFilter: "blur(2px)",
-            }}
+      {/* Optional draggable 3D viewport. Hidden without unmounting, so its trail is retained. */}
+      <FloatingWindow
+        title="3D spatial workspace"
+        visible={showSpatialWindow}
+        onClose={() => setShowSpatialWindow(false)}
+        defaultWidth={560}
+        defaultHeight={500}
+        placement="bottom-right"
+        className="spatial-floating-window"
+      >
+        <div style={{ display: "flex", width: "100%", height: "100%", minWidth: 0, minHeight: 0, overflow: "auto" }}>
+          <SpatialPreview
+            key={spatialInputMode}
+            point={activeSpatialPoint}
+            sourceLabel={spatialSourceLabel}
+            workspaceDepthCm={validBackgroundDistance ?? 270}
+            horizontalFovDeg={horizontalFovDeg}
+            focalLengthPx={calibratedFocalLengthPx}
+            imageWidth={cameraImageWidth}
+            imageAspectRatio={cameraAspectRatio}
+            sceneObjects={sceneObjects}
+            selectedObjectId={selectedSceneObject?.id ?? null}
+            grabbedObjectId={grabbedObjectInfo?.objectId ?? null}
+            handPoints={spatialHandPositions}
           />
-        )}
+        </div>
+      </FloatingWindow>
 
-        <aside
-          aria-hidden={!settingsOpen}
-          onClick={(event) => event.stopPropagation()}
+      {/* Settings drawer: all calibration and diagnostics stay here, hidden by default. */}
+      {settingsOpen && (
+        <div
+          onClick={() => setSettingsOpen(false)}
           style={{
             position: "absolute",
-            top: 0,
-            right: 0,
-            bottom: 0,
-            width: "min(480px, 94vw)",
-            zIndex: 100,
-            display: "flex",
-            flexDirection: "column",
+            inset: 0,
+            zIndex: 90,
+            background: "rgba(2, 6, 12, 0.34)",
+            backdropFilter: "blur(2px)",
+          }}
+        />
+      )}
+
+      <aside
+        aria-hidden={!settingsOpen}
+        onClick={(event) => event.stopPropagation()}
+        style={{
+          position: "absolute",
+          top: 0,
+          right: 0,
+          bottom: 0,
+          width: "min(480px, 94vw)",
+          zIndex: 100,
+          display: "flex",
+          flexDirection: "column",
+          minHeight: 0,
+          background: "#0c1422",
+          borderLeft: "1px solid #2a3b52",
+          boxShadow: settingsOpen ? "-20px 0 55px rgba(0,0,0,0.38)" : "none",
+          transform: settingsOpen ? "translateX(0)" : "translateX(102%)",
+          transition: "transform 220ms ease",
+          pointerEvents: settingsOpen ? "auto" : "none",
+          boxSizing: "border-box",
+        }}
+      >
+        <div style={{ height: 54, minHeight: 54, display: "flex", alignItems: "center", justifyContent: "space-between", padding: "0 16px", borderBottom: "1px solid #26364b", background: "#101c2c" }}>
+          <div>
+            <div style={{ fontSize: 13, fontWeight: 800 }}>Studio Settings</div>
+            <div style={{ color: "#8498b2", fontSize: 10, marginTop: 3 }}>Cameras · Calibration · Tracking</div>
+          </div>
+          <button
+            type="button"
+            className="secondary-button"
+            onClick={() => setSettingsOpen(false)}
+            style={{ padding: "7px 10px" }}
+          >
+            Close
+          </button>
+        </div>
+        <div
+          className="studio-settings-column"
+          style={{
+            flex: "1 1 auto",
+            height: "auto",
             minHeight: 0,
-            background: "#0c1422",
-            borderLeft: "1px solid #2a3b52",
-            boxShadow: settingsOpen ? "-20px 0 55px rgba(0,0,0,0.38)" : "none",
-            transform: settingsOpen ? "translateX(0)" : "translateX(102%)",
-            transition: "transform 220ms ease",
-            pointerEvents: settingsOpen ? "auto" : "none",
+            overflowY: "auto",
+            overflowX: "hidden",
+            padding: 12,
             boxSizing: "border-box",
           }}
         >
-          <div style={{ height: 54, minHeight: 54, display: "flex", alignItems: "center", justifyContent: "space-between", padding: "0 16px", borderBottom: "1px solid #26364b", background: "#101c2c" }}>
-            <div>
-              <div style={{ fontSize: 13, fontWeight: 800 }}>Studio Settings</div>
-              <div style={{ color: "#8498b2", fontSize: 10, marginTop: 3 }}>Cameras · Calibration · Tracking</div>
-            </div>
-            <button
-              type="button"
-              className="secondary-button"
-              onClick={() => setSettingsOpen(false)}
-              style={{ padding: "7px 10px" }}
-            >
-              Close
-            </button>
-          </div>
-          <div
-            className="studio-settings-column"
-            style={{
-              flex: "1 1 auto",
-              height: "auto",
-              minHeight: 0,
-              overflowY: "auto",
-              overflowX: "hidden",
-              padding: 12,
-              boxSizing: "border-box",
-            }}
-          >
 
-            {/* =====================================================
+          {/* =====================================================
     STAGE 3B: 3D SCENE MANAGER
    ===================================================== */}
 
-            <section
-              className="scene-manager-panel"
+          <section
+            className="scene-manager-panel"
+            style={{
+              padding: 14,
+              marginBottom: 14,
+              background: "#101827",
+              border: "1px solid #293a50",
+              borderRadius: 12,
+            }}
+          >
+            <div
               style={{
-                padding: 14,
-                marginBottom: 14,
-                background: "#101827",
-                border: "1px solid #293a50",
-                borderRadius: 12,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 10,
+                marginBottom: 13,
               }}
             >
+              <div>
+                <span className="eyebrow">
+                  STAGE 03B / OBJECT CREATION
+                </span>
+
+                <h3 style={{ margin: "5px 0", fontSize: 16 }}>
+                  3D Scene Manager
+                </h3>
+
+                <p
+                  style={{
+                    color: "#91a1b6",
+                    fontSize: 10,
+                    lineHeight: 1.5,
+                    margin: 0,
+                  }}
+                >
+                  Create and manipulate objects in your live camera space.
+                </p>
+              </div>
+
+              <span className="detection-pill active">
+                {sceneObjects.length} OBJECTS
+              </span>
+            </div>
+
+            {/* Primitive creation */}
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
+                gap: 7,
+              }}
+            >
+              {(
+                [
+                  ["cube", "Cube", "⬡"],
+                  ["sphere", "Sphere", "●"],
+                  ["cylinder", "Cylinder", "▤"],
+                  ["cone", "Cone", "△"],
+                  ["torus", "Torus", "◎"],
+                ] as const
+              ).map(([type, label, icon]) => (
+                <button
+                  key={type}
+                  type="button"
+                  onClick={() => addSceneObject(type)}
+                  className="secondary-button"
+                  style={{
+                    minWidth: 0,
+                    padding: "11px 7px",
+                    display: "flex",
+                    flexDirection: "column",
+                    alignItems: "center",
+                    gap: 5,
+                    fontSize: 10,
+                  }}
+                >
+                  <span style={{ fontSize: 19 }}>{icon}</span>
+                  {label}
+                </button>
+              ))}
+            </div>
+
+
+            {/* Local GLB / GLTF model import */}
+            <input
+              ref={modelFileInputRef}
+              type="file"
+              accept=".glb,.gltf,model/gltf-binary,model/gltf+json"
+              hidden
+              onChange={(event) => void handleModelImport(event)}
+            />
+
+            <button
+              type="button"
+              className="primary-button"
+              disabled={modelImportBusy}
+              onClick={() => modelFileInputRef.current?.click()}
+              style={{
+                width: "100%",
+                marginTop: 12,
+                padding: 12,
+                fontSize: 11,
+                opacity: modelImportBusy ? 0.6 : 1,
+              }}
+            >
+              {modelImportBusy
+                ? "Importing 3D model..."
+                : "＋ Import GLB / GLTF Model"}
+            </button>
+
+            <p
+              role="status"
+              aria-live="polite"
+              style={{
+                margin: "7px 0 0",
+                color: "#91a1b6",
+                fontSize: 10,
+                lineHeight: 1.6,
+                overflowWrap: "anywhere",
+              }}
+            >
+              {modelImportMessage}
+            </p>
+
+            <small
+              style={{
+                display: "block",
+                marginTop: 5,
+                color: "#71849c",
+                fontSize: 9,
+              }}
+            >
+              GLB recommended. Self-contained GLTF supported.
+              Imported models are normalized to 20 cm at scale 1.
+            </small>
+
+
+            {/* Object list */}
+            <div style={{ marginTop: 17 }}>
               <div
                 style={{
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "space-between",
-                  gap: 10,
-                  marginBottom: 13,
+                  marginBottom: 9,
                 }}
               >
-                <div>
-                  <span className="eyebrow">
-                    STAGE 03B / OBJECT CREATION
-                  </span>
+                <strong style={{ fontSize: 11 }}>
+                  Scene Objects
+                </strong>
 
-                  <h3 style={{ margin: "5px 0", fontSize: 16 }}>
-                    3D Scene Manager
-                  </h3>
-
-                  <p
-                    style={{
-                      color: "#91a1b6",
-                      fontSize: 10,
-                      lineHeight: 1.5,
-                      margin: 0,
-                    }}
-                  >
-                    Create and manipulate objects in your live camera space.
-                  </p>
-                </div>
-
-                <span className="detection-pill active">
-                  {sceneObjects.length} OBJECTS
-                </span>
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={clearSceneObjects}
+                  disabled={sceneObjects.length === 0}
+                  style={{ padding: "6px 9px", fontSize: 9 }}
+                >
+                  Clear scene
+                </button>
               </div>
 
-              {/* Primitive creation */}
               <div
                 style={{
-                  display: "grid",
-                  gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
-                  gap: 7,
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 6,
+                  maxHeight: 190,
+                  overflowY: "auto",
                 }}
               >
-                {(
-                  [
-                    ["cube", "Cube", "⬡"],
-                    ["sphere", "Sphere", "●"],
-                    ["cylinder", "Cylinder", "▤"],
-                    ["cone", "Cone", "△"],
-                    ["torus", "Torus", "◎"],
-                  ] as const
-                ).map(([type, label, icon]) => (
-                  <button
-                    key={type}
-                    type="button"
-                    onClick={() => addSceneObject(type)}
-                    className="secondary-button"
+                {sceneObjects.map((object) => {
+                  const selected =
+                    object.id === selectedSceneObject?.id;
+
+                  return (
+                    <div
+                      key={object.id}
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 7,
+                        padding: 7,
+                        borderRadius: 8,
+                        background: selected
+                          ? "#19344b"
+                          : "#151f30",
+                        border: `1px solid ${selected ? "#38bdf8" : "#293a50"
+                          }`,
+                      }}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          selectedSceneObjectIdRef.current = object.id;
+                          setSelectedSceneObjectId(object.id);
+                        }}
+                        style={{
+                          flex: 1,
+                          minWidth: 0,
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 9,
+                          border: 0,
+                          background: "transparent",
+                          color: "#e2e8f0",
+                          textAlign: "left",
+                          cursor: "pointer",
+                          padding: 3,
+                        }}
+                      >
+                        <span
+                          style={{
+                            width: 10,
+                            height: 10,
+                            flexShrink: 0,
+                            borderRadius: 3,
+                            background: object.color,
+                          }}
+                        />
+
+                        <span
+                          style={{
+                            display: "flex",
+                            flexDirection: "column",
+                            gap: 3,
+                            minWidth: 0,
+                          }}
+                        >
+                          <strong style={{ fontSize: 11 }}>
+                            {object.name}
+                          </strong>
+
+                          <small style={{ color: "#91a1b6", fontSize: 9 }}>
+                            {object.type === "model"
+                              ? `MODEL · ${object.modelFileName ?? "Imported asset"} · Z ${(object.position.z * 100).toFixed(0)} cm`
+                              : `${object.type.toUpperCase()} · Z ${(object.position.z * 100).toFixed(0)} cm`}
+                          </small>
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        aria-label={
+                          object.visible
+                            ? `Hide ${object.name}`
+                            : `Show ${object.name}`
+                        }
+                        title={
+                          object.visible ? "Hide object" : "Show object"
+                        }
+                        onClick={() =>
+                          updateSceneObject(object.id, {
+                            visible: !object.visible,
+                          })
+                        }
+                        style={{
+                          width: 30,
+                          height: 30,
+                          flexShrink: 0,
+                          border: "1px solid #35455c",
+                          borderRadius: 7,
+                          background: "#0b1220",
+                          color: object.visible ? "#7dd3fc" : "#64748b",
+                          cursor: "pointer",
+                        }}
+                      >
+                        {object.visible ? "◉" : "○"}
+                      </button>
+                    </div>
+                  );
+                })}
+
+                {sceneObjects.length === 0 && (
+                  <p
                     style={{
-                      minWidth: 0,
-                      padding: "11px 7px",
-                      display: "flex",
-                      flexDirection: "column",
-                      alignItems: "center",
-                      gap: 5,
+                      padding: 13,
+                      color: "#8495ab",
+                      background: "#151f30",
+                      borderRadius: 8,
+                      textAlign: "center",
                       fontSize: 10,
                     }}
                   >
-                    <span style={{ fontSize: 19 }}>{icon}</span>
-                    {label}
-                  </button>
-                ))}
+                    Your scene is empty. Create a primitive to begin.
+                  </p>
+                )}
               </div>
+            </div>
 
-
-              {/* Local GLB / GLTF model import */}
-              <input
-                ref={modelFileInputRef}
-                type="file"
-                accept=".glb,.gltf,model/gltf-binary,model/gltf+json"
-                hidden
-                onChange={(event) => void handleModelImport(event)}
-              />
-
-              <button
-                type="button"
-                className="primary-button"
-                disabled={modelImportBusy}
-                onClick={() => modelFileInputRef.current?.click()}
-                style={{
-                  width: "100%",
-                  marginTop: 12,
-                  padding: 12,
-                  fontSize: 11,
-                  opacity: modelImportBusy ? 0.6 : 1,
-                }}
-              >
-                {modelImportBusy
-                  ? "Importing 3D model..."
-                  : "＋ Import GLB / GLTF Model"}
-              </button>
-
-              <p
-                role="status"
-                aria-live="polite"
-                style={{
-                  margin: "7px 0 0",
-                  color: "#91a1b6",
-                  fontSize: 10,
-                  lineHeight: 1.6,
-                  overflowWrap: "anywhere",
-                }}
-              >
-                {modelImportMessage}
-              </p>
-
-              <small
-                style={{
-                  display: "block",
-                  marginTop: 5,
-                  color: "#71849c",
-                  fontSize: 9,
-                }}
-              >
-                GLB recommended. Self-contained GLTF supported.
-                Imported models are normalized to 20 cm at scale 1.
-              </small>
-
-
-              {/* Object list */}
+            {/* Selected object properties */}
+            {selectedSceneObject && (
               <div style={{ marginTop: 17 }}>
                 <div
                   style={{
                     display: "flex",
-                    alignItems: "center",
                     justifyContent: "space-between",
-                    marginBottom: 9,
+                    alignItems: "center",
+                    gap: 8,
+                    marginBottom: 10,
                   }}
                 >
-                  <strong style={{ fontSize: 11 }}>
-                    Scene Objects
+                  <strong style={{ fontSize: 12 }}>
+                    Object Properties
                   </strong>
 
-                  <button
-                    type="button"
-                    className="secondary-button"
-                    onClick={clearSceneObjects}
-                    disabled={sceneObjects.length === 0}
-                    style={{ padding: "6px 9px", fontSize: 9 }}
+                  <span
+                    style={{
+                      color: "#7dd3fc",
+                      fontSize: 9,
+                      textTransform: "uppercase",
+                    }}
                   >
-                    Clear scene
-                  </button>
+                    {selectedSceneObject.type}
+                  </span>
                 </div>
 
-                <div
-                  style={{
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: 6,
-                    maxHeight: 190,
-                    overflowY: "auto",
-                  }}
-                >
-                  {sceneObjects.map((object) => {
-                    const selected =
-                      object.id === selectedSceneObject?.id;
+                {/* Position */}
+                <div style={{ marginBottom: 13 }}>
+                  <span className="eyebrow">POSITION · METRES</span>
 
-                    return (
-                      <div
-                        key={object.id}
+                  <div
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
+                      gap: 8,
+                      marginTop: 7,
+                    }}
+                  >
+                    {(["x", "y", "z"] as const).map((axis) => (
+                      <label
+                        key={axis}
                         style={{
                           display: "flex",
-                          alignItems: "center",
-                          gap: 7,
-                          padding: 7,
-                          borderRadius: 8,
-                          background: selected
-                            ? "#19344b"
-                            : "#151f30",
-                          border: `1px solid ${selected ? "#38bdf8" : "#293a50"
-                            }`,
+                          flexDirection: "column",
+                          gap: 5,
+                          color: "#aabbd0",
+                          fontSize: 10,
                         }}
                       >
-                        <button
-                          type="button"
-                          onClick={() => {
-                            selectedSceneObjectIdRef.current = object.id;
-                            setSelectedSceneObjectId(object.id);
+                        {axis.toUpperCase()}
+
+                        <input
+                          type="number"
+                          step="0.01"
+                          min={axis === "z" ? 0.05 : -3}
+                          max={3}
+                          value={selectedSceneObject.position[axis]}
+                          onChange={(event) => {
+                            const value = Number(event.target.value);
+
+                            if (!Number.isFinite(value)) return;
+
+                            updateSceneObject(
+                              selectedSceneObject.id,
+                              {
+                                position: {
+                                  ...selectedSceneObject.position,
+                                  [axis]: value,
+                                },
+                              }
+                            );
                           }}
-                          style={{
-                            flex: 1,
-                            minWidth: 0,
-                            display: "flex",
-                            alignItems: "center",
-                            gap: 9,
-                            border: 0,
-                            background: "transparent",
-                            color: "#e2e8f0",
-                            textAlign: "left",
-                            cursor: "pointer",
-                            padding: 3,
-                          }}
-                        >
-                          <span
-                            style={{
-                              width: 10,
-                              height: 10,
-                              flexShrink: 0,
-                              borderRadius: 3,
-                              background: object.color,
-                            }}
-                          />
+                        />
+                      </label>
+                    ))}
+                  </div>
+                </div>
 
-                          <span
-                            style={{
-                              display: "flex",
-                              flexDirection: "column",
-                              gap: 3,
-                              minWidth: 0,
-                            }}
-                          >
-                            <strong style={{ fontSize: 11 }}>
-                              {object.name}
-                            </strong>
 
-                            <small style={{ color: "#91a1b6", fontSize: 9 }}>
-                              {object.type === "model"
-                                ? `MODEL · ${object.modelFileName ?? "Imported asset"} · Z ${(object.position.z * 100).toFixed(0)} cm`
-                                : `${object.type.toUpperCase()} · Z ${(object.position.z * 100).toFixed(0)} cm`}
-                            </small>
-                          </span>
-                        </button>
+                {/* Dedicated camera-relative depth placement */}
+                <div
+                  style={{
+                    marginTop: 13,
+                    padding: 12,
+                    background: "#151f30",
+                    border: "1px solid #293a50",
+                    borderRadius: 9,
+                  }}
+                >
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 8,
+                    }}
+                  >
+                    <strong style={{ fontSize: 11 }}>
+                      Distance from camera
+                    </strong>
 
-                        <button
-                          type="button"
-                          aria-label={
-                            object.visible
-                              ? `Hide ${object.name}`
-                              : `Show ${object.name}`
-                          }
-                          title={
-                            object.visible ? "Hide object" : "Show object"
-                          }
-                          onClick={() =>
-                            updateSceneObject(object.id, {
-                              visible: !object.visible,
-                            })
-                          }
-                          style={{
-                            width: 30,
-                            height: 30,
-                            flexShrink: 0,
-                            border: "1px solid #35455c",
-                            borderRadius: 7,
-                            background: "#0b1220",
-                            color: object.visible ? "#7dd3fc" : "#64748b",
-                            cursor: "pointer",
-                          }}
-                        >
-                          {object.visible ? "◉" : "○"}
-                        </button>
-                      </div>
-                    );
-                  })}
-
-                  {sceneObjects.length === 0 && (
-                    <p
+                    <strong
                       style={{
-                        padding: 13,
-                        color: "#8495ab",
-                        background: "#151f30",
-                        borderRadius: 8,
-                        textAlign: "center",
-                        fontSize: 10,
+                        color: "#7dd3fc",
+                        fontSize: 14,
+                        fontVariantNumeric: "tabular-nums",
                       }}
                     >
-                      Your scene is empty. Create a primitive to begin.
-                    </p>
-                  )}
-                </div>
-              </div>
+                      {(selectedSceneObject.position.z * 100).toFixed(0)} cm
+                    </strong>
+                  </div>
 
-              {/* Selected object properties */}
-              {selectedSceneObject && (
-                <div style={{ marginTop: 17 }}>
+                  <input
+                    type="range"
+                    min={15}
+                    max={300}
+                    step={1}
+                    value={Math.max(
+                      15,
+                      Math.min(
+                        300,
+                        selectedSceneObject.position.z * 100
+                      )
+                    )}
+                    onChange={(event) => {
+                      const depthCm = Number(event.target.value);
+
+                      updateSceneObject(
+                        selectedSceneObject.id,
+                        {
+                          position: {
+                            ...selectedSceneObject.position,
+                            z: depthCm / 100,
+                          },
+                        }
+                      );
+                    }}
+                    style={{
+                      width: "100%",
+                      marginTop: 13,
+                      accentColor: "#0ea5e9",
+                      cursor: "pointer",
+                    }}
+                  />
+
                   <div
                     style={{
                       display: "flex",
                       justifyContent: "space-between",
-                      alignItems: "center",
-                      gap: 8,
-                      marginBottom: 10,
+                      color: "#71849c",
+                      fontSize: 9,
                     }}
                   >
-                    <strong style={{ fontSize: 12 }}>
-                      Object Properties
-                    </strong>
-
-                    <span
-                      style={{
-                        color: "#7dd3fc",
-                        fontSize: 9,
-                        textTransform: "uppercase",
-                      }}
-                    >
-                      {selectedSceneObject.type}
-                    </span>
+                    <span>15 cm · Near</span>
+                    <span>300 cm · Far</span>
                   </div>
 
-                  {/* Position */}
-                  <div style={{ marginBottom: 13 }}>
-                    <span className="eyebrow">POSITION · METRES</span>
+                  <button
+                    type="button"
+                    className="secondary-button"
+                    disabled={!spatialPoint}
+                    onClick={() => {
+                      if (!spatialPoint) {
+                        setInteractionMessage(
+                          "Show your hand to measure its current depth."
+                        );
+                        return;
+                      }
 
-                    <div
-                      style={{
-                        display: "grid",
-                        gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
-                        gap: 8,
-                        marginTop: 7,
-                      }}
-                    >
-                      {(["x", "y", "z"] as const).map((axis) => (
-                        <label
-                          key={axis}
-                          style={{
-                            display: "flex",
-                            flexDirection: "column",
-                            gap: 5,
-                            color: "#aabbd0",
-                            fontSize: 10,
-                          }}
-                        >
-                          {axis.toUpperCase()}
+                      updateSceneObject(
+                        selectedSceneObject.id,
+                        {
+                          position: {
+                            ...selectedSceneObject.position,
+                            z: spatialPoint.z,
+                          },
+                        }
+                      );
 
-                          <input
-                            type="number"
-                            step="0.01"
-                            min={axis === "z" ? 0.05 : -3}
-                            max={3}
-                            value={selectedSceneObject.position[axis]}
-                            onChange={(event) => {
-                              const value = Number(event.target.value);
+                      setInteractionMessage(
+                        `Object depth matched to the tracked hand: ${(spatialPoint.z * 100).toFixed(1)} cm.`
+                      );
+                    }}
+                    style={{
+                      width: "100%",
+                      marginTop: 12,
+                      padding: 9,
+                      fontSize: 10,
+                    }}
+                  >
+                    Match current hand depth
+                  </button>
 
-                              if (!Number.isFinite(value)) return;
-
-                              updateSceneObject(
-                                selectedSceneObject.id,
-                                {
-                                  position: {
-                                    ...selectedSceneObject.position,
-                                    [axis]: value,
-                                  },
-                                }
-                              );
-                            }}
-                          />
-                        </label>
-                      ))}
-                    </div>
-                  </div>
+                  <p
+                    style={{
+                      color: "#91a1b6",
+                      fontSize: 9,
+                      lineHeight: 1.6,
+                      margin: "9px 0 0",
+                    }}
+                  >
+                    Z represents the object's centre distance from Camera 1.
+                    The hand-depth measurement is approximate and should not
+                    be treated as a direct measurement of a physical surface.
+                  </p>
+                </div>
 
 
-                  {/* Dedicated camera-relative depth placement */}
+                {/* Rotation */}
+                <div style={{ marginBottom: 13 }}>
+                  <span className="eyebrow">ROTATION · DEGREES</span>
+
                   <div
                     style={{
-                      marginTop: 13,
-                      padding: 12,
-                      background: "#151f30",
-                      border: "1px solid #293a50",
-                      borderRadius: 9,
+                      display: "grid",
+                      gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
+                      gap: 8,
+                      marginTop: 7,
                     }}
                   >
-                    <div
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        gap: 8,
-                      }}
-                    >
-                      <strong style={{ fontSize: 11 }}>
-                        Distance from camera
-                      </strong>
-
-                      <strong
+                    {(["x", "y", "z"] as const).map((axis) => (
+                      <label
+                        key={axis}
                         style={{
-                          color: "#7dd3fc",
-                          fontSize: 14,
-                          fontVariantNumeric: "tabular-nums",
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: 5,
+                          color: "#aabbd0",
+                          fontSize: 10,
                         }}
                       >
-                        {(selectedSceneObject.position.z * 100).toFixed(0)} cm
-                      </strong>
-                    </div>
+                        {axis.toUpperCase()}
+
+                        <input
+                          type="number"
+                          min={-360}
+                          max={360}
+                          step="5"
+                          value={selectedSceneObject.rotation[axis]}
+                          onChange={(event) => {
+                            const value = Number(event.target.value);
+
+                            if (!Number.isFinite(value)) return;
+
+                            updateSceneObject(
+                              selectedSceneObject.id,
+                              {
+                                rotation: {
+                                  ...selectedSceneObject.rotation,
+                                  [axis]: value,
+                                },
+                              }
+                            );
+                          }}
+                        />
+                      </label>
+                    ))}
+                  </div>
+                </div>
+
+
+                {/* Model and primitive properties */}
+                <div
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns:
+                      selectedSceneObject.type === "model"
+                        ? "1fr"
+                        : "1fr 1fr",
+                    gap: 12,
+                  }}
+                >
+                  <label
+                    style={{
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 7,
+                      fontSize: 10,
+                      color: "#aabbd0",
+                    }}
+                  >
+                    Uniform Scale
 
                     <input
-                      type="range"
-                      min={15}
-                      max={300}
-                      step={1}
-                      value={Math.max(
-                        15,
-                        Math.min(
-                          300,
-                          selectedSceneObject.position.z * 100
-                        )
-                      )}
+                      type="number"
+                      min="0.1"
+                      max="5"
+                      step="0.1"
+                      value={selectedSceneObject.scale}
                       onChange={(event) => {
-                        const depthCm = Number(event.target.value);
+                        const value = Number(event.target.value);
 
-                        updateSceneObject(
-                          selectedSceneObject.id,
-                          {
-                            position: {
-                              ...selectedSceneObject.position,
-                              z: depthCm / 100,
-                            },
-                          }
-                        );
-                      }}
-                      style={{
-                        width: "100%",
-                        marginTop: 13,
-                        accentColor: "#0ea5e9",
-                        cursor: "pointer",
-                      }}
-                    />
-
-                    <div
-                      style={{
-                        display: "flex",
-                        justifyContent: "space-between",
-                        color: "#71849c",
-                        fontSize: 9,
-                      }}
-                    >
-                      <span>15 cm · Near</span>
-                      <span>300 cm · Far</span>
-                    </div>
-
-                    <button
-                      type="button"
-                      className="secondary-button"
-                      disabled={!spatialPoint}
-                      onClick={() => {
-                        if (!spatialPoint) {
-                          setInteractionMessage(
-                            "Show your hand to measure its current depth."
-                          );
+                        if (
+                          !Number.isFinite(value) ||
+                          value <= 0
+                        ) {
                           return;
                         }
 
                         updateSceneObject(
                           selectedSceneObject.id,
-                          {
-                            position: {
-                              ...selectedSceneObject.position,
-                              z: spatialPoint.z,
-                            },
-                          }
-                        );
-
-                        setInteractionMessage(
-                          `Object depth matched to the tracked hand: ${(spatialPoint.z * 100).toFixed(1)} cm.`
+                          { scale: Math.min(5, value) }
                         );
                       }}
-                      style={{
-                        width: "100%",
-                        marginTop: 12,
-                        padding: 9,
-                        fontSize: 10,
-                      }}
-                    >
-                      Match current hand depth
-                    </button>
+                    />
 
-                    <p
-                      style={{
-                        color: "#91a1b6",
-                        fontSize: 9,
-                        lineHeight: 1.6,
-                        margin: "9px 0 0",
-                      }}
-                    >
-                      Z represents the object's centre distance from Camera 1.
-                      The hand-depth measurement is approximate and should not
-                      be treated as a direct measurement of a physical surface.
-                    </p>
-                  </div>
+                    {selectedSceneObject.type === "model" && (
+                      <small style={{ color: "#71849c", lineHeight: 1.5 }}>
+                        Scale 1 represents a 20 cm maximum model dimension.
+                      </small>
+                    )}
+                  </label>
 
-
-                  {/* Rotation */}
-                  <div style={{ marginBottom: 13 }}>
-                    <span className="eyebrow">ROTATION · DEGREES</span>
-
-                    <div
-                      style={{
-                        display: "grid",
-                        gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
-                        gap: 8,
-                        marginTop: 7,
-                      }}
-                    >
-                      {(["x", "y", "z"] as const).map((axis) => (
-                        <label
-                          key={axis}
-                          style={{
-                            display: "flex",
-                            flexDirection: "column",
-                            gap: 5,
-                            color: "#aabbd0",
-                            fontSize: 10,
-                          }}
-                        >
-                          {axis.toUpperCase()}
-
-                          <input
-                            type="number"
-                            min={-360}
-                            max={360}
-                            step="5"
-                            value={selectedSceneObject.rotation[axis]}
-                            onChange={(event) => {
-                              const value = Number(event.target.value);
-
-                              if (!Number.isFinite(value)) return;
-
-                              updateSceneObject(
-                                selectedSceneObject.id,
-                                {
-                                  rotation: {
-                                    ...selectedSceneObject.rotation,
-                                    [axis]: value,
-                                  },
-                                }
-                              );
-                            }}
-                          />
-                        </label>
-                      ))}
-                    </div>
-                  </div>
-
-
-                  {/* Model and primitive properties */}
-                  <div
-                    style={{
-                      display: "grid",
-                      gridTemplateColumns:
-                        selectedSceneObject.type === "model"
-                          ? "1fr"
-                          : "1fr 1fr",
-                      gap: 12,
-                    }}
-                  >
+                  {selectedSceneObject.type !== "model" && (
                     <label
                       style={{
                         display: "flex",
@@ -4464,1369 +4875,1329 @@ function App() {
                         color: "#aabbd0",
                       }}
                     >
-                      Uniform Scale
+                      Object Color
 
                       <input
-                        type="number"
-                        min="0.1"
-                        max="5"
-                        step="0.1"
-                        value={selectedSceneObject.scale}
-                        onChange={(event) => {
-                          const value = Number(event.target.value);
-
-                          if (
-                            !Number.isFinite(value) ||
-                            value <= 0
-                          ) {
-                            return;
-                          }
-
+                        type="color"
+                        value={selectedSceneObject.color}
+                        onChange={(event) =>
                           updateSceneObject(
                             selectedSceneObject.id,
-                            { scale: Math.min(5, value) }
-                          );
+                            { color: event.target.value }
+                          )
+                        }
+                        style={{
+                          width: "100%",
+                          height: 34,
+                          padding: 3,
+                          cursor: "pointer",
                         }}
                       />
-
-                      {selectedSceneObject.type === "model" && (
-                        <small style={{ color: "#71849c", lineHeight: 1.5 }}>
-                          Scale 1 represents a 20 cm maximum model dimension.
-                        </small>
-                      )}
                     </label>
-
-                    {selectedSceneObject.type !== "model" && (
-                      <label
-                        style={{
-                          display: "flex",
-                          flexDirection: "column",
-                          gap: 7,
-                          fontSize: 10,
-                          color: "#aabbd0",
-                        }}
-                      >
-                        Object Color
-
-                        <input
-                          type="color"
-                          value={selectedSceneObject.color}
-                          onChange={(event) =>
-                            updateSceneObject(
-                              selectedSceneObject.id,
-                              { color: event.target.value }
-                            )
-                          }
-                          style={{
-                            width: "100%",
-                            height: 34,
-                            padding: 3,
-                            cursor: "pointer",
-                          }}
-                        />
-                      </label>
-                    )}
-                  </div>
+                  )}
+                </div>
 
 
-                  {/* Object actions */}
-                  <div
+                {/* Object actions */}
+                <div
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: "1fr 1fr",
+                    gap: 8,
+                    marginTop: 15,
+                  }}
+                >
+                  <button
+                    type="button"
+                    className="secondary-button"
+                    onClick={duplicateSceneObject}
+                  >
+                    Duplicate object
+                  </button>
+
+                  <button
+                    type="button"
+                    className="secondary-button"
+                    onClick={deleteSelectedSceneObject}
                     style={{
-                      display: "grid",
-                      gridTemplateColumns: "1fr 1fr",
-                      gap: 8,
-                      marginTop: 15,
+                      color: "#fca5a5",
+                      borderColor: "#7f3434",
                     }}
                   >
-                    <button
-                      type="button"
-                      className="secondary-button"
-                      onClick={duplicateSceneObject}
-                    >
-                      Duplicate object
-                    </button>
-
-                    <button
-                      type="button"
-                      className="secondary-button"
-                      onClick={deleteSelectedSceneObject}
-                      style={{
-                        color: "#fca5a5",
-                        borderColor: "#7f3434",
-                      }}
-                    >
-                      Delete object
-                    </button>
-                  </div>
+                    Delete object
+                  </button>
                 </div>
-              )}
+              </div>
+            )}
 
-              {/* Gesture interaction status */}
+            {/* Gesture interaction status */}
+            <div
+              style={{
+                marginTop: 13,
+                padding: 10,
+                borderRadius: 8,
+                background: "#151f30",
+                color: "#9bb0c8",
+                fontSize: 10,
+                lineHeight: 1.6,
+              }}
+            >
+              <strong style={{ color: "#7dd3fc" }}>
+                Gesture interaction
+              </strong>
+
+              <p style={{ margin: "5px 0 0" }}>
+                {interactionMessage}
+              </p>
+
+
               <div
                 style={{
-                  marginTop: 13,
-                  padding: 10,
-                  borderRadius: 8,
-                  background: "#151f30",
-                  color: "#9bb0c8",
-                  fontSize: 10,
-                  lineHeight: 1.6,
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 7,
+                  marginTop: 9,
                 }}
               >
-                <strong style={{ color: "#7dd3fc" }}>
-                  Gesture interaction
-                </strong>
+                <label
+                  htmlFor="gesture-depth-mode"
+                  style={{
+                    color: "#aabbd0",
+                    fontSize: 10,
+                  }}
+                >
+                  Z-axis movement during dragging
+                </label>
 
-                <p style={{ margin: "5px 0 0" }}>
-                  {interactionMessage}
-                </p>
+                <select
+                  id="gesture-depth-mode"
+                  value={gestureDepthMode}
+                  onChange={(event) => {
+                    const mode = event.target.value as "locked" | "tracked";
+
+                    setGestureDepthMode(mode);
+
+                    objectGestureRef.current = {
+                      pinching: false,
+                      grabbedObjectId: null,
+                      offset: null,
+                      lastMoveAt: 0,
+                    };
+
+                    setInteractionMessage(
+                      mode === "locked"
+                        ? "Depth locked. Objects move on their existing Z plane."
+                        : "Hand depth enabled. Object Z follows monocular estimation."
+                    );
+                  }}
+                  style={{
+                    width: "100%",
+                    padding: 9,
+                    color: "#e2e8f0",
+                    background: "#0b1220",
+                    border: "1px solid #35455c",
+                    borderRadius: 7,
+                    fontSize: 10,
+                  }}
+                >
+                  <option value="locked">
+                    Lock depth · Recommended
+                  </option>
+
+                  <option value="tracked">
+                    Follow estimated hand depth
+                  </option>
+                </select>
+
+                <small style={{ color: "#91a1b6", fontSize: 9, lineHeight: 1.6 }}>
+                  Locked mode moves objects horizontally and vertically
+                  while preserving their Z position. Tracked mode also
+                  follows the approximate monocular hand-depth estimate.
+                </small>
+              </div>
 
 
+              {/* Two-hand manipulation instructions */}
+              <div
+                style={{
+                  marginTop: 12,
+                  padding: 12,
+                  background: "#13243a",
+                  border: "1px solid #28506b",
+                  borderRadius: 9,
+                }}
+              >
                 <div
                   style={{
                     display: "flex",
-                    flexDirection: "column",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: 8,
+                  }}
+                >
+                  <strong
+                    style={{
+                      fontSize: 11,
+                      color: "#7dd3fc",
+                    }}
+                  >
+                    Two-Hand Transform
+                  </strong>
+
+                  <span
+                    className={`detection-pill ${twoHandActive ? "active" : ""
+                      }`}
+                  >
+                    {twoHandActive
+                      ? "ACTIVE"
+                      : "READY"}
+                  </span>
+                </div>
+
+                <p
+                  style={{
+                    color: "#e2e8f0",
+                    fontSize: 10,
+                    lineHeight: 1.6,
+                    margin: "9px 0 5px",
+                  }}
+                >
+                  {twoHandStatus}
+                </p>
+
+                <div
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: "1fr 1fr",
                     gap: 7,
                     marginTop: 9,
                   }}
                 >
-                  <label
-                    htmlFor="gesture-depth-mode"
-                    style={{
-                      color: "#aabbd0",
-                      fontSize: 10,
-                    }}
-                  >
-                    Z-axis movement during dragging
-                  </label>
-
-                  <select
-                    id="gesture-depth-mode"
-                    value={gestureDepthMode}
-                    onChange={(event) => {
-                      const mode = event.target.value as "locked" | "tracked";
-
-                      setGestureDepthMode(mode);
-
-                      objectGestureRef.current = {
-                        pinching: false,
-                        grabbedObjectId: null,
-                        offset: null,
-                        lastMoveAt: 0,
-                      };
-
-                      setInteractionMessage(
-                        mode === "locked"
-                          ? "Depth locked. Objects move on their existing Z plane."
-                          : "Hand depth enabled. Object Z follows monocular estimation."
-                      );
-                    }}
-                    style={{
-                      width: "100%",
-                      padding: 9,
-                      color: "#e2e8f0",
-                      background: "#0b1220",
-                      border: "1px solid #35455c",
-                      borderRadius: 7,
-                      fontSize: 10,
-                    }}
-                  >
-                    <option value="locked">
-                      Lock depth · Recommended
-                    </option>
-
-                    <option value="tracked">
-                      Follow estimated hand depth
-                    </option>
-                  </select>
-
-                  <small style={{ color: "#91a1b6", fontSize: 9, lineHeight: 1.6 }}>
-                    Locked mode moves objects horizontally and vertically
-                    while preserving their Z position. Tracked mode also
-                    follows the approximate monocular hand-depth estimate.
-                  </small>
-                </div>
-
-
-                {/* Two-hand manipulation instructions */}
-                <div
-                  style={{
-                    marginTop: 12,
-                    padding: 12,
-                    background: "#13243a",
-                    border: "1px solid #28506b",
-                    borderRadius: 9,
-                  }}
-                >
-                  <div
-                    style={{
-                      display: "flex",
-                      justifyContent: "space-between",
-                      alignItems: "center",
-                      gap: 8,
-                    }}
-                  >
-                    <strong
+                  {[
+                    ["✥", "Pinch both", "Grab object"],
+                    ["↔", "Spread / close", "Scale"],
+                    ["↻", "Tilt / rotate", "Rotate X / Y / Z"],
+                    ["↕", "Move together", "Translate X/Y"],
+                  ].map(([symbol, label, description]) => (
+                    <div
+                      key={label}
                       style={{
-                        fontSize: 11,
-                        color: "#7dd3fc",
+                        padding: 9,
+                        background: "#101827",
+                        border: "1px solid #293a50",
+                        borderRadius: 7,
                       }}
                     >
-                      Two-Hand Transform
-                    </strong>
-
-                    <span
-                      className={`detection-pill ${twoHandGestureRef.current.active ? "active" : ""
-                        }`}
-                    >
-                      {twoHandGestureRef.current.active
-                        ? "ACTIVE"
-                        : "READY"}
-                    </span>
-                  </div>
-
-                  <p
-                    style={{
-                      color: "#e2e8f0",
-                      fontSize: 10,
-                      lineHeight: 1.6,
-                      margin: "9px 0 5px",
-                    }}
-                  >
-                    {twoHandStatus}
-                  </p>
-
-                  <div
-                    style={{
-                      display: "grid",
-                      gridTemplateColumns: "1fr 1fr",
-                      gap: 7,
-                      marginTop: 9,
-                    }}
-                  >
-                    {[
-                      ["✥", "Pinch both", "Grab object"],
-                      ["↔", "Spread / close", "Scale"],
-                      ["↻", "Rotate hands", "Rotate Z"],
-                      ["↕", "Move together", "Translate X/Y"],
-                    ].map(([symbol, label, description]) => (
-                      <div
-                        key={label}
+                      <strong
                         style={{
-                          padding: 9,
-                          background: "#101827",
-                          border: "1px solid #293a50",
-                          borderRadius: 7,
+                          display: "block",
+                          color: "#7dd3fc",
+                          fontSize: 16,
                         }}
                       >
-                        <strong
-                          style={{
-                            display: "block",
-                            color: "#7dd3fc",
-                            fontSize: 16,
-                          }}
-                        >
-                          {symbol}
-                        </strong>
+                        {symbol}
+                      </strong>
 
-                        <span
-                          style={{
-                            display: "block",
-                            marginTop: 4,
-                            fontSize: 10,
-                            color: "#e2e8f0",
-                          }}
-                        >
-                          {label}
-                        </span>
+                      <span
+                        style={{
+                          display: "block",
+                          marginTop: 4,
+                          fontSize: 10,
+                          color: "#e2e8f0",
+                        }}
+                      >
+                        {label}
+                      </span>
 
-                        <small
-                          style={{
-                            display: "block",
-                            marginTop: 3,
-                            fontSize: 9,
-                            color: "#8498b2",
-                          }}
-                        >
-                          {description}
-                        </small>
-                      </div>
-                    ))}
-                  </div>
-
-                  <small
-                    style={{
-                      display: "block",
-                      color: "#91a1b6",
-                      fontSize: 9,
-                      lineHeight: 1.6,
-                      marginTop: 10,
-                    }}
-                  >
-                    Select an object in the Scene Manager before starting.
-                    Two-hand translation preserves its original Z depth.
-                    Rotation currently operates around the camera-facing axis.
-                  </small>
+                      <small
+                        style={{
+                          display: "block",
+                          marginTop: 3,
+                          fontSize: 9,
+                          color: "#8498b2",
+                        }}
+                      >
+                        {description}
+                      </small>
+                    </div>
+                  ))}
                 </div>
 
-
-              </div>
-
-            </section>
-
-            <section className="dual-camera-panel">
-              <div className="dual-camera-heading">
-                <div>
-                  <span className="eyebrow">
-                    STAGE 02A / DUAL CAMERA INPUT
-                  </span>
-
-                  <h3>Camera Configuration</h3>
-
-                  <p>
-                    Select your laptop webcam and Motorola DroidCam
-                    stream independently.
-                  </p>
-                </div>
-
-                <button
-                  type="button"
-                  className="secondary-button"
-                  onClick={() => void refreshCameraDevices()}
+                <small
+                  style={{
+                    display: "block",
+                    color: "#91a1b6",
+                    fontSize: 9,
+                    lineHeight: 1.6,
+                    marginTop: 10,
+                  }}
                 >
-                  Refresh devices
-                </button>
+                  Select an object in the Scene Manager before starting.
+                  Two-hand translation preserves its original Z depth.
+                  Z rotation follows the image-plane hand angle.
+                  X/Y rotations use the estimated 3D direction between both hands.
+                  These estimates are less reliable than manual axis controls.
+                </small>
               </div>
 
-              <div className="camera-device-grid">
 
-                {/* Primary camera selection */}
-                <div className="camera-device-card">
-                  <div className="camera-device-title">
-                    <strong>Camera 1 · Primary</strong>
+            </div>
 
-                    <span className={`detection-pill ${status === "running" ? "active" : ""
-                      }`}>
-                      {status === "running" ? "ACTIVE" : "OFFLINE"}
-                    </span>
-                  </div>
+          </section>
 
-                  <label htmlFor="primary-camera-select">
-                    Laptop camera
-                  </label>
+          <section className="dual-camera-panel">
+            <div className="dual-camera-heading">
+              <div>
+                <span className="eyebrow">
+                  STAGE 02A / DUAL CAMERA INPUT
+                </span>
 
-                  <select
-                    id="primary-camera-select"
-                    value={primaryCameraId}
-                    disabled={status === "running" || status === "starting"}
-                    onChange={(event) =>
-                      setPrimaryCameraId(event.target.value)
-                    }
-                  >
-                    <option value="">Choose primary camera</option>
-
-                    {cameraDevices.map((device, index) => (
-                      <option
-                        key={device.deviceId}
-                        value={device.deviceId}
-                      >
-                        {device.label || `Camera ${index + 1}`}
-                      </option>
-                    ))}
-                  </select>
-
-                  <small>
-                    Active source: {primaryCameraLabel || "Not started"}
-                  </small>
-
-                  <small>
-                    Reported FPS: {primaryReportedFps !== null
-                      ? primaryReportedFps.toFixed(1)
-                      : "--"}
-                  </small>
-
-                  <small>
-                    Select a different camera after stopping the primary stream.
-                  </small>
-                </div>
-
-                {/* Secondary camera selection */}
-                <div className="camera-device-card">
-                  <div className="camera-device-title">
-                    <strong>Camera 2 · Secondary</strong>
-
-                    <span className={`detection-pill ${secondaryStatus === "running" ? "active" : ""
-                      }`}>
-                      {secondaryStatus === "running"
-                        ? "ACTIVE"
-                        : secondaryStatus === "starting"
-                          ? "CONNECTING"
-                          : "OFFLINE"}
-                    </span>
-                  </div>
-
-                  <label htmlFor="secondary-camera-select">
-                    Smartphone camera
-                  </label>
-
-                  <select
-                    id="secondary-camera-select"
-                    value={secondaryCameraId}
-                    disabled={
-                      secondaryStatus === "running" ||
-                      secondaryStatus === "starting"
-                    }
-                    onChange={(event) =>
-                      setSecondaryCameraId(event.target.value)
-                    }
-                  >
-                    <option value="">Choose secondary camera</option>
-
-                    {cameraDevices.map((device, index) => (
-                      <option
-                        key={device.deviceId}
-                        value={device.deviceId}
-                      >
-                        {device.label || `Camera ${index + 1}`}
-                      </option>
-                    ))}
-                  </select>
-
-                  <label className="camera-mirror-toggle">
-                    <input
-                      type="checkbox"
-                      checked={secondaryPreviewMirrored}
-                      onChange={(event) =>
-                        setSecondaryPreviewMirrored(event.target.checked)
-                      }
-                    />
-
-                    Mirror phone preview horizontally
-                  </label>
-
-                  <small>
-                    Display correction only. Does not modify raw stereo input frames.
-                  </small>
-
-                  <small>
-                    Active source: {secondaryCameraLabel || "Not started"}
-                  </small>
-
-                  <div className="camera-device-controls">
-                    <button
-                      type="button"
-                      className="primary-button"
-                      onClick={() => void startSecondaryCamera()}
-                      disabled={
-                        secondaryStatus === "starting" ||
-                        secondaryStatus === "running" ||
-                        !secondaryCameraId ||
-                        secondaryCameraId === primaryCameraId ||
-                        secondaryCameraId === primaryActiveDeviceId
-                      }
-                    >
-                      {secondaryStatus === "starting"
-                        ? "Connecting..."
-                        : "Start phone camera"}
-                    </button>
-
-                    <button
-                      type="button"
-                      className="secondary-button"
-                      onClick={stopSecondaryCamera}
-                      disabled={secondaryStatus !== "running"}
-                    >
-                      Stop
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              {/* Secondary stream diagnostics */}
-              <div className="secondary-metrics-grid">
-                <Metric
-                  label="Phone Resolution"
-                  value={
-                    secondaryMetrics.width > 0
-                      ? `${secondaryMetrics.width} × ${secondaryMetrics.height}`
-                      : "--"
-                  }
-                  description="Actual video dimensions"
-                />
-
-                <Metric
-                  label="Reported FPS"
-                  value={
-                    secondaryMetrics.reportedFps !== null
-                      ? secondaryMetrics.reportedFps.toFixed(1)
-                      : "--"
-                  }
-                  description="Camera track setting"
-                />
-
-                <Metric
-                  label="Observed FPS"
-                  value={secondaryMetrics.observedFps.toFixed(1)}
-                  description="Browser video frame updates"
-                />
-
-                <Metric
-                  label="Frame Arrival Gap"
-                  value={
-                    secondaryMetrics.frameArrivalGapMs !== null
-                      ? `${secondaryMetrics.frameArrivalGapMs.toFixed(1)} ms`
-                      : "--"
-                  }
-                  description="Approximate browser update-time difference"
-                />
-                <Metric
-                  label="Secondary Hand"
-                  value={secondaryHandDetected ? "Detected" : "Not detected"}
-                  description="MediaPipe detection on Camera 2"
-                />
-
-                <Metric
-                  label="Secondary Inference FPS"
-                  value={secondaryMetrics.inferenceFps.toFixed(1)}
-                  description={`MediaPipe ${secondaryDelegate ?? "Not initialized"}`}
-                />
-              </div>
-
-              <div className="technical-note">
-                <strong>Synchronization status</strong>
+                <h3>Camera Configuration</h3>
 
                 <p>
-                  Both cameras are currently streamed independently.
-                  Frame arrival timing is only a browser-side diagnostic;
-                  it does not represent the actual difference between
-                  camera exposure timestamps. Stereo synchronization
-                  and triangulation will be implemented in the next stage.
-                </p>
-              </div>
-            </section>
-
-
-            <section className="calibration-panel stereo-calibration-panel">
-              <div className="calibration-heading">
-                <div>
-                  <span className="eyebrow">STAGE 02C / STEREO CALIBRATION</span>
-
-                  <h3>Capture Stereo Calibration Pairs</h3>
-
-                  <p>
-                    Capture the same stationary checkerboard position
-                    through both cameras. Images are saved locally as
-                    unmirrored PNG files.
-                  </p>
-                </div>
-
-                <span className={`detection-pill ${stereoFolderName ? "active" : ""
-                  }`}>
-                  {stereoFolderName ? "FOLDER READY" : "NOT CONFIGURED"}
-                </span>
-              </div>
-
-              <div className="stereo-board-settings">
-                <div className="calibration-field">
-                  <label htmlFor="board-columns">
-                    Inner corner columns
-                  </label>
-
-                  <input
-                    id="board-columns"
-                    type="number"
-                    min="3"
-                    max="20"
-                    value={stereoBoardColumns}
-                    disabled={stereoPairCount > 0}
-                    onChange={(event) =>
-                      setStereoBoardColumns(
-                        Math.max(3, Math.min(20, Number(event.target.value) || 9))
-                      )
-                    }
-                  />
-                </div>
-
-                <div className="calibration-field">
-                  <label htmlFor="board-rows">
-                    Inner corner rows
-                  </label>
-
-                  <input
-                    id="board-rows"
-                    type="number"
-                    min="3"
-                    max="20"
-                    value={stereoBoardRows}
-                    disabled={stereoPairCount > 0}
-                    onChange={(event) =>
-                      setStereoBoardRows(
-                        Math.max(3, Math.min(20, Number(event.target.value) || 6))
-                      )
-                    }
-                  />
-                </div>
-
-                <div className="calibration-field">
-                  <label htmlFor="board-square-size">
-                    Square size (mm)
-                  </label>
-
-                  <input
-                    id="board-square-size"
-                    type="number"
-                    min="5"
-                    max="100"
-                    step="0.5"
-                    value={stereoSquareSizeMm}
-                    disabled={stereoPairCount > 0}
-                    onChange={(event) =>
-                      setStereoSquareSizeMm(
-                        Math.max(5, Math.min(100, Number(event.target.value) || 25))
-                      )
-                    }
-                  />
-                </div>
-              </div>
-
-              <div className="stereo-capture-actions">
-                <button
-                  type="button"
-                  className="secondary-button"
-                  onClick={downloadStereoCheckerboard}
-                >
-                  Download checkerboard
-                </button>
-
-                <button
-                  type="button"
-                  className="secondary-button"
-                  onClick={() => void selectStereoCaptureFolder()}
-                >
-                  Choose output folder
-                </button>
-              </div>
-
-              <div className="stereo-pair-status">
-                <div>
-                  <span className="eyebrow">CAPTURED IMAGE PAIRS</span>
-                  <strong className="metric-value">
-                    {stereoPairCount}
-                  </strong>
-                  <small className="calibration-status-message">
-                    Recommended: 15–25 diverse pairs
-                  </small>
-                </div>
-
-                <button
-                  type="button"
-                  className="primary-button"
-                  onClick={() => void captureStereoCalibrationPair()}
-                  disabled={
-                    stereoCaptureBusy ||
-                    status !== "running" ||
-                    secondaryStatus !== "running" ||
-                    !stereoFolderName
-                  }
-                >
-                  {stereoCaptureBusy
-                    ? "Saving pair..."
-                    : "Capture stereo pair"}
-                </button>
-              </div>
-
-              <div className="technical-note">
-                <strong>Capture instructions</strong>
-
-                <p>
-                  Hold the checkerboard stationary and make sure all
-                  internal corners are clearly visible in both camera
-                  feeds. Capture one pair, then move and rotate the
-                  board before capturing another. Use different depths,
-                  tilts and positions across the workspace.
+                  Select your laptop webcam and Motorola DroidCam
+                  stream independently.
                 </p>
               </div>
 
-              <p className="calibration-status-message">
-                {stereoFolderName
-                  ? `Saving to: ${stereoFolderName}`
-                  : "Choose an empty output folder first."}
-              </p>
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={() => void refreshCameraDevices()}
+              >
+                Refresh devices
+              </button>
+            </div>
 
-              <p className="calibration-status-message">
-                {stereoCaptureMessage}
-              </p>
-            </section>
+            <div className="camera-device-grid">
 
+              {/* Primary camera selection */}
+              <div className="camera-device-card">
+                <div className="camera-device-title">
+                  <strong>Camera 1 · Primary</strong>
 
-            {/* STAGE 02D: LIVE STEREO RECONSTRUCTION */}
-
-            <section className="stereo-runtime-panel">
-
-              <div className="stereo-runtime-heading">
-                <div>
-                  <span className="eyebrow">
-                    STAGE 02D / STEREO RECONSTRUCTION
+                  <span className={`detection-pill ${status === "running" ? "active" : ""
+                    }`}>
+                    {status === "running" ? "ACTIVE" : "OFFLINE"}
                   </span>
-
-                  <h3>3D Spatial Input</h3>
-
-                  <p>
-                    Choose between your existing monocular tracking
-                    and calibrated dual-camera reconstruction.
-                  </p>
                 </div>
 
-                <span className={`detection-pill ${stereoCalibration ? "active" : ""
-                  }`}>
-                  {stereoCalibration ? "CALIBRATED" : "NOT LOADED"}
-                </span>
-              </div>
-
-              {/* Calibration JSON loader */}
-              <input
-                ref={stereoCalibrationFileInputRef}
-                type="file"
-                accept=".json,application/json"
-                hidden
-                onChange={(event) =>
-                  void handleStereoCalibrationFile(event)
-                }
-              />
-
-              <div className="stereo-calibration-file">
-                <div>
-                  <strong>Stereo Calibration</strong>
-
-                  <small>
-                    {stereoCalibrationFileName ||
-                      "No calibration file selected"}
-                  </small>
-                </div>
-
-                <button
-                  type="button"
-                  className="secondary-button"
-                  onClick={() =>
-                    stereoCalibrationFileInputRef.current?.click()
-                  }
-                >
-                  {stereoCalibration
-                    ? "Replace JSON"
-                    : "Load Calibration JSON"}
-                </button>
-              </div>
-
-              {stereoCalibrationError && (
-                <p className="error-message">
-                  {stereoCalibrationError}
-                </p>
-              )}
-
-              {/* Loaded calibration information */}
-              {stereoCalibration && (
-                <div className="stereo-calibration-summary">
-                  <Metric
-                    label="Stereo Baseline"
-                    value={`${stereoCalibration.baselineMm.toFixed(2)} mm`}
-                    description="Camera separation"
-                  />
-
-                  <Metric
-                    label="Stereo RMS"
-                    value={`${stereoCalibration.stereoRmsPx.toFixed(3)} px`}
-                    description="Calibration reprojection error"
-                  />
-
-                  <Metric
-                    label="Camera 2 Transform"
-                    value={stereoCalibration.camera2ImageTransform}
-                    description="Raw image orientation"
-                  />
-
-                  <Metric
-                    label="Resolution"
-                    value={`${stereoCalibration.imageWidth} × ${stereoCalibration.imageHeight}`}
-                    description="Calibration reference"
-                  />
-                </div>
-              )}
-
-              {/* Tracking source selection */}
-              <div className="stereo-mode-control">
-
-                <label htmlFor="spatial-input-mode">
-                  Active 3D Tracking Source
+                <label htmlFor="primary-camera-select">
+                  Laptop camera
                 </label>
 
                 <select
-                  id="spatial-input-mode"
-                  value={spatialInputMode}
-                  onChange={(event) => {
-                    const mode =
-                      event.target.value as "monocular" | "stereo";
-
-                    setSpatialInputMode(mode);
-
-                    stereoFilterRef.current.reset();
-                    spatialFilterRef.current.reset();
-
-                    lastStereoPairKeyRef.current = "";
-
-                    setStereoSpatialPoint(null);
-                  }}
+                  id="primary-camera-select"
+                  value={primaryCameraId}
+                  disabled={status === "running" || status === "starting"}
+                  onChange={(event) =>
+                    setPrimaryCameraId(event.target.value)
+                  }
                 >
-                  <option value="monocular">
-                    Single Camera · Laptop
-                  </option>
+                  <option value="">Choose primary camera</option>
 
-                  <option value="stereo" disabled>
-                    Dual Camera · Reserved for a later stage
-                  </option>
+                  {cameraDevices.map((device, index) => (
+                    <option
+                      key={device.deviceId}
+                      value={device.deviceId}
+                    >
+                      {device.label || `Camera ${index + 1}`}
+                    </option>
+                  ))}
                 </select>
 
                 <small>
-                  {spatialInputMode === "monocular"
-                    ? "Using the existing monocular depth reconstruction."
-                    : "Using calibrated stereo triangulation."}
+                  Active source: {primaryCameraLabel || "Not started"}
                 </small>
 
+                <small>
+                  Reported FPS: {primaryReportedFps !== null
+                    ? primaryReportedFps.toFixed(1)
+                    : "--"}
+                </small>
+
+                <small>
+                  Select a different camera after stopping the primary stream.
+                </small>
               </div>
 
-              {/* Live reconstruction status */}
-              <div className="stereo-live-status">
+              {/* Secondary camera selection */}
+              <div className="camera-device-card">
+                <div className="camera-device-title">
+                  <strong>Camera 2 · Secondary</strong>
 
-                <div className="stereo-live-status-heading">
-                  <strong>Stereo Diagnostics</strong>
-
-                  <span className={`detection-pill ${stereoSpatialPoint ? "active" : ""
+                  <span className={`detection-pill ${secondaryStatus === "running" ? "active" : ""
                     }`}>
-                    {stereoSpatialPoint
-                      ? "3D POINT VALID"
-                      : "WAITING"}
+                    {secondaryStatus === "running"
+                      ? "ACTIVE"
+                      : secondaryStatus === "starting"
+                        ? "CONNECTING"
+                        : "OFFLINE"}
                   </span>
                 </div>
 
-                <p className="stereo-status-message">
-                  {stereoDiagnostics.status}
-                </p>
+                <label htmlFor="secondary-camera-select">
+                  Smartphone camera
+                </label>
 
-                <div className="stereo-calibration-summary">
+                <select
+                  id="secondary-camera-select"
+                  value={secondaryCameraId}
+                  disabled={
+                    secondaryStatus === "running" ||
+                    secondaryStatus === "starting"
+                  }
+                  onChange={(event) =>
+                    setSecondaryCameraId(event.target.value)
+                  }
+                >
+                  <option value="">Choose secondary camera</option>
 
-                  <Metric
-                    label="Frame Pair Skew"
-                    value={
-                      stereoDiagnostics.pairSkewMs === null
-                        ? "--"
-                        : `${stereoDiagnostics.pairSkewMs.toFixed(1)} ms`
+                  {cameraDevices.map((device, index) => (
+                    <option
+                      key={device.deviceId}
+                      value={device.deviceId}
+                    >
+                      {device.label || `Camera ${index + 1}`}
+                    </option>
+                  ))}
+                </select>
+
+                <label className="camera-mirror-toggle">
+                  <input
+                    type="checkbox"
+                    checked={secondaryPreviewMirrored}
+                    onChange={(event) =>
+                      setSecondaryPreviewMirrored(event.target.checked)
                     }
-                    description="Processing timestamp difference"
                   />
 
-                  <Metric
-                    label="Ray Separation"
-                    value={
-                      stereoDiagnostics.rayGapMm === null
-                        ? "--"
-                        : `${stereoDiagnostics.rayGapMm.toFixed(1)} mm`
+                  Mirror phone preview horizontally
+                </label>
+
+                <small>
+                  Display correction only. Does not modify raw stereo input frames.
+                </small>
+
+                <small>
+                  Active source: {secondaryCameraLabel || "Not started"}
+                </small>
+
+                <div className="camera-device-controls">
+                  <button
+                    type="button"
+                    className="primary-button"
+                    onClick={() => void startSecondaryCamera()}
+                    disabled={
+                      secondaryStatus === "starting" ||
+                      secondaryStatus === "running" ||
+                      !secondaryCameraId ||
+                      secondaryCameraId === primaryCameraId ||
+                      secondaryCameraId === primaryActiveDeviceId
                     }
-                    description="Closest ray-point distance"
-                  />
+                  >
+                    {secondaryStatus === "starting"
+                      ? "Connecting..."
+                      : "Start phone camera"}
+                  </button>
 
-                  <Metric
-                    label="Reprojection Error"
-                    value={
-                      stereoDiagnostics.reprojectionErrorPx === null
-                        ? "--"
-                        : `${stereoDiagnostics.reprojectionErrorPx.toFixed(2)} px`
-                    }
-                    description="Current reconstruction error"
-                  />
-
-                  <Metric
-                    label="Stereo Depth"
-                    value={
-                      stereoDiagnostics.depthCm === null
-                        ? "--"
-                        : `${stereoDiagnostics.depthCm.toFixed(1)} cm`
-                    }
-                    description="Camera-relative depth"
-                  />
-
-                </div>
-              </div>
-
-              <div className="technical-note">
-                <strong>Tracking information</strong>
-
-                <p>
-                  Stereo mode requires both cameras to detect the same
-                  hand. Frame pairing uses browser processing timestamps,
-                  not hardware-synchronized camera exposure timestamps.
-                  Begin testing with slow hand movements.
-                </p>
-              </div>
-
-            </section>
-
-
-
-            <div className="diagnostics-panel">
-              <div className="panel-heading">
-                <div>
-                  <span className="eyebrow">TRACKING OUTPUT</span>
-                  <h3>Depth Diagnostics</h3>
-                </div>
-
-                <span className={`detection-pill ${debug.detected ? "active" : ""}`}>
-                  {debug.detected ? "HAND DETECTED" : "NO HAND"}
-                </span>
-              </div>
-
-              <div className="metrics-grid">
-                <Metric
-                  label="Inference FPS"
-                  value={format(debug.fps, 1)}
-                  description="Hand detection frequency"
-                />
-
-                <Metric
-                  label="Palm Width"
-                  value={format(debug.palmWidth)}
-                  description="Pixels between palm landmarks"
-                />
-
-                <Metric
-                  label="Index X"
-                  value={format(debug.x, 3)}
-                  description="Normalized image coordinate"
-                />
-
-                <Metric
-                  label="Index Y"
-                  value={format(debug.y, 3)}
-                  description="Normalized image coordinate"
-                />
-
-                <Metric
-                  label="Raw Depth"
-                  value={
-                    debug.rawDepth === null
-                      ? "--"
-                      : `${format(debug.rawDepth, 1)} cm`
-                  }
-                  description="Unfiltered estimate"
-                />
-
-                <Metric
-                  label="Filtered Depth"
-                  value={
-                    debug.filteredDepth === null
-                      ? "--"
-                      : `${format(debug.filteredDepth, 1)} cm`
-                  }
-                  description="Smoothed camera-relative estimate"
-                />
-
-                <Metric
-                  label="Image Z"
-                  value={format(debug.imageZ, 3)}
-                  description="Relative landmark depth"
-                />
-
-                <Metric
-                  label="Hand-relative Z"
-                  value={format(debug.worldZ, 3)}
-                  description="Hand-centred depth in metres"
-                />
-
-                <Metric
-                  label="Background Difference"
-                  value={
-                    debug.backgroundDifference === null
-                      ? "--"
-                      : `${format(debug.backgroundDifference, 1)}%`
-                  }
-                  description="Changed pixels vs. empty scene"
-                />
-
-                <Metric
-                  label="Calibration Error"
-                  value={
-                    calibration
-                      ? `${format(calibration.meanAbsolutePercentError, 1)}%`
-                      : "--"
-                  }
-                  description={`Quality: ${qualityLabel}`}
-                />
-
-
-                <Metric
-                  label="Palm Pose Confidence"
-                  value={
-                    debug.palmPoseConfidence === null
-                      ? "--"
-                      : `${(debug.palmPoseConfidence * 100).toFixed(0)}%`
-                  }
-                  description="Similarity to calibrated palm orientation"
-                />
-
-                <Metric
-                  label="Depth Model"
-                  value={
-                    calibration?.scaleAreaPxCm !== undefined
-                      ? "Width + Length"
-                      : "Width Only"
-                  }
-                  description="Active monocular depth algorithm"
-                />
-
-                <Metric
-                  label="Fingertip Depth"
-                  value={
-                    debug.tipDepthCm === null
-                      ? "--"
-                      : `${format(debug.tipDepthCm, 1)} cm`
-                  }
-                  description="Camera-relative palm depth used for projection"
-                />
-              </div>
-
-              <div className="technical-note">
-                <strong>
-                  {backgroundBoundaryWarning
-                    ? "Depth boundary warning"
-                    : "Depth measurement status"}
-                </strong>
-
-                <p>
-                  {backgroundBoundaryWarning
-                    ? "The estimated hand distance is approaching the configured background plane. Check the calibration and physical workspace."
-                    : calibration
-                      ? "Camera-relative depth estimation is active. Keep your palm facing the camera for consistent measurements."
-                      : "Complete all three calibration positions to enable camera-relative depth estimation."}
-                </p>
-              </div>
-
-              <div className="pipeline-card">
-                <span className="eyebrow">LIVE MEASUREMENTS</span>
-
-                <div className="pipeline-step">
-                  <span className={`pipeline-indicator ${debug.detected ? "active" : ""}`} />
-                  Hand detection
-                  <span>{debug.detected ? "Active" : "Waiting"}</span>
-                </div>
-
-                <div className="pipeline-step">
-                  <span className={`pipeline-indicator ${backgroundCaptured ? "active" : ""}`} />
-                  Background reference
-                  <span>{backgroundCaptured ? "Captured" : "Not captured"}</span>
-                </div>
-
-                <div className="pipeline-step">
-                  <span className={`pipeline-indicator ${calibration ? "active" : ""}`} />
-                  Monocular depth
-                  <span>{calibration ? "Calibrated" : "Pending"}</span>
+                  <button
+                    type="button"
+                    className="secondary-button"
+                    onClick={stopSecondaryCamera}
+                    disabled={secondaryStatus !== "running"}
+                  >
+                    Stop
+                  </button>
                 </div>
               </div>
             </div>
 
-            <section className="calibration-panel">
-              <div className="calibration-heading">
-                <div>
-                  <span className="eyebrow">SPATIAL CONFIGURATION</span>
-                  <h3>Camera Projection Settings</h3>
-                  <p>
-                    Configure the approximate horizontal field of view
-                    used to convert image coordinates into 3D positions.
-                  </p>
-                </div>
-              </div>
+            {/* Secondary stream diagnostics */}
+            <div className="secondary-metrics-grid">
+              <Metric
+                label="Phone Resolution"
+                value={
+                  secondaryMetrics.width > 0
+                    ? `${secondaryMetrics.width} × ${secondaryMetrics.height}`
+                    : "--"
+                }
+                description="Actual video dimensions"
+              />
+
+              <Metric
+                label="Reported FPS"
+                value={
+                  secondaryMetrics.reportedFps !== null
+                    ? secondaryMetrics.reportedFps.toFixed(1)
+                    : "--"
+                }
+                description="Camera track setting"
+              />
+
+              <Metric
+                label="Observed FPS"
+                value={secondaryMetrics.observedFps.toFixed(1)}
+                description="Browser video frame updates"
+              />
+
+              <Metric
+                label="Frame Arrival Gap"
+                value={
+                  secondaryMetrics.frameArrivalGapMs !== null
+                    ? `${secondaryMetrics.frameArrivalGapMs.toFixed(1)} ms`
+                    : "--"
+                }
+                description="Approximate browser update-time difference"
+              />
+              <Metric
+                label="Secondary Hand"
+                value={secondaryHandDetected ? "Detected" : "Not detected"}
+                description="MediaPipe detection on Camera 2"
+              />
+
+              <Metric
+                label="Secondary Inference FPS"
+                value={secondaryMetrics.inferenceFps.toFixed(1)}
+                description={`MediaPipe ${secondaryDelegate ?? "Not initialized"}`}
+              />
+            </div>
+
+            <div className="technical-note">
+              <strong>Synchronization status</strong>
+
+              <p>
+                Both cameras are currently streamed independently.
+                Frame arrival timing is only a browser-side diagnostic;
+                it does not represent the actual difference between
+                camera exposure timestamps. Stereo synchronization
+                and triangulation will be implemented in the next stage.
+              </p>
+            </div>
+          </section>
 
 
-              <div className="calibration-field">
-                <label htmlFor="physical-palm-span">
-                  Physical palm landmark span (cm)
-                </label>
+          <section className="calibration-panel stereo-calibration-panel">
+            <div className="calibration-heading">
+              <div>
+                <span className="eyebrow">STAGE 02C / STEREO CALIBRATION</span>
 
-                <input
-                  id="physical-palm-span"
-                  type="number"
-                  min="3"
-                  max="15"
-                  step="0.1"
-                  value={physicalPalmSpanCm}
-                  onChange={(event) => {
-                    const value = event.target.value;
-
-                    setPhysicalPalmSpanCm(value);
-
-                    if (value.trim()) {
-                      localStorage.setItem(
-                        PALM_SPAN_STORAGE_KEY,
-                        value
-                      );
-                    } else {
-                      localStorage.removeItem(
-                        PALM_SPAN_STORAGE_KEY
-                      );
-                    }
-                  }}
-                  placeholder="Measure between landmarks 5 and 17"
-                />
-
-                <small>
-                  Measure the distance between the centres of the index
-                  MCP and pinky MCP joints. Do not measure the entire hand.
-                </small>
-
-                <small>
-                  {calibratedFocalLengthPx !== null
-                    ? `Calibrated focal length: ${calibratedFocalLengthPx.toFixed(1)} pixels`
-                    : "Using the approximate FOV setting until physical span is entered."}
-                </small>
-              </div>
-
-
-              <div className="calibration-field">
-                <label htmlFor="camera-fov">
-                  Estimated horizontal FOV (degrees)
-                </label>
-
-                <input
-                  id="camera-fov"
-                  type="number"
-                  min="30"
-                  max="110"
-                  step="1"
-                  value={horizontalFovDeg}
-                  onChange={(event) => {
-                    const value = Number(event.target.value);
-
-                    if (
-                      Number.isFinite(value) &&
-                      value >= 30 &&
-                      value <= 110
-                    ) {
-                      setHorizontalFovDeg(value);
-                    }
-                  }}
-                />
-
-                <small>
-                  Initial estimate: 65° is approximate, not measured for this
-                  camera. This affects lateral and vertical spatial scaling,
-                  not the calibrated depth estimate.
-                </small>
-              </div>
-            </section>
-
-
-
-            <section className="calibration-panel">
-              <div className="calibration-heading">
-                <div>
-                  <span className="eyebrow">CALIBRATION STEP 01</span>
-                  <h3>Map Your Workspace Background</h3>
-
-                  <p>
-                    Keep your camera fixed. Move yourself and your hands out
-                    of the camera view before capturing the empty background.
-                  </p>
-                </div>
-
-                <span className={`detection-pill ${backgroundCaptured ? "active" : ""}`}>
-                  {backgroundCaptured ? "REFERENCE SAVED" : "NOT MAPPED"}
-                </span>
-              </div>
-
-              <div className="background-row">
-                <div className="calibration-field">
-                  <label htmlFor="background-distance">
-                    Camera-to-background distance (cm)
-                  </label>
-
-                  <input
-                    id="background-distance"
-                    type="number"
-                    min="10"
-                    max="500"
-                    value={backgroundDistance}
-                    onChange={(event) => saveBackgroundDistance(event.target.value)}
-                    placeholder="Example: 150"
-                  />
-
-                  <small>
-                    Measure from the camera lens to the background wall or reference plane.
-                  </small>
-                </div>
-
-                <div className="background-actions">
-                  <button
-                    className="primary-button"
-                    onClick={captureBackground}
-                    disabled={status !== "running"}
-                  >
-                    Capture empty background
-                  </button>
-
-                  <span className="calibration-hint">
-                    {backgroundCaptured
-                      ? "Reference captured for this camera session."
-                      : "Start the camera first."}
-                  </span>
-                </div>
-              </div>
-
-              <div className="technical-note">
-                <strong>Background reference explanation</strong>
+                <h3>Capture Stereo Calibration Pairs</h3>
 
                 <p>
-                  The system compares the current image against the captured
-                  empty scene to measure foreground changes. Background distance
-                  defines the far workspace boundary. Neither measurement alone
-                  provides hand depth; that comes from the measured hand-scale
-                  calibration below.
+                  Capture the same stationary checkerboard position
+                  through both cameras. Images are saved locally as
+                  unmirrored PNG files.
                 </p>
               </div>
-            </section>
 
-            <section className="calibration-panel">
-              <div className="calibration-heading">
-                <div>
-                  <span className="eyebrow">CALIBRATION STEP 02</span>
-                  <h3>Three-Point Hand Depth Calibration</h3>
+              <span className={`detection-pill ${stereoFolderName ? "active" : ""
+                }`}>
+                {stereoFolderName ? "FOLDER READY" : "NOT CONFIGURED"}
+              </span>
+            </div>
 
-                  <p>
-                    Measure from the camera lens to the centre of your palm.
-                    Keep your palm facing directly towards the camera, with
-                    fingers spread naturally and wrist straight at all three positions.
-                  </p>
-                </div>
+            <div className="stereo-board-settings">
+              <div className="calibration-field">
+                <label htmlFor="board-columns">
+                  Inner corner columns
+                </label>
 
-                <span className={`detection-pill ${calibration ? "active" : ""}`}>
-                  {samples.length}/3 POSITIONS
+                <input
+                  id="board-columns"
+                  type="number"
+                  min="3"
+                  max="20"
+                  value={stereoBoardColumns}
+                  disabled={stereoPairCount > 0}
+                  onChange={(event) =>
+                    setStereoBoardColumns(
+                      Math.max(3, Math.min(20, Number(event.target.value) || 9))
+                    )
+                  }
+                />
+              </div>
+
+              <div className="calibration-field">
+                <label htmlFor="board-rows">
+                  Inner corner rows
+                </label>
+
+                <input
+                  id="board-rows"
+                  type="number"
+                  min="3"
+                  max="20"
+                  value={stereoBoardRows}
+                  disabled={stereoPairCount > 0}
+                  onChange={(event) =>
+                    setStereoBoardRows(
+                      Math.max(3, Math.min(20, Number(event.target.value) || 6))
+                    )
+                  }
+                />
+              </div>
+
+              <div className="calibration-field">
+                <label htmlFor="board-square-size">
+                  Square size (mm)
+                </label>
+
+                <input
+                  id="board-square-size"
+                  type="number"
+                  min="5"
+                  max="100"
+                  step="0.5"
+                  value={stereoSquareSizeMm}
+                  disabled={stereoPairCount > 0}
+                  onChange={(event) =>
+                    setStereoSquareSizeMm(
+                      Math.max(5, Math.min(100, Number(event.target.value) || 25))
+                    )
+                  }
+                />
+              </div>
+            </div>
+
+            <div className="stereo-capture-actions">
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={downloadStereoCheckerboard}
+              >
+                Download checkerboard
+              </button>
+
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={() => void selectStereoCaptureFolder()}
+              >
+                Choose output folder
+              </button>
+            </div>
+
+            <div className="stereo-pair-status">
+              <div>
+                <span className="eyebrow">CAPTURED IMAGE PAIRS</span>
+                <strong className="metric-value">
+                  {stereoPairCount}
+                </strong>
+                <small className="calibration-status-message">
+                  Recommended: 15–25 diverse pairs
+                </small>
+              </div>
+
+              <button
+                type="button"
+                className="primary-button"
+                onClick={() => void captureStereoCalibrationPair()}
+                disabled={
+                  stereoCaptureBusy ||
+                  status !== "running" ||
+                  secondaryStatus !== "running" ||
+                  !stereoFolderName
+                }
+              >
+                {stereoCaptureBusy
+                  ? "Saving pair..."
+                  : "Capture stereo pair"}
+              </button>
+            </div>
+
+            <div className="technical-note">
+              <strong>Capture instructions</strong>
+
+              <p>
+                Hold the checkerboard stationary and make sure all
+                internal corners are clearly visible in both camera
+                feeds. Capture one pair, then move and rotate the
+                board before capturing another. Use different depths,
+                tilts and positions across the workspace.
+              </p>
+            </div>
+
+            <p className="calibration-status-message">
+              {stereoFolderName
+                ? `Saving to: ${stereoFolderName}`
+                : "Choose an empty output folder first."}
+            </p>
+
+            <p className="calibration-status-message">
+              {stereoCaptureMessage}
+            </p>
+          </section>
+
+
+          {/* STAGE 02D: LIVE STEREO RECONSTRUCTION */}
+
+          <section className="stereo-runtime-panel">
+
+            <div className="stereo-runtime-heading">
+              <div>
+                <span className="eyebrow">
+                  STAGE 02D / STEREO RECONSTRUCTION
+                </span>
+
+                <h3>3D Spatial Input</h3>
+
+                <p>
+                  Choose between your existing monocular tracking
+                  and calibrated dual-camera reconstruction.
+                </p>
+              </div>
+
+              <span className={`detection-pill ${stereoCalibration ? "active" : ""
+                }`}>
+                {stereoCalibration ? "CALIBRATED" : "NOT LOADED"}
+              </span>
+            </div>
+
+            {/* Calibration JSON loader */}
+            <input
+              ref={stereoCalibrationFileInputRef}
+              type="file"
+              accept=".json,application/json"
+              hidden
+              onChange={(event) =>
+                void handleStereoCalibrationFile(event)
+              }
+            />
+
+            <div className="stereo-calibration-file">
+              <div>
+                <strong>Stereo Calibration</strong>
+
+                <small>
+                  {stereoCalibrationFileName ||
+                    "No calibration file selected"}
+                </small>
+              </div>
+
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={() =>
+                  stereoCalibrationFileInputRef.current?.click()
+                }
+              >
+                {stereoCalibration
+                  ? "Replace JSON"
+                  : "Load Calibration JSON"}
+              </button>
+            </div>
+
+            {stereoCalibrationError && (
+              <p className="error-message">
+                {stereoCalibrationError}
+              </p>
+            )}
+
+            {/* Loaded calibration information */}
+            {stereoCalibration && (
+              <div className="stereo-calibration-summary">
+                <Metric
+                  label="Stereo Baseline"
+                  value={`${stereoCalibration.baselineMm.toFixed(2)} mm`}
+                  description="Camera separation"
+                />
+
+                <Metric
+                  label="Stereo RMS"
+                  value={`${stereoCalibration.stereoRmsPx.toFixed(3)} px`}
+                  description="Calibration reprojection error"
+                />
+
+                <Metric
+                  label="Camera 2 Transform"
+                  value={stereoCalibration.camera2ImageTransform}
+                  description="Raw image orientation"
+                />
+
+                <Metric
+                  label="Resolution"
+                  value={`${stereoCalibration.imageWidth} × ${stereoCalibration.imageHeight}`}
+                  description="Calibration reference"
+                />
+              </div>
+            )}
+
+            {/* Tracking source selection */}
+            <div className="stereo-mode-control">
+
+              <label htmlFor="spatial-input-mode">
+                Active 3D Tracking Source
+              </label>
+
+              <select
+                id="spatial-input-mode"
+                value={spatialInputMode}
+                onChange={(event) => {
+                  const mode =
+                    event.target.value as "monocular" | "stereo";
+
+                  setSpatialInputMode(mode);
+
+                  stereoFilterRef.current.reset();
+                  spatialFilterRef.current.reset();
+
+                  lastStereoPairKeyRef.current = "";
+
+                  setStereoSpatialPoint(null);
+                }}
+              >
+                <option value="monocular">
+                  Single Camera · Laptop
+                </option>
+
+                <option value="stereo" disabled>
+                  Dual Camera · Reserved for a later stage
+                </option>
+              </select>
+
+              <small>
+                {spatialInputMode === "monocular"
+                  ? "Using the existing monocular depth reconstruction."
+                  : "Using calibrated stereo triangulation."}
+              </small>
+
+            </div>
+
+            {/* Live reconstruction status */}
+            <div className="stereo-live-status">
+
+              <div className="stereo-live-status-heading">
+                <strong>Stereo Diagnostics</strong>
+
+                <span className={`detection-pill ${stereoSpatialPoint ? "active" : ""
+                  }`}>
+                  {stereoSpatialPoint
+                    ? "3D POINT VALID"
+                    : "WAITING"}
                 </span>
               </div>
 
-              <div className="calibration-grid">
-                {SAMPLE_DEFINITIONS.map((definition) => {
-                  const saved = samples.find(
-                    (sample) => sample.id === definition.id
-                  );
+              <p className="stereo-status-message">
+                {stereoDiagnostics.status}
+              </p>
 
-                  return (
-                    <div className="calibration-card" key={definition.id}>
-                      <div className="calibration-card-heading">
-                        <strong>{definition.label}</strong>
+              <div className="stereo-calibration-summary">
 
-                        <span className={saved ? "sample-complete" : ""}>
-                          {saved ? "Captured" : "Pending"}
-                        </span>
-                      </div>
+                <Metric
+                  label="Frame Pair Skew"
+                  value={
+                    stereoDiagnostics.pairSkewMs === null
+                      ? "--"
+                      : `${stereoDiagnostics.pairSkewMs.toFixed(1)} ms`
+                  }
+                  description="Processing timestamp difference"
+                />
 
-                      <label htmlFor={`distance-${definition.id}`}>
-                        Measured distance (cm)
-                      </label>
+                <Metric
+                  label="Ray Separation"
+                  value={
+                    stereoDiagnostics.rayGapMm === null
+                      ? "--"
+                      : `${stereoDiagnostics.rayGapMm.toFixed(1)} mm`
+                  }
+                  description="Closest ray-point distance"
+                />
 
-                      <input
-                        id={`distance-${definition.id}`}
-                        type="number"
-                        min="10"
-                        max="300"
-                        value={sampleDistances[definition.id]}
-                        onChange={(event) =>
-                          updateSampleDistance(
-                            definition.id,
-                            event.target.value
-                          )
-                        }
-                      />
+                <Metric
+                  label="Reprojection Error"
+                  value={
+                    stereoDiagnostics.reprojectionErrorPx === null
+                      ? "--"
+                      : `${stereoDiagnostics.reprojectionErrorPx.toFixed(2)} px`
+                  }
+                  description="Current reconstruction error"
+                />
 
-                      <div className="sample-measurement">
-                        <span>Recorded palm width</span>
+                <Metric
+                  label="Stereo Depth"
+                  value={
+                    stereoDiagnostics.depthCm === null
+                      ? "--"
+                      : `${stereoDiagnostics.depthCm.toFixed(1)} cm`
+                  }
+                  description="Camera-relative depth"
+                />
 
-                        <strong>
-                          {saved
-                            ? `${saved.palmWidthPx.toFixed(1)} px`
-                            : "--"}
-                        </strong>
-                      </div>
-                      <div className="sample-measurement">
-                        <span>Recorded palm length</span>
+              </div>
+            </div>
 
-                        <strong>
-                          {saved?.palmLengthPx
-                            ? `${saved.palmLengthPx.toFixed(1)} px`
-                            : "Not captured"}
-                        </strong>
-                      </div>
+            <div className="technical-note">
+              <strong>Tracking information</strong>
 
-                      <button
-                        className="secondary-button sample-button"
-                        onClick={() =>
-                          captureCalibrationSample(definition.id)
-                        }
-                        disabled={status !== "running" || !debug.detected}
-                      >
-                        {saved ? "Recapture position" : "Capture position"}
-                      </button>
-                    </div>
-                  );
-                })}
+              <p>
+                Stereo mode requires both cameras to detect the same
+                hand. Frame pairing uses browser processing timestamps,
+                not hardware-synchronized camera exposure timestamps.
+                Begin testing with slow hand movements.
+              </p>
+            </div>
+
+          </section>
+
+
+
+          <div className="diagnostics-panel">
+            <div className="panel-heading">
+              <div>
+                <span className="eyebrow">TRACKING OUTPUT</span>
+                <h3>Depth Diagnostics</h3>
               </div>
 
-              <div className="calibration-result">
-                <div>
-                  <span className="eyebrow">CALIBRATION RESULT</span>
+              <span className={`detection-pill ${debug.detected ? "active" : ""}`}>
+                {debug.detected ? "HAND DETECTED" : "NO HAND"}
+              </span>
+            </div>
 
-                  <h3>
-                    {calibration
-                      ? `Calibration ${calibration.quality}`
-                      : "Awaiting three measurements"}
-                  </h3>
+            <div className="metrics-grid">
+              <Metric
+                label="Inference FPS"
+                value={format(debug.fps, 1)}
+                description="Hand detection frequency"
+              />
 
-                  <p>{calibrationMessage}</p>
+              <Metric
+                label="Palm Width"
+                value={format(debug.palmWidth)}
+                description="Pixels between palm landmarks"
+              />
 
-                  {calibration && (
-                    <p>
-                      Calibration error:{" "}
-                      {calibration.meanAbsolutePercentError.toFixed(2)}%
-                    </p>
-                  )}
-                </div>
+              <Metric
+                label="Index X"
+                value={format(debug.x, 3)}
+                description="Normalized image coordinate"
+              />
 
-                <button
-                  className="secondary-button"
-                  onClick={resetCalibration}
-                  disabled={samples.length === 0}
-                >
-                  Reset calibration
-                </button>
+              <Metric
+                label="Index Y"
+                value={format(debug.y, 3)}
+                description="Normalized image coordinate"
+              />
+
+              <Metric
+                label="Raw Depth"
+                value={
+                  debug.rawDepth === null
+                    ? "--"
+                    : `${format(debug.rawDepth, 1)} cm`
+                }
+                description="Unfiltered estimate"
+              />
+
+              <Metric
+                label="Filtered Depth"
+                value={
+                  debug.filteredDepth === null
+                    ? "--"
+                    : `${format(debug.filteredDepth, 1)} cm`
+                }
+                description="Smoothed camera-relative estimate"
+              />
+
+              <Metric
+                label="Image Z"
+                value={format(debug.imageZ, 3)}
+                description="Relative landmark depth"
+              />
+
+              <Metric
+                label="Hand-relative Z"
+                value={format(debug.worldZ, 3)}
+                description="Hand-centred depth in metres"
+              />
+
+              <Metric
+                label="Background Difference"
+                value={
+                  debug.backgroundDifference === null
+                    ? "--"
+                    : `${format(debug.backgroundDifference, 1)}%`
+                }
+                description="Changed pixels vs. empty scene"
+              />
+
+              <Metric
+                label="Calibration Error"
+                value={
+                  calibration
+                    ? `${format(calibration.meanAbsolutePercentError, 1)}%`
+                    : "--"
+                }
+                description={`Quality: ${qualityLabel}`}
+              />
+
+
+              <Metric
+                label="Palm Pose Confidence"
+                value={
+                  debug.palmPoseConfidence === null
+                    ? "--"
+                    : `${(debug.palmPoseConfidence * 100).toFixed(0)}%`
+                }
+                description="Similarity to calibrated palm orientation"
+              />
+
+              <Metric
+                label="Depth Model"
+                value={
+                  calibration?.scaleAreaPxCm !== undefined
+                    ? "Width + Length"
+                    : "Width Only"
+                }
+                description="Active monocular depth algorithm"
+              />
+
+              <Metric
+                label="Fingertip Depth"
+                value={
+                  debug.tipDepthCm === null
+                    ? "--"
+                    : `${format(debug.tipDepthCm, 1)} cm`
+                }
+                description="Camera-relative palm depth used for projection"
+              />
+            </div>
+
+            <div className="technical-note">
+              <strong>
+                {backgroundBoundaryWarning
+                  ? "Depth boundary warning"
+                  : "Depth measurement status"}
+              </strong>
+
+              <p>
+                {backgroundBoundaryWarning
+                  ? "The estimated hand distance is approaching the configured background plane. Check the calibration and physical workspace."
+                  : calibration
+                    ? "Camera-relative depth estimation is active. Keep your palm facing the camera for consistent measurements."
+                    : "Complete all three calibration positions to enable camera-relative depth estimation."}
+              </p>
+            </div>
+
+            <div className="pipeline-card">
+              <span className="eyebrow">LIVE MEASUREMENTS</span>
+
+              <div className="pipeline-step">
+                <span className={`pipeline-indicator ${debug.detected ? "active" : ""}`} />
+                Hand detection
+                <span>{debug.detected ? "Active" : "Waiting"}</span>
               </div>
 
-              {backgroundCaptured &&
-                validBackgroundDistance !== null &&
-                samples.length === 3 &&
-                samples.some(
-                  (sample) => sample.distanceCm >= validBackgroundDistance
-                ) && (
-                  <div className="technical-note">
-                    <strong>Check your workspace measurements</strong>
+              <div className="pipeline-step">
+                <span className={`pipeline-indicator ${backgroundCaptured ? "active" : ""}`} />
+                Background reference
+                <span>{backgroundCaptured ? "Captured" : "Not captured"}</span>
+              </div>
 
-                    <p>
-                      One of the calibration distances reaches or exceeds
-                      the background distance. Make sure all calibration
-                      positions are in front of the background plane.
-                    </p>
-                  </div>
-                )}
-            </section>
+              <div className="pipeline-step">
+                <span className={`pipeline-indicator ${calibration ? "active" : ""}`} />
+                Monocular depth
+                <span>{calibration ? "Calibrated" : "Pending"}</span>
+              </div>
+            </div>
           </div>
-        </aside>
-      </section>
-    </main>
-  );
+
+          <section className="calibration-panel">
+            <div className="calibration-heading">
+              <div>
+                <span className="eyebrow">SPATIAL CONFIGURATION</span>
+                <h3>Camera Projection Settings</h3>
+                <p>
+                  Configure the approximate horizontal field of view
+                  used to convert image coordinates into 3D positions.
+                </p>
+              </div>
+            </div>
+
+
+            <div className="calibration-field">
+              <label htmlFor="physical-palm-span">
+                Physical palm landmark span (cm)
+              </label>
+
+              <input
+                id="physical-palm-span"
+                type="number"
+                min="3"
+                max="15"
+                step="0.1"
+                value={physicalPalmSpanCm}
+                onChange={(event) => {
+                  const value = event.target.value;
+
+                  setPhysicalPalmSpanCm(value);
+
+                  if (value.trim()) {
+                    localStorage.setItem(
+                      PALM_SPAN_STORAGE_KEY,
+                      value
+                    );
+                  } else {
+                    localStorage.removeItem(
+                      PALM_SPAN_STORAGE_KEY
+                    );
+                  }
+                }}
+                placeholder="Measure between landmarks 5 and 17"
+              />
+
+              <small>
+                Measure the distance between the centres of the index
+                MCP and pinky MCP joints. Do not measure the entire hand.
+              </small>
+
+              <small>
+                {calibratedFocalLengthPx !== null
+                  ? `Calibrated focal length: ${calibratedFocalLengthPx.toFixed(1)} pixels`
+                  : "Using the approximate FOV setting until physical span is entered."}
+              </small>
+            </div>
+
+
+            <div className="calibration-field">
+              <label htmlFor="camera-fov">
+                Estimated horizontal FOV (degrees)
+              </label>
+
+              <input
+                id="camera-fov"
+                type="number"
+                min="30"
+                max="110"
+                step="1"
+                value={horizontalFovDeg}
+                onChange={(event) => {
+                  const value = Number(event.target.value);
+
+                  if (
+                    Number.isFinite(value) &&
+                    value >= 30 &&
+                    value <= 110
+                  ) {
+                    setHorizontalFovDeg(value);
+                  }
+                }}
+              />
+
+              <small>
+                Initial estimate: 65° is approximate, not measured for this
+                camera. This affects lateral and vertical spatial scaling,
+                not the calibrated depth estimate.
+              </small>
+            </div>
+          </section>
+
+
+
+          <section className="calibration-panel">
+            <div className="calibration-heading">
+              <div>
+                <span className="eyebrow">CALIBRATION STEP 01</span>
+                <h3>Map Your Workspace Background</h3>
+
+                <p>
+                  Keep your camera fixed. Move yourself and your hands out
+                  of the camera view before capturing the empty background.
+                </p>
+              </div>
+
+              <span className={`detection-pill ${backgroundCaptured ? "active" : ""}`}>
+                {backgroundCaptured ? "REFERENCE SAVED" : "NOT MAPPED"}
+              </span>
+            </div>
+
+            <div className="background-row">
+              <div className="calibration-field">
+                <label htmlFor="background-distance">
+                  Camera-to-background distance (cm)
+                </label>
+
+                <input
+                  id="background-distance"
+                  type="number"
+                  min="10"
+                  max="500"
+                  value={backgroundDistance}
+                  onChange={(event) => saveBackgroundDistance(event.target.value)}
+                  placeholder="Example: 150"
+                />
+
+                <small>
+                  Measure from the camera lens to the background wall or reference plane.
+                </small>
+              </div>
+
+              <div className="background-actions">
+                <button
+                  className="primary-button"
+                  onClick={captureBackground}
+                  disabled={status !== "running"}
+                >
+                  Capture empty background
+                </button>
+
+                <span className="calibration-hint">
+                  {backgroundCaptured
+                    ? "Reference captured for this camera session."
+                    : "Start the camera first."}
+                </span>
+              </div>
+            </div>
+
+            <div className="technical-note">
+              <strong>Background reference explanation</strong>
+
+              <p>
+                The system compares the current image against the captured
+                empty scene to measure foreground changes. Background distance
+                defines the far workspace boundary. Neither measurement alone
+                provides hand depth; that comes from the measured hand-scale
+                calibration below.
+              </p>
+            </div>
+          </section>
+
+          <section className="calibration-panel">
+            <div className="calibration-heading">
+              <div>
+                <span className="eyebrow">CALIBRATION STEP 02</span>
+                <h3>Three-Point Hand Depth Calibration</h3>
+
+                <p>
+                  Measure from the camera lens to the centre of your palm.
+                  Keep your palm facing directly towards the camera, with
+                  fingers spread naturally and wrist straight at all three positions.
+                </p>
+              </div>
+
+              <span className={`detection-pill ${calibration ? "active" : ""}`}>
+                {samples.length}/3 POSITIONS
+              </span>
+            </div>
+
+            <div className="calibration-grid">
+              {SAMPLE_DEFINITIONS.map((definition) => {
+                const saved = samples.find(
+                  (sample) => sample.id === definition.id
+                );
+
+                return (
+                  <div className="calibration-card" key={definition.id}>
+                    <div className="calibration-card-heading">
+                      <strong>{definition.label}</strong>
+
+                      <span className={saved ? "sample-complete" : ""}>
+                        {saved ? "Captured" : "Pending"}
+                      </span>
+                    </div>
+
+                    <label htmlFor={`distance-${definition.id}`}>
+                      Measured distance (cm)
+                    </label>
+
+                    <input
+                      id={`distance-${definition.id}`}
+                      type="number"
+                      min="10"
+                      max="300"
+                      value={sampleDistances[definition.id]}
+                      onChange={(event) =>
+                        updateSampleDistance(
+                          definition.id,
+                          event.target.value
+                        )
+                      }
+                    />
+
+                    <div className="sample-measurement">
+                      <span>Recorded palm width</span>
+
+                      <strong>
+                        {saved
+                          ? `${saved.palmWidthPx.toFixed(1)} px`
+                          : "--"}
+                      </strong>
+                    </div>
+                    <div className="sample-measurement">
+                      <span>Recorded palm length</span>
+
+                      <strong>
+                        {saved?.palmLengthPx
+                          ? `${saved.palmLengthPx.toFixed(1)} px`
+                          : "Not captured"}
+                      </strong>
+                    </div>
+
+                    <button
+                      className="secondary-button sample-button"
+                      onClick={() =>
+                        captureCalibrationSample(definition.id)
+                      }
+                      disabled={status !== "running" || !debug.detected}
+                    >
+                      {saved ? "Recapture position" : "Capture position"}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="calibration-result">
+              <div>
+                <span className="eyebrow">CALIBRATION RESULT</span>
+
+                <h3>
+                  {calibration
+                    ? `Calibration ${calibration.quality}`
+                    : "Awaiting three measurements"}
+                </h3>
+
+                <p>{calibrationMessage}</p>
+
+                {calibration && (
+                  <p>
+                    Calibration error:{" "}
+                    {calibration.meanAbsolutePercentError.toFixed(2)}%
+                  </p>
+                )}
+              </div>
+
+              <button
+                className="secondary-button"
+                onClick={resetCalibration}
+                disabled={samples.length === 0}
+              >
+                Reset calibration
+              </button>
+            </div>
+
+            {backgroundCaptured &&
+              validBackgroundDistance !== null &&
+              samples.length === 3 &&
+              samples.some(
+                (sample) => sample.distanceCm >= validBackgroundDistance
+              ) && (
+                <div className="technical-note">
+                  <strong>Check your workspace measurements</strong>
+
+                  <p>
+                    One of the calibration distances reaches or exceeds
+                    the background distance. Make sure all calibration
+                    positions are in front of the background plane.
+                  </p>
+                </div>
+              )}
+          </section>
+        </div>
+      </aside>
+    </section>
+  </main>
+);
 }
 
 export default App;

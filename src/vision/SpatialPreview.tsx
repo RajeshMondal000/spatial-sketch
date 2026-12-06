@@ -3,15 +3,35 @@ import { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import type { SpatialPoint } from "../vision/spatialMapping";
+import type { SpatialSceneObject } from "./spatialScene";
+
+import {
+    clone as cloneSkeleton,
+} from "three/addons/utils/SkeletonUtils.js";
+
+export interface SpatialHandPosition {
+    id: string;
+    label: string;
+    point: SpatialPoint;
+    color: string;
+}
 
 interface SpatialPreviewProps {
     point: SpatialPoint | null;
     sourceLabel: string;
+
     workspaceDepthCm: number;
     horizontalFovDeg: number;
     focalLengthPx: number | null;
+
     imageWidth: number;
     imageAspectRatio: number;
+
+    sceneObjects: SpatialSceneObject[];
+    selectedObjectId: string | null;
+    grabbedObjectId: string | null;
+
+    handPoints: SpatialHandPosition[];
 }
 
 interface PreviewObjects {
@@ -21,7 +41,309 @@ interface PreviewObjects {
     trailCount: number;
     lastPoint: THREE.Vector3 | null;
     lastAppendTime: number;
+    scene: THREE.Scene;
+
+    sceneObjectVisuals: Map<
+        string,
+        PreviewSceneObjectVisual
+    >;
+
+    handMarkers: Map<
+        string,
+        THREE.Mesh<
+            THREE.SphereGeometry,
+            THREE.MeshBasicMaterial
+        >
+    >;
 }
+
+interface PreviewSceneObjectVisual {
+    root: THREE.Group;
+    outline: THREE.BoxHelper;
+    dispose: () => void;
+}
+
+
+function createPreviewGeometry(
+    type: SpatialSceneObject["type"]
+): THREE.BufferGeometry {
+    switch (type) {
+        case "cube":
+            return new THREE.BoxGeometry(
+                0.12, 0.12, 0.12
+            );
+
+        case "sphere":
+            return new THREE.SphereGeometry(
+                0.065, 24, 18
+            );
+
+        case "cylinder":
+            return new THREE.CylinderGeometry(
+                0.05, 0.05, 0.14, 24
+            );
+
+        case "cone":
+            return new THREE.ConeGeometry(
+                0.065, 0.14, 24
+            );
+
+        case "torus":
+            return new THREE.TorusGeometry(
+                0.055, 0.016, 10, 32
+            );
+
+        default:
+            return new THREE.BoxGeometry(
+                0.12, 0.12, 0.12
+            );
+    }
+}
+
+function createPreviewObjectVisual(
+    object: SpatialSceneObject
+): PreviewSceneObjectVisual {
+    const root = new THREE.Group();
+
+    const ownedGeometries: THREE.BufferGeometry[] = [];
+    const ownedMaterials: THREE.Material[] = [];
+
+    if (object.type === "model" && object.modelScene) {
+        // Clone the imported model and its skinned hierarchy.
+        const model = cloneSkeleton(object.modelScene);
+
+        // Clone geometry and material resources for this inspector.
+        // Texture maps remain shared and are not disposed here.
+        model.traverse((child) => {
+            if (child instanceof THREE.Mesh) {
+                child.geometry = child.geometry.clone();
+
+                ownedGeometries.push(child.geometry);
+
+                child.material = Array.isArray(child.material)
+                    ? child.material.map((material) => {
+                        const cloned = material.clone();
+
+                        ownedMaterials.push(cloned);
+
+                        return cloned;
+                    })
+                    : (() => {
+                        const cloned = child.material.clone();
+
+                        ownedMaterials.push(cloned);
+
+                        return cloned;
+                    })();
+            }
+        });
+
+        root.add(model);
+    } else {
+        const geometry = createPreviewGeometry(object.type);
+
+        const bodyMaterial = new THREE.MeshStandardMaterial({
+            color: object.color,
+            transparent: true,
+            opacity: 0.28,
+            roughness: 0.5,
+            metalness: 0.05,
+        });
+
+        const body = new THREE.Mesh(
+            geometry,
+            bodyMaterial
+        );
+
+        ownedGeometries.push(geometry);
+        ownedMaterials.push(bodyMaterial);
+
+        root.add(body);
+
+        const edgesGeometry = new THREE.EdgesGeometry(geometry);
+
+        const edgesMaterial = new THREE.LineBasicMaterial({
+            color: object.color,
+        });
+
+        const edges = new THREE.LineSegments(
+            edgesGeometry,
+            edgesMaterial
+        );
+
+        ownedGeometries.push(edgesGeometry);
+        ownedMaterials.push(edgesMaterial);
+
+        root.add(edges);
+    }
+
+    // Keep the BoxHelper outside the transformed object root.
+    const outline = new THREE.BoxHelper(
+        root,
+        0xfacc15
+    );
+
+    outline.visible = false;
+
+    return {
+        root,
+        outline,
+
+        dispose: () => {
+            ownedGeometries.forEach((geometry) =>
+                geometry.dispose()
+            );
+
+            ownedMaterials.forEach((material) =>
+                material.dispose()
+            );
+
+            outline.geometry.dispose();
+
+            const materials = Array.isArray(outline.material)
+                ? outline.material
+                : [outline.material];
+
+            materials.forEach((material) =>
+                material.dispose()
+            );
+        },
+    };
+}
+
+function syncPreviewSceneObjects(
+    runtime: PreviewObjects,
+    sceneObjects: SpatialSceneObject[],
+    selectedObjectId: string | null,
+    grabbedObjectId: string | null
+) {
+    const scene = runtime.scene;
+
+    const activeIds = new Set<string>();
+
+    for (const object of sceneObjects) {
+        activeIds.add(object.id);
+
+        let visual = runtime.sceneObjectVisuals.get(
+            object.id
+        );
+
+        if (!visual) {
+            visual = createPreviewObjectVisual(object);
+
+            runtime.sceneObjectVisuals.set(
+                object.id,
+                visual
+            );
+
+            scene.add(visual.root);
+            scene.add(visual.outline);
+        }
+
+        visual.root.position.set(
+            object.position.x,
+            object.position.y,
+            object.position.z
+        );
+
+        visual.root.rotation.set(
+            THREE.MathUtils.degToRad(object.rotation.x),
+            THREE.MathUtils.degToRad(object.rotation.y),
+            THREE.MathUtils.degToRad(object.rotation.z)
+        );
+
+        visual.root.scale.setScalar(
+            Math.max(0.05, Math.min(5, object.scale))
+        );
+
+        visual.root.visible = object.visible;
+
+        scene.updateMatrixWorld(true);
+
+        const isSelected =
+            object.id === selectedObjectId;
+
+        const isGrabbed =
+            object.id === grabbedObjectId;
+
+        visual.outline.visible =
+            object.visible && (isSelected || isGrabbed);
+
+        if (visual.outline.visible) {
+            const outlineMaterial = visual.outline.material;
+
+            outlineMaterial.color.set(
+                isGrabbed ? "#22c55e" : "#facc15"
+            );
+
+            visual.outline.update();
+        }
+    }
+
+    // Delete visual representations of removed objects.
+    for (const [id, visual] of runtime.sceneObjectVisuals) {
+        if (!activeIds.has(id)) {
+            scene.remove(visual.root);
+            scene.remove(visual.outline);
+
+            visual.dispose();
+
+            runtime.sceneObjectVisuals.delete(id);
+        }
+    }
+}
+
+function syncPreviewHandMarkers(
+    runtime: PreviewObjects,
+    handPoints: SpatialHandPosition[]
+) {
+    const scene = runtime.scene;
+
+    const activeIds = new Set<string>();
+
+    for (const hand of handPoints) {
+        activeIds.add(hand.id);
+
+        let marker = runtime.handMarkers.get(hand.id);
+
+        if (!marker) {
+            marker = new THREE.Mesh(
+                new THREE.SphereGeometry(
+                    0.025,
+                    16,
+                    12
+                ),
+                new THREE.MeshBasicMaterial({
+                    color: hand.color,
+                })
+            );
+
+            runtime.handMarkers.set(hand.id, marker);
+            scene.add(marker);
+        }
+
+        marker.position.set(
+            hand.point.x,
+            hand.point.y,
+            hand.point.z
+        );
+
+        marker.material.color.set(hand.color);
+        marker.visible = true;
+    }
+
+    for (const [id, marker] of runtime.handMarkers) {
+        if (!activeIds.has(id)) {
+            scene.remove(marker);
+
+            marker.geometry.dispose();
+            marker.material.dispose();
+
+            runtime.handMarkers.delete(id);
+        }
+    }
+}
+
 
 export default function SpatialPreview({
     point,
@@ -31,11 +353,32 @@ export default function SpatialPreview({
     focalLengthPx,
     imageWidth,
     imageAspectRatio,
+    sceneObjects,
+    selectedObjectId,
+    grabbedObjectId,
+    handPoints,
 }: SpatialPreviewProps) {
     const mountRef = useRef<HTMLDivElement>(null);
     const objectsRef = useRef<PreviewObjects | null>(null);
 
     const [renderError, setRenderError] = useState("");
+    // Live data for the diagnostic 3D scene.
+    const sceneObjectsInputRef = useRef(sceneObjects);
+    const selectedObjectIdInputRef = useRef(selectedObjectId);
+    const grabbedObjectIdInputRef = useRef(grabbedObjectId);
+    const handPointsInputRef = useRef(handPoints);
+
+    useEffect(() => {
+        sceneObjectsInputRef.current = sceneObjects;
+        selectedObjectIdInputRef.current = selectedObjectId;
+        grabbedObjectIdInputRef.current = grabbedObjectId;
+        handPointsInputRef.current = handPoints;
+    }, [
+        sceneObjects,
+        selectedObjectId,
+        grabbedObjectId,
+        handPoints,
+    ]);
 
     // Create the Three.js scene.
     useEffect(() => {
@@ -281,12 +624,19 @@ export default function SpatialPreview({
         scene.add(trail);
 
         objectsRef.current = {
+            scene,
+
             marker,
+
             trailGeometry,
             trailPositions,
             trailCount: 0,
+
             lastPoint: null,
             lastAppendTime: 0,
+
+            sceneObjectVisuals: new Map(),
+            handMarkers: new Map(),
         };
 
         // Responsive rendering.
@@ -309,6 +659,24 @@ export default function SpatialPreview({
         const animate = () => {
             animationId = requestAnimationFrame(animate);
 
+            const runtime = objectsRef.current;
+
+            if (runtime) {
+                // Synchronize all 3D objects.
+                syncPreviewSceneObjects(
+                    runtime,
+                    sceneObjectsInputRef.current,
+                    selectedObjectIdInputRef.current,
+                    grabbedObjectIdInputRef.current
+                );
+
+                // Synchronize both tracked hand positions.
+                syncPreviewHandMarkers(
+                    runtime,
+                    handPointsInputRef.current
+                );
+            }
+
             controls.update();
             renderer.render(scene, camera);
         };
@@ -318,6 +686,25 @@ export default function SpatialPreview({
         return () => {
             cancelAnimationFrame(animationId);
             resizeObserver.disconnect();
+
+            // Remove and dispose scene-object visual copies.
+            for (const visual of objectsRef.current?.sceneObjectVisuals.values() ?? []) {
+                scene.remove(visual.root);
+                scene.remove(visual.outline);
+
+                visual.dispose();
+            }
+
+            // Remove hand-coordinate markers.
+            for (const marker of objectsRef.current?.handMarkers.values() ?? []) {
+                scene.remove(marker);
+
+                marker.geometry.dispose();
+                marker.material.dispose();
+            }
+
+            objectsRef.current?.sceneObjectVisuals.clear();
+            objectsRef.current?.handMarkers.clear();
 
             controls.dispose();
 
@@ -488,8 +875,13 @@ export default function SpatialPreview({
                         Clear workspace
                     </button>
 
-                    <span className="detection-pill active">
-                        XYZ VIEW
+                    <span
+                        className={`detection-pill ${grabbedObjectId ? "active" : ""
+                            }`}
+                    >
+                        {grabbedObjectId
+                            ? "OBJECT GRABBED"
+                            : "XYZ VIEW"}
                     </span>
                 </div>
             </div>
@@ -515,21 +907,210 @@ export default function SpatialPreview({
             </p>
 
             <div className="spatial-coordinate-readout">
-                <div>
-                    <span>X</span>
-                    <strong>{point ? `${point.x.toFixed(3)} m` : "--"}</strong>
+                {/* Live hand coordinates */}
+                <div
+                style={{
+                    display: "grid",
+                    gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
+                    gap: 9,
+                    marginTop: 12,
+                }}
+            >
+                {handPoints.map((hand) => (
+                    <div
+                        key={hand.id}
+                        style={{
+                            padding: 11,
+                            borderRadius: 9,
+                            background: "#151f30",
+                            border: `1px solid ${hand.color}`,
+                            minWidth: 0,
+                        }}
+                    >
+                        <div
+                            style={{
+                                display: "flex",
+                                alignItems: "center",
+                                justifyContent: "space-between",
+                                gap: 5,
+                                marginBottom: 9,
+                            }}
+                        >
+                            <strong
+                                style={{
+                                    fontSize: 11,
+                                    color: hand.color,
+                                }}
+                            >
+                                {hand.label}
+                            </strong>
+
+                            <span
+                                style={{
+                                    width: 8,
+                                    height: 8,
+                                    borderRadius: "50%",
+                                    background: hand.color,
+                                }}
+                            />
+                        </div>
+
+                        <div
+                            style={{
+                                display: "grid",
+                                gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
+                                gap: 6,
+                            }}
+                        >
+                            {(["x", "y", "z"] as const).map((axis) => (
+                                <div key={axis}>
+                                    <span
+                                        style={{
+                                            display: "block",
+                                            color: "#8498b2",
+                                            fontSize: 9,
+                                        }}
+                                    >
+                                        {axis.toUpperCase()}
+                                    </span>
+
+                                    <strong
+                                        style={{
+                                            display: "block",
+                                            color: "#e2e8f0",
+                                            fontSize: 11,
+                                            marginTop: 3,
+                                            fontVariantNumeric: "tabular-nums",
+                                        }}
+                                    >
+                                        {hand.point[axis].toFixed(3)}
+                                    </strong>
+                                </div>
+                            ))}
+                        </div>
+
+                        <small
+                            style={{
+                                display: "block",
+                                color: "#8498b2",
+                                fontSize: 9,
+                                marginTop: 6,
+                            }}
+                        >
+                            Metres · Camera-relative estimate
+                        </small>
+                    </div>
+                ))}
+            </div>
+
+            {/* Scene object coordinates */}
+            <div
+                style={{
+                    marginTop: 14,
+                    padding: 11,
+                    borderRadius: 9,
+                    background: "#151f30",
+                    border: "1px solid #293a50",
+                }}
+            >
+                <div
+                    style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        marginBottom: 9,
+                    }}
+                >
+                    <strong style={{ fontSize: 11 }}>
+                        3D Scene Coordinates
+                    </strong>
+
+                    <span style={{ color: "#8498b2", fontSize: 9 }}>
+                        {sceneObjects.length} objects
+                    </span>
                 </div>
 
-                <div>
-                    <span>Y</span>
-                    <strong>{point ? `${point.y.toFixed(3)} m` : "--"}</strong>
-                </div>
+                <div
+                    style={{
+                        maxHeight: 130,
+                        overflowY: "auto",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 7,
+                    }}
+                >
+                    {sceneObjects.map((object) => {
+                        const selected = object.id === selectedObjectId;
+                        const grabbed = object.id === grabbedObjectId;
 
-                <div>
-                    <span>Z</span>
-                    <strong>{point ? `${point.z.toFixed(3)} m` : "--"}</strong>
+                        return (
+                            <div
+                                key={object.id}
+                                style={{
+                                    display: "grid",
+                                    gridTemplateColumns: "minmax(70px, 1fr) repeat(3, minmax(45px, 0.7fr))",
+                                    gap: 6,
+                                    alignItems: "center",
+                                    padding: "7px 5px",
+                                    borderBottom: "1px solid #293a50",
+                                }}
+                            >
+                                <span
+                                    style={{
+                                        color: grabbed
+                                            ? "#4ade80"
+                                            : selected
+                                                ? "#facc15"
+                                                : "#cbd5e1",
+                                        fontSize: 10,
+                                        fontWeight: 700,
+                                        overflowWrap: "anywhere",
+                                    }}
+                                >
+                                    {grabbed ? "● " : selected ? "◆ " : ""}
+                                    {object.name}
+                                </span>
+
+                                {(["x", "y", "z"] as const).map((axis) => (
+                                    <span
+                                        key={axis}
+                                        style={{
+                                            color: "#a9bdd5",
+                                            fontSize: 9,
+                                            fontVariantNumeric: "tabular-nums",
+                                        }}
+                                    >
+                                        {axis.toUpperCase()}{" "}
+                                        {object.position[axis].toFixed(2)}
+                                    </span>
+                                ))}
+                            </div>
+                        );
+                    })}
+
+                    {sceneObjects.length === 0 && (
+                        <span style={{ color: "#8498b2", fontSize: 10 }}>
+                            No objects in the scene.
+                        </span>
+                    )}
                 </div>
             </div>
+
+            <div>
+                <span>X</span>
+                <strong>{point ? `${point.x.toFixed(3)} m` : "--"}</strong>
+            </div>
+
+            <div>
+                <span>Y</span>
+                <strong>{point ? `${point.y.toFixed(3)} m` : "--"}</strong>
+            </div>
+
+            <div>
+                <span>Z</span>
+                <strong>{point ? `${point.z.toFixed(3)} m` : "--"}</strong>
+            </div>
+        </div>
         </section>
     );
 }
