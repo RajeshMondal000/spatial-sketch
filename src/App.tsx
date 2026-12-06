@@ -703,6 +703,14 @@ function App() {
 
   const [interactionMessage, setInteractionMessage] =
     useState("Pinch near an object to grab and move it.");
+  // Single-camera depth interaction.
+  // Locked is the more stable default for monocular tracking.
+  const [gestureDepthMode, setGestureDepthMode] =
+    useState<"locked" | "tracked">("locked");
+
+  const gestureDepthModeRef = useRef<
+    "locked" | "tracked"
+  >("locked");
 
   // Imported 3D model management.
   const modelFileInputRef =
@@ -835,10 +843,12 @@ function App() {
     sceneObjectsRef.current = sceneObjects;
     selectedSceneObjectIdRef.current = selectedSceneObjectId;
     spatialInputModeRef.current = spatialInputMode;
+    gestureDepthModeRef.current = gestureDepthMode;
   }, [
     sceneObjects,
     selectedSceneObjectId,
     spatialInputMode,
+    gestureDepthMode,
   ]);
 
 
@@ -858,6 +868,7 @@ function App() {
     },
     []
   );
+
 
 
   const handleSceneGesture = useCallback(
@@ -888,9 +899,6 @@ function App() {
         a.y - b.y
       );
 
-      // Thumb tip = 4
-      // Index fingertip = 8
-      // Palm reference = MCP 5 to MCP 17
       const pinchDistance = distance2D(
         landmarks[4],
         landmarks[8]
@@ -903,45 +911,143 @@ function App() {
 
       const pinchRatio = pinchDistance / palmSpan;
 
-      // Hysteresis prevents rapid grab/release switching.
       const pinching = gesture.pinching
         ? pinchRatio < 0.48
         : pinchRatio < 0.30;
 
-      // Pinch started.
+      const video = videoRef.current;
+
+      const width = video?.videoWidth || 640;
+      const height = video?.videoHeight || 480;
+
+      const matrix =
+        stereoCalibrationRef.current?.camera1.matrix;
+
+      // Use Camera 1's calibrated intrinsics if available.
+      // Otherwise use the existing monocular estimate.
+      const fx =
+        matrix?.[0]?.[0] ??
+        focalLengthPxRef.current ??
+        width / (
+          2 * Math.tan(fovRef.current * Math.PI / 360)
+        );
+
+      const fy = matrix?.[1]?.[1] ?? fx;
+
+      const cx = matrix?.[0]?.[2] ?? width / 2;
+      const cy = matrix?.[1]?.[2] ?? height / 2;
+
+      // Match the horizontally mirrored video preview.
+      const pointerX = (1 - landmarks[8].x) * width;
+      const pointerY = landmarks[8].y * height;
+
+      // Convert the current fingertip's image coordinates
+      // onto a specified camera-relative depth plane.
+      const getPointOnDepthPlane = (depthMeters: number) => ({
+        x: (pointerX - (width - cx)) * depthMeters / fx,
+        y: (cy - pointerY) * depthMeters / fy,
+        z: depthMeters,
+      });
+
+      // --------------------------------------------------
+      // START PINCH: select by projected screen position.
+      // --------------------------------------------------
+
       if (!gesture.pinching && pinching) {
         gesture.pinching = true;
 
-        const objects = sceneObjectsRef.current;
-
         let nearestObject: SpatialSceneObject | null = null;
-        let nearestDistance = Infinity;
+        let nearestScore = Infinity;
 
-        for (const object of objects) {
-          if (!object.visible) continue;
+        for (const object of sceneObjectsRef.current) {
+          if (!object.visible || object.position.z <= 0) {
+            continue;
+          }
 
-          const distance = Math.hypot(
-            object.position.x - point.x,
-            object.position.y - point.y,
-            object.position.z - point.z
+          const z = object.position.z;
+
+          // Project the object's centre into the same
+          // mirrored camera preview used by the user.
+          const screenX =
+            width - cx +
+            fx * object.position.x / z;
+
+          const screenY =
+            cy -
+            fy * object.position.y / z;
+
+          // Approximate physical bounding radius.
+          let radiusMeters: number;
+
+          switch (object.type) {
+            case "model":
+              radiusMeters = 0.10;
+              break;
+
+            case "sphere":
+              radiusMeters = 0.065;
+              break;
+
+            case "torus":
+              radiusMeters = 0.07;
+              break;
+
+            default:
+              radiusMeters = 0.085;
+              break;
+          }
+
+          radiusMeters *= object.scale;
+
+          // Convert the approximate 3D radius into
+          // its corresponding projected screen-space radius.
+          const projectedRadius =
+            fx * radiusMeters / z;
+
+          // Add a forgiving interaction margin.
+          const hitRadius = Math.max(
+            32,
+            projectedRadius + 22
           );
 
-          if (distance < nearestDistance) {
-            nearestDistance = distance;
+          const screenDistance = Math.hypot(
+            pointerX - screenX,
+            pointerY - screenY
+          );
+
+          const score = screenDistance / hitRadius;
+
+          if (score < nearestScore) {
+            nearestScore = score;
             nearestObject = object;
           }
         }
 
-        // A small 3D grab radius prevents distant objects
-        // from unexpectedly attaching to the hand.
-        if (nearestObject && nearestDistance <= 0.25) {
-          gesture.grabbedObjectId = nearestObject.id;
+        // Select only objects actually under the visible pointer.
+        if (
+          nearestObject &&
+          nearestScore <= 1.15
+        ) {
+          gesture.grabbedObjectId =
+            nearestObject.id;
 
-          gesture.offset = {
-            x: nearestObject.position.x - point.x,
-            y: nearestObject.position.y - point.y,
-            z: nearestObject.position.z - point.z,
-          };
+          if (gestureDepthModeRef.current === "locked") {
+            const handOnObjectPlane = getPointOnDepthPlane(
+              nearestObject.position.z
+            );
+
+            gesture.offset = {
+              x: nearestObject.position.x - handOnObjectPlane.x,
+              y: nearestObject.position.y - handOnObjectPlane.y,
+              z: 0,
+            };
+          } else {
+            gesture.offset = {
+              x: nearestObject.position.x - point.x,
+              y: nearestObject.position.y - point.y,
+              z: nearestObject.position.z - point.z,
+            };
+          }
 
           selectedSceneObjectIdRef.current =
             nearestObject.id;
@@ -949,19 +1055,22 @@ function App() {
           setSelectedSceneObjectId(nearestObject.id);
 
           setInteractionMessage(
-            `Grabbing ${nearestObject.name} · Move your hand to translate it.`
+            `Grabbing ${nearestObject.name}. Move your hand to translate it.`
           );
         } else {
           gesture.grabbedObjectId = null;
           gesture.offset = null;
 
           setInteractionMessage(
-            "No nearby object. Move your pointer closer and pinch again."
+            "No object under your fingertip. Pinch directly over the visible object."
           );
         }
       }
 
-      // Pinch released.
+      // --------------------------------------------------
+      // RELEASE PINCH.
+      // --------------------------------------------------
+
       if (gesture.pinching && !pinching) {
         gesture.pinching = false;
         gesture.grabbedObjectId = null;
@@ -971,7 +1080,10 @@ function App() {
         return;
       }
 
-      // Translate the grabbed object.
+      // --------------------------------------------------
+      // MOVE OBJECT.
+      // --------------------------------------------------
+
       if (
         gesture.pinching &&
         gesture.grabbedObjectId &&
@@ -980,19 +1092,41 @@ function App() {
       ) {
         const id = gesture.grabbedObjectId;
 
-        const nextPosition: SpatialPoint = {
-          x: point.x + gesture.offset.x,
-          y: point.y + gesture.offset.y,
-          z: point.z + gesture.offset.z,
-        };
+        const currentObject =
+          sceneObjectsRef.current.find(
+            (object) => object.id === id
+          );
 
-        const updated = sceneObjectsRef.current.map((object) =>
-          object.id === id
-            ? {
-              ...object,
-              position: nextPosition,
-            }
-            : object
+        if (!currentObject) return;
+
+        let nextPosition: SpatialPoint;
+
+        if (gestureDepthModeRef.current === "locked") {
+          const handOnObjectPlane = getPointOnDepthPlane(
+            currentObject.position.z
+          );
+
+          nextPosition = {
+            x: handOnObjectPlane.x + gesture.offset.x,
+            y: handOnObjectPlane.y + gesture.offset.y,
+            z: currentObject.position.z,
+          };
+        } else {
+          nextPosition = {
+            x: point.x + gesture.offset.x,
+            y: point.y + gesture.offset.y,
+            z: point.z + gesture.offset.z,
+          };
+        }
+
+        const updated = sceneObjectsRef.current.map(
+          (object) =>
+            object.id === id
+              ? {
+                ...object,
+                position: nextPosition,
+              }
+              : object
         );
 
         sceneObjectsRef.current = updated;
@@ -1003,6 +1137,7 @@ function App() {
     },
     []
   );
+
 
 
 
@@ -3422,8 +3557,8 @@ function App() {
 
                             <small style={{ color: "#91a1b6", fontSize: 9 }}>
                               {object.type === "model"
-                                ? `MODEL · ${object.modelFileName ?? "Imported asset"}`
-                                : `${object.type.toUpperCase()} · Z ${object.position.z.toFixed(2)} m`}
+                                ? `MODEL · ${object.modelFileName ?? "Imported asset"} · Z ${(object.position.z * 100).toFixed(0)} cm`
+                                : `${object.type.toUpperCase()} · Z ${(object.position.z * 100).toFixed(0)} cm`}
                             </small>
                           </span>
                         </button>
@@ -3555,6 +3690,136 @@ function App() {
                       ))}
                     </div>
                   </div>
+
+
+                  {/* Dedicated camera-relative depth placement */}
+                  <div
+                    style={{
+                      marginTop: 13,
+                      padding: 12,
+                      background: "#151f30",
+                      border: "1px solid #293a50",
+                      borderRadius: 9,
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 8,
+                      }}
+                    >
+                      <strong style={{ fontSize: 11 }}>
+                        Distance from camera
+                      </strong>
+
+                      <strong
+                        style={{
+                          color: "#7dd3fc",
+                          fontSize: 14,
+                          fontVariantNumeric: "tabular-nums",
+                        }}
+                      >
+                        {(selectedSceneObject.position.z * 100).toFixed(0)} cm
+                      </strong>
+                    </div>
+
+                    <input
+                      type="range"
+                      min={15}
+                      max={300}
+                      step={1}
+                      value={Math.max(
+                        15,
+                        Math.min(
+                          300,
+                          selectedSceneObject.position.z * 100
+                        )
+                      )}
+                      onChange={(event) => {
+                        const depthCm = Number(event.target.value);
+
+                        updateSceneObject(
+                          selectedSceneObject.id,
+                          {
+                            position: {
+                              ...selectedSceneObject.position,
+                              z: depthCm / 100,
+                            },
+                          }
+                        );
+                      }}
+                      style={{
+                        width: "100%",
+                        marginTop: 13,
+                        accentColor: "#0ea5e9",
+                        cursor: "pointer",
+                      }}
+                    />
+
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        color: "#71849c",
+                        fontSize: 9,
+                      }}
+                    >
+                      <span>15 cm · Near</span>
+                      <span>300 cm · Far</span>
+                    </div>
+
+                    <button
+                      type="button"
+                      className="secondary-button"
+                      disabled={!spatialPoint}
+                      onClick={() => {
+                        if (!spatialPoint) {
+                          setInteractionMessage(
+                            "Show your hand to measure its current depth."
+                          );
+                          return;
+                        }
+
+                        updateSceneObject(
+                          selectedSceneObject.id,
+                          {
+                            position: {
+                              ...selectedSceneObject.position,
+                              z: spatialPoint.z,
+                            },
+                          }
+                        );
+
+                        setInteractionMessage(
+                          `Object depth matched to the tracked hand: ${(spatialPoint.z * 100).toFixed(1)} cm.`
+                        );
+                      }}
+                      style={{
+                        width: "100%",
+                        marginTop: 12,
+                        padding: 9,
+                        fontSize: 10,
+                      }}
+                    >
+                      Match current hand depth
+                    </button>
+
+                    <p
+                      style={{
+                        color: "#91a1b6",
+                        fontSize: 9,
+                        lineHeight: 1.6,
+                        margin: "9px 0 0",
+                      }}
+                    >
+                      Z represents the object's centre distance from Camera 1.
+                      The hand-depth measurement is approximate and should not
+                      be treated as a direct measurement of a physical surface.
+                    </p>
+                  </div>
+
 
                   {/* Rotation */}
                   <div style={{ marginBottom: 13 }}>
@@ -3746,10 +4011,72 @@ function App() {
                   {interactionMessage}
                 </p>
 
-                <small>
-                  Pinch near an object, move your hand, and release.
-                  The pointer uses the currently selected spatial input.
-                </small>
+
+                <div
+                  style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 7,
+                    marginTop: 9,
+                  }}
+                >
+                  <label
+                    htmlFor="gesture-depth-mode"
+                    style={{
+                      color: "#aabbd0",
+                      fontSize: 10,
+                    }}
+                  >
+                    Z-axis movement during dragging
+                  </label>
+
+                  <select
+                    id="gesture-depth-mode"
+                    value={gestureDepthMode}
+                    onChange={(event) => {
+                      const mode = event.target.value as "locked" | "tracked";
+
+                      setGestureDepthMode(mode);
+
+                      objectGestureRef.current = {
+                        pinching: false,
+                        grabbedObjectId: null,
+                        offset: null,
+                        lastMoveAt: 0,
+                      };
+
+                      setInteractionMessage(
+                        mode === "locked"
+                          ? "Depth locked. Objects move on their existing Z plane."
+                          : "Hand depth enabled. Object Z follows monocular estimation."
+                      );
+                    }}
+                    style={{
+                      width: "100%",
+                      padding: 9,
+                      color: "#e2e8f0",
+                      background: "#0b1220",
+                      border: "1px solid #35455c",
+                      borderRadius: 7,
+                      fontSize: 10,
+                    }}
+                  >
+                    <option value="locked">
+                      Lock depth · Recommended
+                    </option>
+
+                    <option value="tracked">
+                      Follow estimated hand depth
+                    </option>
+                  </select>
+
+                  <small style={{ color: "#91a1b6", fontSize: 9, lineHeight: 1.6 }}>
+                    Locked mode moves objects horizontally and vertically
+                    while preserving their Z position. Tracked mode also
+                    follows the approximate monocular hand-depth estimate.
+                  </small>
+                </div>
+
               </div>
 
             </section>
@@ -4260,15 +4587,8 @@ function App() {
                     Single Camera · Laptop
                   </option>
 
-                  <option
-                    value="stereo"
-                    disabled={
-                      !stereoCalibration ||
-                      status !== "running" ||
-                      secondaryStatus !== "running"
-                    }
-                  >
-                    Stereo · Laptop + Moto G62
+                  <option value="stereo" disabled>
+                    Dual Camera · Reserved for a later stage
                   </option>
                 </select>
 

@@ -217,7 +217,9 @@ function createObjectVisual(
 
         outline.visible = false;
 
-        root.add(outline);
+        // Important:
+        // Do not add the BoxHelper to the transformed model root.
+        // Its geometry is calculated in world coordinates.
 
         return {
             root,
@@ -385,6 +387,9 @@ export default function SpatialAROverlay({
             Math.min(window.devicePixelRatio || 1, 1.5)
         );
 
+        // Correct colour-space output for imported GLTF textures.
+        renderer.outputColorSpace = THREE.SRGBColorSpace;
+
         renderer.setClearColor(0x000000, 0);
         renderer.setClearAlpha(0);
 
@@ -403,6 +408,40 @@ export default function SpatialAROverlay({
 
         const scene = new THREE.Scene();
         scene.background = null;
+
+
+        // Lighting for imported GLTF/PBR materials.
+        const hemisphereLight = new THREE.HemisphereLight(
+            0xffffff,
+            0x64748b,
+            2.0
+        );
+
+        scene.add(hemisphereLight);
+
+        const ambientLight = new THREE.AmbientLight(
+            0xffffff,
+            1.0
+        );
+
+        scene.add(ambientLight);
+
+        const keyLight = new THREE.DirectionalLight(
+            0xffffff,
+            2.5
+        );
+
+        keyLight.position.set(-1.5, 2.5, 3);
+        scene.add(keyLight);
+
+        const fillLight = new THREE.DirectionalLight(
+            0xffffff,
+            1.2
+        );
+
+        fillLight.position.set(2, 0.5, 2);
+        scene.add(fillLight);
+
 
         const cameraSpace = new THREE.Group();
         cameraSpace.rotation.x = Math.PI;
@@ -466,7 +505,14 @@ export default function SpatialAROverlay({
                     visual = createObjectVisual(object);
 
                     visuals.set(object.id, visual);
+
                     cameraSpace.add(visual.root);
+
+                    // BoxHelper uses world-space vertices.
+                    // Keep it directly under the scene.
+                    if (visual.outline) {
+                        scene.add(visual.outline);
+                    }
                 }
 
                 const selected =
@@ -516,11 +562,14 @@ export default function SpatialAROverlay({
                 }
 
                 if (visual.modelRoot && visual.outline) {
-                    visual.modelRoot.updateMatrixWorld(true);
+                    // Update the complete parent hierarchy first.
+                    cameraSpace.updateMatrixWorld(true);
 
-                    visual.outline.visible = selected;
+                    visual.outline.visible =
+                        selected && object.visible;
 
-                    if (selected) {
+                    if (visual.outline.visible) {
+                        // Recalculate the model's actual world-space bounds.
                         visual.outline.update();
                     }
                 }
@@ -530,6 +579,11 @@ export default function SpatialAROverlay({
             for (const [id, visual] of visuals) {
                 if (!currentIds.has(id)) {
                     cameraSpace.remove(visual.root);
+
+                    if (visual.outline) {
+                        scene.remove(visual.outline);
+                    }
+
                     disposeVisual(visual);
                     visuals.delete(id);
                 }
@@ -612,6 +666,11 @@ export default function SpatialAROverlay({
 
             for (const visual of visuals.values()) {
                 cameraSpace.remove(visual.root);
+
+                if (visual.outline) {
+                    scene.remove(visual.outline);
+                }
+
                 disposeVisual(visual);
             }
 
