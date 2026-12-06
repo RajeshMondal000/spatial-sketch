@@ -50,6 +50,8 @@ import {
 import { createHandLandmarker, type InferenceDelegate } from "./vision/handLandmarker";
 import "./App.css";
 
+import SpatialAROverlay from "./vision/SpatialAROverlay";
+
 type Status = "idle" | "starting" | "running" | "error";
 
 
@@ -2436,10 +2438,37 @@ function App() {
                 objectFit: "contain",
                 background: "transparent",
                 opacity: 1,
-                zIndex: 1,
+                zIndex: 3,
                 pointerEvents: "none",
               }}
             />
+
+
+            {/* Layer 3: Live camera-registered 3D scene */}
+            <SpatialAROverlay
+              point={activeSpatialPoint}
+              enabled={status === "running"}
+              imageWidth={cameraImageWidth}
+              imageHeight={Math.max(
+                1,
+                Math.round(cameraImageWidth / cameraAspectRatio)
+              )}
+              focalLengthPx={calibratedFocalLengthPx}
+              cameraMatrix={
+                stereoCalibration?.camera1.matrix ?? null
+              }
+              calibrationImageWidth={
+                stereoCalibration?.imageWidth ?? cameraImageWidth
+              }
+              calibrationImageHeight={
+                stereoCalibration?.imageHeight ??
+                Math.round(cameraImageWidth / cameraAspectRatio)
+              }
+              showTestCube={true}
+            />
+
+
+
 
             {status !== "running" && (
               <div className="camera-placeholder" style={{ background: "#050a12" }}>
