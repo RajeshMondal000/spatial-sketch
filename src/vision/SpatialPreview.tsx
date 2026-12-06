@@ -29,6 +29,7 @@ interface SpatialPreviewProps {
 
     sceneObjects: SpatialSceneObject[];
     selectedObjectId: string | null;
+    hoveredObjectId: string | null;
     grabbedObjectId: string | null;
 
     handPoints: SpatialHandPosition[];
@@ -215,6 +216,7 @@ function syncPreviewSceneObjects(
     runtime: PreviewObjects,
     sceneObjects: SpatialSceneObject[],
     selectedObjectId: string | null,
+    hoveredObjectId: string | null,
     grabbedObjectId: string | null
 ) {
     const scene = runtime.scene;
@@ -265,15 +267,22 @@ function syncPreviewSceneObjects(
 
         const isGrabbed =
             object.id === grabbedObjectId;
+        const isHovered =
+            object.id === hoveredObjectId;
 
         visual.outline.visible =
-            object.visible && (isSelected || isGrabbed);
+            object.visible &&
+            (isSelected || isHovered || isGrabbed);
 
         if (visual.outline.visible) {
             const outlineMaterial = visual.outline.material;
 
             outlineMaterial.color.set(
-                isGrabbed ? "#22c55e" : "#facc15"
+                isGrabbed
+                    ? "#22c55e"
+                    : isHovered
+                        ? "#a3e635"
+                        : "#facc15"
             );
 
             visual.outline.update();
@@ -355,6 +364,7 @@ export default function SpatialPreview({
     imageAspectRatio,
     sceneObjects,
     selectedObjectId,
+    hoveredObjectId,
     grabbedObjectId,
     handPoints,
 }: SpatialPreviewProps) {
@@ -365,17 +375,20 @@ export default function SpatialPreview({
     // Live data for the diagnostic 3D scene.
     const sceneObjectsInputRef = useRef(sceneObjects);
     const selectedObjectIdInputRef = useRef(selectedObjectId);
+    const hoveredObjectIdInputRef = useRef(hoveredObjectId);
     const grabbedObjectIdInputRef = useRef(grabbedObjectId);
     const handPointsInputRef = useRef(handPoints);
 
     useEffect(() => {
         sceneObjectsInputRef.current = sceneObjects;
         selectedObjectIdInputRef.current = selectedObjectId;
+        hoveredObjectIdInputRef.current = hoveredObjectId;
         grabbedObjectIdInputRef.current = grabbedObjectId;
         handPointsInputRef.current = handPoints;
     }, [
         sceneObjects,
         selectedObjectId,
+        hoveredObjectId,
         grabbedObjectId,
         handPoints,
     ]);
@@ -667,6 +680,7 @@ export default function SpatialPreview({
                     runtime,
                     sceneObjectsInputRef.current,
                     selectedObjectIdInputRef.current,
+                    hoveredObjectIdInputRef.current,
                     grabbedObjectIdInputRef.current
                 );
 
@@ -909,208 +923,208 @@ export default function SpatialPreview({
             <div className="spatial-coordinate-readout">
                 {/* Live hand coordinates */}
                 <div
-                style={{
-                    display: "grid",
-                    gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
-                    gap: 9,
-                    marginTop: 12,
-                }}
-            >
-                {handPoints.map((hand) => (
-                    <div
-                        key={hand.id}
-                        style={{
-                            padding: 11,
-                            borderRadius: 9,
-                            background: "#151f30",
-                            border: `1px solid ${hand.color}`,
-                            minWidth: 0,
-                        }}
-                    >
-                        <div
-                            style={{
-                                display: "flex",
-                                alignItems: "center",
-                                justifyContent: "space-between",
-                                gap: 5,
-                                marginBottom: 9,
-                            }}
-                        >
-                            <strong
-                                style={{
-                                    fontSize: 11,
-                                    color: hand.color,
-                                }}
-                            >
-                                {hand.label}
-                            </strong>
-
-                            <span
-                                style={{
-                                    width: 8,
-                                    height: 8,
-                                    borderRadius: "50%",
-                                    background: hand.color,
-                                }}
-                            />
-                        </div>
-
-                        <div
-                            style={{
-                                display: "grid",
-                                gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
-                                gap: 6,
-                            }}
-                        >
-                            {(["x", "y", "z"] as const).map((axis) => (
-                                <div key={axis}>
-                                    <span
-                                        style={{
-                                            display: "block",
-                                            color: "#8498b2",
-                                            fontSize: 9,
-                                        }}
-                                    >
-                                        {axis.toUpperCase()}
-                                    </span>
-
-                                    <strong
-                                        style={{
-                                            display: "block",
-                                            color: "#e2e8f0",
-                                            fontSize: 11,
-                                            marginTop: 3,
-                                            fontVariantNumeric: "tabular-nums",
-                                        }}
-                                    >
-                                        {hand.point[axis].toFixed(3)}
-                                    </strong>
-                                </div>
-                            ))}
-                        </div>
-
-                        <small
-                            style={{
-                                display: "block",
-                                color: "#8498b2",
-                                fontSize: 9,
-                                marginTop: 6,
-                            }}
-                        >
-                            Metres · Camera-relative estimate
-                        </small>
-                    </div>
-                ))}
-            </div>
-
-            {/* Scene object coordinates */}
-            <div
-                style={{
-                    marginTop: 14,
-                    padding: 11,
-                    borderRadius: 9,
-                    background: "#151f30",
-                    border: "1px solid #293a50",
-                }}
-            >
-                <div
                     style={{
-                        display: "flex",
-                        justifyContent: "space-between",
-                        alignItems: "center",
-                        marginBottom: 9,
+                        display: "grid",
+                        gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
+                        gap: 9,
+                        marginTop: 12,
                     }}
                 >
-                    <strong style={{ fontSize: 11 }}>
-                        3D Scene Coordinates
-                    </strong>
-
-                    <span style={{ color: "#8498b2", fontSize: 9 }}>
-                        {sceneObjects.length} objects
-                    </span>
-                </div>
-
-                <div
-                    style={{
-                        maxHeight: 130,
-                        overflowY: "auto",
-                        display: "flex",
-                        flexDirection: "column",
-                        gap: 7,
-                    }}
-                >
-                    {sceneObjects.map((object) => {
-                        const selected = object.id === selectedObjectId;
-                        const grabbed = object.id === grabbedObjectId;
-
-                        return (
+                    {handPoints.map((hand) => (
+                        <div
+                            key={hand.id}
+                            style={{
+                                padding: 11,
+                                borderRadius: 9,
+                                background: "#151f30",
+                                border: `1px solid ${hand.color}`,
+                                minWidth: 0,
+                            }}
+                        >
                             <div
-                                key={object.id}
                                 style={{
-                                    display: "grid",
-                                    gridTemplateColumns: "minmax(70px, 1fr) repeat(3, minmax(45px, 0.7fr))",
-                                    gap: 6,
+                                    display: "flex",
                                     alignItems: "center",
-                                    padding: "7px 5px",
-                                    borderBottom: "1px solid #293a50",
+                                    justifyContent: "space-between",
+                                    gap: 5,
+                                    marginBottom: 9,
                                 }}
                             >
-                                <span
+                                <strong
                                     style={{
-                                        color: grabbed
-                                            ? "#4ade80"
-                                            : selected
-                                                ? "#facc15"
-                                                : "#cbd5e1",
-                                        fontSize: 10,
-                                        fontWeight: 700,
-                                        overflowWrap: "anywhere",
+                                        fontSize: 11,
+                                        color: hand.color,
                                     }}
                                 >
-                                    {grabbed ? "● " : selected ? "◆ " : ""}
-                                    {object.name}
-                                </span>
+                                    {hand.label}
+                                </strong>
 
+                                <span
+                                    style={{
+                                        width: 8,
+                                        height: 8,
+                                        borderRadius: "50%",
+                                        background: hand.color,
+                                    }}
+                                />
+                            </div>
+
+                            <div
+                                style={{
+                                    display: "grid",
+                                    gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
+                                    gap: 6,
+                                }}
+                            >
                                 {(["x", "y", "z"] as const).map((axis) => (
-                                    <span
-                                        key={axis}
-                                        style={{
-                                            color: "#a9bdd5",
-                                            fontSize: 9,
-                                            fontVariantNumeric: "tabular-nums",
-                                        }}
-                                    >
-                                        {axis.toUpperCase()}{" "}
-                                        {object.position[axis].toFixed(2)}
-                                    </span>
+                                    <div key={axis}>
+                                        <span
+                                            style={{
+                                                display: "block",
+                                                color: "#8498b2",
+                                                fontSize: 9,
+                                            }}
+                                        >
+                                            {axis.toUpperCase()}
+                                        </span>
+
+                                        <strong
+                                            style={{
+                                                display: "block",
+                                                color: "#e2e8f0",
+                                                fontSize: 11,
+                                                marginTop: 3,
+                                                fontVariantNumeric: "tabular-nums",
+                                            }}
+                                        >
+                                            {hand.point[axis].toFixed(3)}
+                                        </strong>
+                                    </div>
                                 ))}
                             </div>
-                        );
-                    })}
 
-                    {sceneObjects.length === 0 && (
-                        <span style={{ color: "#8498b2", fontSize: 10 }}>
-                            No objects in the scene.
+                            <small
+                                style={{
+                                    display: "block",
+                                    color: "#8498b2",
+                                    fontSize: 9,
+                                    marginTop: 6,
+                                }}
+                            >
+                                Metres · Camera-relative estimate
+                            </small>
+                        </div>
+                    ))}
+                </div>
+
+                {/* Scene object coordinates */}
+                <div
+                    style={{
+                        marginTop: 14,
+                        padding: 11,
+                        borderRadius: 9,
+                        background: "#151f30",
+                        border: "1px solid #293a50",
+                    }}
+                >
+                    <div
+                        style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            marginBottom: 9,
+                        }}
+                    >
+                        <strong style={{ fontSize: 11 }}>
+                            3D Scene Coordinates
+                        </strong>
+
+                        <span style={{ color: "#8498b2", fontSize: 9 }}>
+                            {sceneObjects.length} objects
                         </span>
-                    )}
+                    </div>
+
+                    <div
+                        style={{
+                            maxHeight: 130,
+                            overflowY: "auto",
+                            display: "flex",
+                            flexDirection: "column",
+                            gap: 7,
+                        }}
+                    >
+                        {sceneObjects.map((object) => {
+                            const selected = object.id === selectedObjectId;
+                            const grabbed = object.id === grabbedObjectId;
+
+                            return (
+                                <div
+                                    key={object.id}
+                                    style={{
+                                        display: "grid",
+                                        gridTemplateColumns: "minmax(70px, 1fr) repeat(3, minmax(45px, 0.7fr))",
+                                        gap: 6,
+                                        alignItems: "center",
+                                        padding: "7px 5px",
+                                        borderBottom: "1px solid #293a50",
+                                    }}
+                                >
+                                    <span
+                                        style={{
+                                            color: grabbed
+                                                ? "#4ade80"
+                                                : selected
+                                                    ? "#facc15"
+                                                    : "#cbd5e1",
+                                            fontSize: 10,
+                                            fontWeight: 700,
+                                            overflowWrap: "anywhere",
+                                        }}
+                                    >
+                                        {grabbed ? "● " : selected ? "◆ " : ""}
+                                        {object.name}
+                                    </span>
+
+                                    {(["x", "y", "z"] as const).map((axis) => (
+                                        <span
+                                            key={axis}
+                                            style={{
+                                                color: "#a9bdd5",
+                                                fontSize: 9,
+                                                fontVariantNumeric: "tabular-nums",
+                                            }}
+                                        >
+                                            {axis.toUpperCase()}{" "}
+                                            {object.position[axis].toFixed(2)}
+                                        </span>
+                                    ))}
+                                </div>
+                            );
+                        })}
+
+                        {sceneObjects.length === 0 && (
+                            <span style={{ color: "#8498b2", fontSize: 10 }}>
+                                No objects in the scene.
+                            </span>
+                        )}
+                    </div>
+                </div>
+
+                <div>
+                    <span>X</span>
+                    <strong>{point ? `${point.x.toFixed(3)} m` : "--"}</strong>
+                </div>
+
+                <div>
+                    <span>Y</span>
+                    <strong>{point ? `${point.y.toFixed(3)} m` : "--"}</strong>
+                </div>
+
+                <div>
+                    <span>Z</span>
+                    <strong>{point ? `${point.z.toFixed(3)} m` : "--"}</strong>
                 </div>
             </div>
-
-            <div>
-                <span>X</span>
-                <strong>{point ? `${point.x.toFixed(3)} m` : "--"}</strong>
-            </div>
-
-            <div>
-                <span>Y</span>
-                <strong>{point ? `${point.y.toFixed(3)} m` : "--"}</strong>
-            </div>
-
-            <div>
-                <span>Z</span>
-                <strong>{point ? `${point.z.toFixed(3)} m` : "--"}</strong>
-            </div>
-        </div>
         </section>
     );
 }

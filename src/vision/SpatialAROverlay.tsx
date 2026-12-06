@@ -23,6 +23,8 @@ interface SpatialAROverlayProps {
 
     objects: SpatialSceneObject[];
     selectedObjectId: string | null;
+    hoveredObjectId: string | null;
+    grabbedObjectId: string | null;
 }
 
 interface ObjectVisual {
@@ -30,10 +32,11 @@ interface ObjectVisual {
 
     body?: THREE.Mesh<
         THREE.BufferGeometry,
-        THREE.MeshBasicMaterial
+        THREE.Material | THREE.Material[]
     >;
 
-    bodyMaterial?: THREE.MeshBasicMaterial;
+    bodyMaterials?: THREE.Material[];
+    faceTextures?: THREE.Texture[];
 
     edges?: THREE.LineSegments<
         THREE.EdgesGeometry,
@@ -195,12 +198,105 @@ function cloneModelScene(
     return clone;
 }
 
+
+function createCubeFaceTexture(
+    label: string,
+    backgroundColor: string
+): THREE.CanvasTexture | null {
+    const canvas = document.createElement("canvas");
+
+    canvas.width = 256;
+    canvas.height = 256;
+
+    const context = canvas.getContext("2d");
+
+    if (!context) return null;
+
+    // Face background.
+    context.fillStyle = backgroundColor;
+
+    context.fillRect(
+        0,
+        0,
+        canvas.width,
+        canvas.height
+    );
+
+    // Subtle grid to reveal the face's orientation.
+    context.strokeStyle = "rgba(255,255,255,0.16)";
+    context.lineWidth = 1;
+
+    for (let x = 0; x <= 256; x += 32) {
+        context.beginPath();
+        context.moveTo(x, 0);
+        context.lineTo(x, 256);
+        context.stroke();
+    }
+
+    for (let y = 0; y <= 256; y += 32) {
+        context.beginPath();
+        context.moveTo(0, y);
+        context.lineTo(256, y);
+        context.stroke();
+    }
+
+    // Face border.
+    context.strokeStyle = "rgba(255,255,255,0.7)";
+    context.lineWidth = 7;
+
+    context.strokeRect(9, 9, 238, 238);
+
+    // Direction label.
+    context.fillStyle = "#ffffff";
+    context.font = "bold 27px Arial";
+    context.textAlign = "center";
+    context.textBaseline = "middle";
+
+    context.shadowColor = "rgba(0,0,0,0.55)";
+    context.shadowBlur = 8;
+
+    context.fillText(
+        label,
+        128,
+        128
+    );
+
+    context.shadowBlur = 0;
+
+    // Orientation marker.
+    context.beginPath();
+
+    context.arc(
+        128,
+        66,
+        9,
+        0,
+        Math.PI * 2
+    );
+
+    context.fillStyle = "#ffffff";
+    context.fill();
+
+    const texture = new THREE.CanvasTexture(canvas);
+
+    texture.colorSpace = THREE.SRGBColorSpace;
+
+    texture.anisotropy = 2;
+
+    return texture;
+}
+
+
+
 function createObjectVisual(
     object: SpatialSceneObject
 ): ObjectVisual {
     const root = new THREE.Group();
 
-    // Imported GLB/GLTF model.
+    // --------------------------------------------------
+    // IMPORTED GLB / GLTF MODEL
+    // --------------------------------------------------
+
     if (object.type === "model" && object.modelScene) {
         const modelRoot = cloneModelScene(
             object.modelScene
@@ -208,18 +304,14 @@ function createObjectVisual(
 
         root.add(modelRoot);
 
-        // Highlight the selected model without destroying
-        // its original materials or textures.
+        // Imported models retain their original materials.
+        // The selection helper has a separate colour treatment.
         const outline = new THREE.BoxHelper(
             modelRoot,
-            0xfacc15
+            0xa78bfa
         );
 
         outline.visible = false;
-
-        // Important:
-        // Do not add the BoxHelper to the transformed model root.
-        // Its geometry is calculated in world coordinates.
 
         return {
             root,
@@ -228,22 +320,68 @@ function createObjectVisual(
         };
     }
 
-    // Existing primitive geometry.
+    // --------------------------------------------------
+    // PRIMITIVE GEOMETRY
+    // --------------------------------------------------
+
     const geometry = createPrimitiveGeometry(
         object.type
     );
 
-    const bodyMaterial = new THREE.MeshBasicMaterial({
-        color: object.color,
-        transparent: true,
-        opacity: 0.22,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-    });
+    let bodyMaterials: THREE.Material[];
+    const faceTextures: THREE.Texture[] = [];
+
+    if (object.type === "cube") {
+        // BoxGeometry groups:
+        // +X, -X, +Y, -Y, +Z, -Z.
+        const faces = [
+            { label: "RIGHT", color: "#d87942" },
+            { label: "LEFT", color: "#557bc3" },
+            { label: "TOP", color: "#299b76" },
+            { label: "BOTTOM", color: "#a84d80" },
+            { label: "FRONT", color: "#167eae" },
+            { label: "BACK", color: "#6950a7" },
+        ];
+
+        bodyMaterials = faces.map((face) => {
+            const texture = createCubeFaceTexture(
+                face.label,
+                face.color
+            );
+
+            if (texture) {
+                faceTextures.push(texture);
+            }
+
+            return new THREE.MeshStandardMaterial({
+                map: texture ?? undefined,
+                color: object.color,
+                transparent: true,
+                opacity: 0.87,
+                roughness: 0.65,
+                metalness: 0.04,
+                side: THREE.DoubleSide,
+                depthWrite: false,
+            });
+        });
+    } else {
+        // Other primitives use solid shaded materials.
+        bodyMaterials = [
+            new THREE.MeshStandardMaterial({
+                color: object.color,
+                transparent: true,
+                opacity: 0.88,
+                roughness: 0.55,
+                metalness: 0.06,
+                side: THREE.DoubleSide,
+                depthWrite: false,
+            }),
+        ];
+    }
 
     const body = new THREE.Mesh(
         geometry,
-        bodyMaterial
+        bodyMaterials
     );
 
     const edgeGeometry = new THREE.EdgesGeometry(
@@ -253,7 +391,7 @@ function createObjectVisual(
     const edgeMaterial = new THREE.LineBasicMaterial({
         color: object.color,
         transparent: true,
-        opacity: 0.98,
+        opacity: 1,
     });
 
     const edges = new THREE.LineSegments(
@@ -267,32 +405,34 @@ function createObjectVisual(
     return {
         root,
         body,
-        bodyMaterial,
+        bodyMaterials,
+        faceTextures,
         edges,
         edgeMaterial,
     };
 }
+
+
 
 function disposeVisual(visual: ObjectVisual) {
     if (visual.body) {
         visual.body.geometry.dispose();
     }
 
-    if (visual.bodyMaterial) {
-        visual.bodyMaterial.dispose();
-    }
+    visual.bodyMaterials?.forEach((material) => {
+        material.dispose();
+    });
+
+    visual.faceTextures?.forEach((texture) => {
+        texture.dispose();
+    });
 
     if (visual.edges) {
         visual.edges.geometry.dispose();
     }
 
-    if (visual.edgeMaterial) {
-        visual.edgeMaterial.dispose();
-    }
+    visual.edgeMaterial?.dispose();
 
-    // Dispose the cloned model geometry and materials.
-    // Textures are shared by cloned materials and are not
-    // disposed here.
     if (visual.modelRoot) {
         visual.modelRoot.traverse((child) => {
             if (child instanceof THREE.Mesh) {
@@ -324,6 +464,7 @@ function disposeVisual(visual: ObjectVisual) {
     }
 }
 
+
 export default function SpatialAROverlay({
     point,
     enabled,
@@ -335,11 +476,15 @@ export default function SpatialAROverlay({
     calibrationImageHeight,
     objects,
     selectedObjectId,
+    hoveredObjectId,
+    grabbedObjectId,
 }: SpatialAROverlayProps) {
     const hostRef = useRef<HTMLDivElement>(null);
 
     const objectsRef = useRef(objects);
     const selectedObjectIdRef = useRef(selectedObjectId);
+    const hoveredObjectIdRef = useRef(hoveredObjectId);
+    const grabbedObjectIdRef = useRef(grabbedObjectId);
     const pointRef = useRef(point);
 
     useEffect(() => {
@@ -349,6 +494,14 @@ export default function SpatialAROverlay({
     useEffect(() => {
         selectedObjectIdRef.current = selectedObjectId;
     }, [selectedObjectId]);
+
+    useEffect(() => {
+        hoveredObjectIdRef.current = hoveredObjectId;
+    }, [hoveredObjectId]);
+
+    useEffect(() => {
+        grabbedObjectIdRef.current = grabbedObjectId;
+    }, [grabbedObjectId]);
 
     useEffect(() => {
         pointRef.current = point;
@@ -465,6 +618,8 @@ export default function SpatialAROverlay({
                 calibrationImageHeight,
                 objects: [],
                 selectedObjectId: null,
+                hoveredObjectId: null,
+                grabbedObjectId: null,
             })
         );
 
@@ -518,6 +673,22 @@ export default function SpatialAROverlay({
                 const selected =
                     object.id === selectedObjectIdRef.current;
 
+                const hovered =
+                    object.id === hoveredObjectIdRef.current;
+
+                const grabbed =
+                    object.id === grabbedObjectIdRef.current;
+
+                const interactionColor = grabbed
+                    ? "#22c55e"
+                    : hovered
+                        ? "#a3e635"
+                        : selected
+                            ? "#facc15"
+                            : object.type === "model"
+                                ? "#a78bfa"
+                                : object.color;
+
                 // SpatialSketch coordinates to raw camera coordinates.
                 visual.root.position.set(
                     -object.position.x,
@@ -543,34 +714,59 @@ export default function SpatialAROverlay({
 
                 visual.root.visible = object.visible;
 
-                if (
-                    visual.bodyMaterial &&
-                    visual.edgeMaterial
-                ) {
-                    visual.bodyMaterial.color.set(object.color);
-                    visual.bodyMaterial.opacity = selected
-                        ? 0.3
-                        : 0.2;
 
-                    visual.edgeMaterial.color.set(
-                        selected ? "#facc15" : object.color
-                    );
+                if (visual.bodyMaterials) {
+                    const emissiveColor = grabbed
+                        ? "#22c55e"
+                        : hovered
+                            ? "#84cc16"
+                            : selected
+                                ? "#eab308"
+                                : "#000000";
 
-                    visual.edgeMaterial.opacity = selected
-                        ? 1
-                        : 0.85;
+                    const emissiveIntensity = grabbed
+                        ? 0.42
+                        : hovered
+                            ? 0.25
+                            : selected
+                                ? 0.16
+                                : 0;
+
+                    visual.bodyMaterials.forEach((material) => {
+                        if (material instanceof THREE.MeshStandardMaterial) {
+                            // Non-cube primitives follow their configured colour.
+                            // Cube face textures retain their six distinct colours.
+                            if (object.type !== "cube") {
+                                material.color.set(object.color);
+                            }
+
+                            material.emissive.set(emissiveColor);
+                            material.emissiveIntensity = emissiveIntensity;
+                        }
+                    });
                 }
 
+                if (visual.edgeMaterial) {
+                    visual.edgeMaterial.color.set(interactionColor);
+
+                    visual.edgeMaterial.opacity =
+                        grabbed ? 1 : hovered ? 1 : selected ? 1 : 0.85;
+                }
+
+
                 if (visual.modelRoot && visual.outline) {
-                    // Update the complete parent hierarchy first.
                     cameraSpace.updateMatrixWorld(true);
 
                     visual.outline.visible =
-                        selected && object.visible;
+                        object.visible &&
+                        (selected || hovered || grabbed);
 
                     if (visual.outline.visible) {
-                        // Recalculate the model's actual world-space bounds.
                         visual.outline.update();
+
+                        const outlineMaterial = visual.outline.material;
+
+                        outlineMaterial.color.set(interactionColor);
                     }
                 }
             }
