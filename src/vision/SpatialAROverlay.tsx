@@ -2,6 +2,11 @@
 import { useEffect, useRef } from "react";
 import * as THREE from "three";
 import {
+    FilesetResolver,
+    ImageSegmenter,
+} from "@mediapipe/tasks-vision";
+import type { RefObject } from "react";
+import {
     clone as cloneSkeleton,
 } from "three/addons/utils/SkeletonUtils.js";
 
@@ -9,6 +14,8 @@ import type { SpatialPoint } from "./spatialMapping";
 import type { SpatialSceneObject } from "./spatialScene";
 
 interface SpatialAROverlayProps {
+    videoRef: RefObject<HTMLVideoElement | null>;
+
     point: SpatialPoint | null;
     enabled: boolean;
 
@@ -466,6 +473,7 @@ function disposeVisual(visual: ObjectVisual) {
 
 
 export default function SpatialAROverlay({
+    videoRef,
     point,
     enabled,
     imageWidth,
@@ -480,6 +488,10 @@ export default function SpatialAROverlay({
     grabbedObjectId,
 }: SpatialAROverlayProps) {
     const hostRef = useRef<HTMLDivElement>(null);
+
+    const segmentationStatusRef = useRef<
+        "loading" | "ready" | "unavailable"
+    >("loading");
 
     const objectsRef = useRef(objects);
     const selectedObjectIdRef = useRef(selectedObjectId);
@@ -520,6 +532,31 @@ export default function SpatialAROverlay({
         }
 
         let renderer: THREE.WebGLRenderer;
+        let segmenter: ImageSegmenter | null = null;
+        let segmentationActive = false;
+        let effectActive = true;
+
+        let lastSegmentationAt = 0;
+        let lastVideoTime = -1;
+
+        let segmentationMaskCanvas: HTMLCanvasElement | null = null;
+        let segmentationMaskContext: CanvasRenderingContext2D | null = null;
+
+        const outputCanvas = document.createElement("canvas");
+        const outputContext = outputCanvas.getContext("2d", {
+            alpha: true,
+        });
+
+        if (!outputContext) return;
+
+        outputCanvas.style.position = "absolute";
+        outputCanvas.style.display = "block";
+        outputCanvas.style.pointerEvents = "none";
+        outputCanvas.style.zIndex = "1";
+        outputCanvas.style.transform = "scaleX(-1)";
+        outputCanvas.style.transformOrigin = "center center";
+
+        host.appendChild(outputCanvas);
 
         try {
             renderer = new THREE.WebGLRenderer({
@@ -533,12 +570,157 @@ export default function SpatialAROverlay({
                 "Spatial AR WebGL initialization failed:",
                 error
             );
+            host.removeChild(outputCanvas);
             return;
         }
 
         renderer.setPixelRatio(
             Math.min(window.devicePixelRatio || 1, 1.5)
         );
+
+        const initializeSegmentation = async () => {
+            try {
+                const vision = await FilesetResolver.forVisionTasks(
+                    "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.3.0/wasm"
+                );
+
+                const initializedSegmenter =
+                    await ImageSegmenter.createFromOptions(
+                        vision,
+                        {
+                            baseOptions: {
+                                modelAssetPath:
+                                    "https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter/float16/1/selfie_segmenter.tflite",
+                                delegate: "GPU",
+                            },
+
+                            runningMode: "VIDEO",
+                            outputCategoryMask: false,
+                            outputConfidenceMasks: true,
+                        }
+                    );
+
+                if (!effectActive || !host.isConnected) {
+                    initializedSegmenter.close();
+                    return;
+                }
+
+                segmenter = initializedSegmenter;
+                segmentationActive = true;
+
+                segmentationStatusRef.current = "ready";
+
+                console.info(
+                    "[SpatialSketch] Person segmentation initialized."
+                );
+            } catch (error) {
+                if (effectActive) {
+                    segmentationStatusRef.current = "unavailable";
+                }
+
+                console.warn(
+                    "[SpatialSketch] Person segmentation unavailable. Rendering without real-world occlusion.",
+                    error
+                );
+            }
+        };
+
+        void initializeSegmentation();
+
+        const updateSegmentationMask = (
+            video: HTMLVideoElement,
+            timestamp: number
+        ) => {
+            if (
+                !segmenter ||
+                !segmentationActive ||
+                video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA ||
+                video.currentTime === lastVideoTime ||
+                timestamp - lastSegmentationAt < 100
+            ) {
+                return;
+            }
+
+            lastVideoTime = video.currentTime;
+            lastSegmentationAt = timestamp;
+
+            try {
+                segmenter.segmentForVideo(
+                    video,
+                    timestamp,
+                    (result) => {
+                        const mask = result.confidenceMasks?.[0];
+
+                        if (!mask) return;
+
+                        const maskWidth = mask.width;
+                        const maskHeight = mask.height;
+
+                        const confidence = mask.getAsFloat32Array();
+
+                        if (
+                            !segmentationMaskCanvas ||
+                            segmentationMaskCanvas.width !== maskWidth ||
+                            segmentationMaskCanvas.height !== maskHeight
+                        ) {
+                            segmentationMaskCanvas =
+                                document.createElement("canvas");
+
+                            segmentationMaskCanvas.width = maskWidth;
+                            segmentationMaskCanvas.height = maskHeight;
+
+                            segmentationMaskContext =
+                                segmentationMaskCanvas.getContext("2d", {
+                                    willReadFrequently: true,
+                                });
+                        }
+
+                        if (!segmentationMaskContext) {
+                            mask.close();
+                            return;
+                        }
+
+                        const imageData =
+                            segmentationMaskContext.createImageData(
+                                maskWidth,
+                                maskHeight
+                            );
+
+                        for (let i = 0; i < confidence.length; i++) {
+                            const alpha = Math.max(
+                                0,
+                                Math.min(
+                                    1,
+                                    (confidence[i] - 0.35) / 0.35
+                                )
+                            );
+
+                            const pixelIndex = i * 4;
+
+                            imageData.data[pixelIndex] = 0;
+                            imageData.data[pixelIndex + 1] = 0;
+                            imageData.data[pixelIndex + 2] = 0;
+
+                            imageData.data[pixelIndex + 3] =
+                                Math.round(alpha * 255);
+                        }
+
+                        segmentationMaskContext.putImageData(
+                            imageData,
+                            0,
+                            0
+                        );
+
+                        mask.close();
+                    }
+                );
+            } catch (error) {
+                console.warn(
+                    "[SpatialSketch] Segmentation frame failed:",
+                    error
+                );
+            }
+        };
 
         // Correct colour-space output for imported GLTF textures.
         renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -610,6 +792,7 @@ export default function SpatialAROverlay({
             getIntrinsics({
                 point: null,
                 enabled: true,
+                videoRef,
                 imageWidth,
                 imageHeight,
                 focalLengthPx,
@@ -817,7 +1000,25 @@ export default function SpatialAROverlay({
                 false
             );
 
+            outputCanvas.width = Math.max(
+                1,
+                Math.round(displayWidth * renderer.getPixelRatio())
+            );
+
+            outputCanvas.height = Math.max(
+                1,
+                Math.round(displayHeight * renderer.getPixelRatio())
+            );
+
             Object.assign(canvas.style, {
+                left: `${left}px`,
+                top: `${top}px`,
+                width: `${displayWidth}px`,
+                height: `${displayHeight}px`,
+                visibility: "hidden",
+            });
+
+            Object.assign(outputCanvas.style, {
                 left: `${left}px`,
                 top: `${top}px`,
                 width: `${displayWidth}px`,
@@ -832,7 +1033,7 @@ export default function SpatialAROverlay({
 
         let animationId = 0;
 
-        const animate = () => {
+        const animate = (timestamp: number) => {
             animationId = requestAnimationFrame(animate);
 
             const currentPoint = pointRef.current;
@@ -852,11 +1053,57 @@ export default function SpatialAROverlay({
             syncSceneObjects();
 
             renderer.render(scene, camera);
+
+            const video = videoRef.current;
+
+            if (video && segmentationActive) {
+                updateSegmentationMask(video, timestamp);
+            }
+
+            // Compose the virtual scene and remove pixels occupied
+            // by the segmented person.
+            outputContext.setTransform(1, 0, 0, 1, 0, 0);
+
+            outputContext.clearRect(
+                0,
+                0,
+                outputCanvas.width,
+                outputCanvas.height
+            );
+
+            outputContext.globalCompositeOperation = "source-over";
+
+            outputContext.drawImage(
+                canvas,
+                0,
+                0,
+                outputCanvas.width,
+                outputCanvas.height
+            );
+
+            if (segmentationMaskCanvas) {
+                outputContext.globalCompositeOperation =
+                    "destination-out";
+
+                outputContext.drawImage(
+                    segmentationMaskCanvas,
+                    0,
+                    0,
+                    outputCanvas.width,
+                    outputCanvas.height
+                );
+
+                outputContext.globalCompositeOperation =
+                    "source-over";
+            }
         };
 
-        animate();
+        animationId = requestAnimationFrame(animate);
 
         return () => {
+            effectActive = false;
+            segmentationActive = false;
+
             cancelAnimationFrame(animationId);
             observer.disconnect();
 
@@ -877,6 +1124,23 @@ export default function SpatialAROverlay({
 
             renderer.dispose();
 
+            segmenter?.close();
+            segmenter = null;
+
+            segmentationMaskCanvas = null;
+            segmentationMaskContext = null;
+
+            outputContext.clearRect(
+                0,
+                0,
+                outputCanvas.width,
+                outputCanvas.height
+            );
+
+            if (outputCanvas.parentElement === host) {
+                host.removeChild(outputCanvas);
+            }
+
             if (canvas.parentElement === host) {
                 host.removeChild(canvas);
             }
@@ -889,6 +1153,7 @@ export default function SpatialAROverlay({
         cameraMatrix,
         calibrationImageWidth,
         calibrationImageHeight,
+        videoRef,
     ]);
 
     return (
