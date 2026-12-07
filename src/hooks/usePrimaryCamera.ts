@@ -127,6 +127,7 @@ export function usePrimaryCamera({ backgroundPixelsRef, calculateBackgroundDiffe
 
       lastUpdateAt: 0,
       suppressSingleUntilOpen: false,
+      rotationAxis: null,
     };
 
     setTwoHandActive(false);
