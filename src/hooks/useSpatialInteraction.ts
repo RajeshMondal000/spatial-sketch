@@ -899,8 +899,16 @@ export function useSpatialInteraction({ focalLengthPxRef, gestureDepthModeRef, h
 
       // Screen-left hand and screen-right hand produce opposite
       // directions for equivalent sideways palm movements.
+      // Screen-left hand: positive contribution.
+      // Screen-right hand: opposite contribution.
+      //
+      // Use the strongest hand contribution so that rotating
+      // either hand remains responsive, even if the other hand
+      // stays relatively still.
       const horizontalDelta =
-        (firstYawDelta - secondYawDelta) / 2;
+        Math.abs(firstYawDelta) >= Math.abs(secondYawDelta)
+          ? firstYawDelta
+          : -secondYawDelta;
 
       const yawDeadzone = THREE.MathUtils.degToRad(2.5);
 
