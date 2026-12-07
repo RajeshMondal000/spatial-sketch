@@ -9,7 +9,6 @@ import { FloatingWindow, Metric } from "./components/UtilityWindows";
 import {
   averagePalmNormal,
   drawHand,
-  estimatePalmNormal,
   estimateTrackedHandPoint,
   type WorldHandLandmark,
 } from "./utils/handGeometry";
@@ -76,180 +75,30 @@ import {
   type SpatialSceneObject,
 } from "./vision/spatialScene";
 
-type Status = "idle" | "starting" | "running" | "error";
+import type {
+  Status,
+  ObjectGestureState,
+  WidthReading,
+  GrabbedObjectInfo,
+  CameraStreamMetrics,
+  StereoRuntimeDiagnostics,
+} from "./types/app.types";
+import { createObjectGestureState } from "./types/app.types";
+import {
+  STORAGE_KEY,
+  PALM_SPAN_STORAGE_KEY,
+  BACKGROUND_WIDTH,
+  BACKGROUND_HEIGHT,
+  INITIAL_STEREO_DIAGNOSTICS,
+  STEREO_THRESHOLDS,
+  INITIAL_CAMERA_METRICS,
+  INITIAL_DEBUG,
+  SAMPLE_DEFINITIONS,
+} from "./config/appConfig";
+import { format } from "./utils/format";
+import { loadSavedCalibration } from "./utils/calibrationStorage";
+import { createStereoCheckerboardSvg } from "./utils/stereoCheckerboard";
 
-
-type ObjectGestureState = {
-  pinching: boolean;
-  grabbedObjectId: string | null;
-  offset: SpatialPoint | null;
-  lastMoveAt: number;
-};
-
-const createObjectGestureState = (): ObjectGestureState => ({
-  pinching: false,
-  grabbedObjectId: null,
-  offset: null,
-  lastMoveAt: 0,
-});
-
-
-const STORAGE_KEY = "spatial-sketch-depth-calibration";
-const PALM_SPAN_STORAGE_KEY = "spatial-sketch-palm-span-cm";
-const BACKGROUND_WIDTH = 96;
-const BACKGROUND_HEIGHT = 72;
-
-
-interface DebugData {
-  detected: boolean;
-  fps: number;
-  x: number | null;
-  y: number | null;
-  imageZ: number | null;
-  worldZ: number | null;
-  palmWidth: number | null;
-  rawDepth: number | null;
-  filteredDepth: number | null;
-  backgroundDifference: number | null;
-  tipDepthCm: number | null;
-  palmPoseConfidence: number | null;
-}
-
-interface WidthReading {
-  timestamp: number;
-  width: number;
-  length: number;
-}
-
-interface GrabbedObjectInfo {
-  objectId: string;
-  objectName: string;
-  mode: "one-hand" | "two-hand";
-}
-
-interface CameraStreamMetrics {
-  width: number;
-  height: number;
-  reportedFps: number | null;
-  observedFps: number;
-  frameArrivalGapMs: number | null;
-  inferenceFps: number;
-}
-
-interface StereoRuntimeDiagnostics {
-  status: string;
-  pairSkewMs: number | null;
-  rayGapMm: number | null;
-  reprojectionErrorPx: number | null;
-  depthCm: number | null;
-}
-
-const INITIAL_STEREO_DIAGNOSTICS: StereoRuntimeDiagnostics = {
-  status: "Calibration not loaded",
-  pairSkewMs: null,
-  rayGapMm: null,
-  reprojectionErrorPx: null,
-  depthCm: null,
-};
-
-interface StereoThresholds {
-  maxPairSkewMs: number;
-  maxRayGapMm: number;
-  maxReprojectionErrorPx: number;
-  minDepthMm: number;
-  maxDepthMm: number;
-}
-
-const STEREO_THRESHOLDS: StereoThresholds = {
-  maxPairSkewMs: 75,
-  maxRayGapMm: 40,
-  maxReprojectionErrorPx: 8,
-  minDepthMm: 150,
-  maxDepthMm: 3000,
-};
-
-const INITIAL_CAMERA_METRICS: CameraStreamMetrics = {
-  width: 0,
-  height: 0,
-  reportedFps: null,
-  observedFps: 0,
-  inferenceFps: 0,
-  frameArrivalGapMs: null,
-};
-
-
-const INITIAL_DEBUG: DebugData = {
-  detected: false,
-  fps: 0,
-  x: null,
-  y: null,
-  imageZ: null,
-  worldZ: null,
-  palmWidth: null,
-  rawDepth: null,
-  filteredDepth: null,
-  backgroundDifference: null,
-  tipDepthCm: null,
-  palmPoseConfidence: null,
-};
-
-const SAMPLE_DEFINITIONS: Array<{
-  id: CalibrationPointId;
-  label: string;
-}> = [
-    { id: "near", label: "Near position" },
-    { id: "middle", label: "Middle position" },
-    { id: "far", label: "Far position" },
-  ];
-
-
-function format(value: number | null, digits = 2) {
-  return value === null ? "--" : value.toFixed(digits);
-}
-
-function loadSavedCalibration() {
-  try {
-    const saved = localStorage.getItem(STORAGE_KEY);
-
-    if (!saved) {
-      return {
-        calibration: null,
-        backgroundDistance: "",
-        physicalPalmSpanCm: "",
-      };
-    };
-
-    const parsed = JSON.parse(saved) as {
-      samples?: DepthSample[];
-      backgroundDistance?: string;
-    };
-
-    const calibration = Array.isArray(parsed.samples)
-      ? buildDepthCalibration(parsed.samples)
-      : null;
-
-    const savedPalmSpan = localStorage.getItem(
-      PALM_SPAN_STORAGE_KEY
-    );
-
-    return {
-      calibration,
-      backgroundDistance:
-        typeof parsed.backgroundDistance === "string"
-          ? parsed.backgroundDistance
-          : "",
-      physicalPalmSpanCm: savedPalmSpan ?? "",
-    };
-  } catch (cause) {
-    console.warn("Could not restore calibration:", cause);
-
-    return {
-      calibration: null,
-      backgroundDistance: "",
-      physicalPalmSpanCm: "",
-    };
-  }
-}
 
 
 function App() {
@@ -3061,8 +2910,6 @@ function App() {
       : "MONOCULAR · CAMERA 1";
 
   const downloadStereoCheckerboard = () => {
-    const columns = Math.max(3, Math.floor(stereoBoardColumns));
-    const rows = Math.max(3, Math.floor(stereoBoardRows));
     const square = Number(stereoSquareSizeMm);
 
     if (!Number.isFinite(square) || square <= 0) {
@@ -3070,39 +2917,13 @@ function App() {
       return;
     }
 
-    const margin = square / 2;
-
-    const width = (columns + 2) * square;
-    const height = (rows + 2) * square;
-
-    let squares = "";
-
-    // A 9 x 6 inner-corner board needs 10 x 7 squares.
-    for (let row = 0; row <= rows; row++) {
-      for (let col = 0; col <= columns; col++) {
-        if ((row + col) % 2 === 0) {
-          const x = margin + col * square;
-          const y = margin + row * square;
-
-          squares += `<rect x="${x}" y="${y}" width="${square}" height="${square}" fill="#000"/>`;
-        }
-      }
-    }
-
-    const svg = `
-    <svg xmlns="http://www.w3.org/2000/svg"
-         width="${width}mm"
-         height="${height}mm"
-         viewBox="0 0 ${width} ${height}">
-      <rect width="${width}" height="${height}" fill="white"/>
-      ${squares}
-    </svg>
-  `;
-
-    const blob = new Blob([svg], {
-      type: "image/svg+xml",
+    const svg = createStereoCheckerboardSvg({
+      columns: stereoBoardColumns,
+      rows: stereoBoardRows,
+      squareSizeMm: square,
     });
 
+    const blob = new Blob([svg], { type: "image/svg+xml" });
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
 

@@ -1,0 +1,69 @@
+import type { SpatialPoint } from "../vision/spatialMapping";
+
+export type Status = "idle" | "starting" | "running" | "error";
+
+export type ObjectGestureState = {
+  pinching: boolean;
+  grabbedObjectId: string | null;
+  offset: SpatialPoint | null;
+  lastMoveAt: number;
+};
+
+export const createObjectGestureState = (): ObjectGestureState => ({
+  pinching: false,
+  grabbedObjectId: null,
+  offset: null,
+  lastMoveAt: 0,
+});
+
+export interface DebugData {
+  detected: boolean;
+  fps: number;
+  x: number | null;
+  y: number | null;
+  imageZ: number | null;
+  worldZ: number | null;
+  palmWidth: number | null;
+  rawDepth: number | null;
+  filteredDepth: number | null;
+  backgroundDifference: number | null;
+  tipDepthCm: number | null;
+  palmPoseConfidence: number | null;
+}
+
+export interface WidthReading {
+  timestamp: number;
+  width: number;
+  length: number;
+}
+
+export interface GrabbedObjectInfo {
+  objectId: string;
+  objectName: string;
+  mode: "one-hand" | "two-hand";
+}
+
+export interface CameraStreamMetrics {
+  width: number;
+  height: number;
+  reportedFps: number | null;
+  observedFps: number;
+  frameArrivalGapMs: number | null;
+  inferenceFps: number;
+}
+
+export interface StereoRuntimeDiagnostics {
+  status: string;
+  pairSkewMs: number | null;
+  rayGapMm: number | null;
+  reprojectionErrorPx: number | null;
+  depthCm: number | null;
+}
+
+export interface StereoThresholds {
+  maxPairSkewMs: number;
+  maxRayGapMm: number;
+  maxReprojectionErrorPx: number;
+  minDepthMm: number;
+  maxDepthMm: number;
+}
