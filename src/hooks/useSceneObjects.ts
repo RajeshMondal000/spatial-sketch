@@ -15,7 +15,7 @@ type UseSceneObjectsOptions = {
   objectsRef: MutableRefObject<SpatialSceneObject[]>;
   selectedIdRef: MutableRefObject<string | null>;
   hoveredIdsByHandRef: MutableRefObject<[string | null, string | null]>;
-  gestureRefs: MutableRefObject<[ObjectGestureState, ObjectGestureState]>;
+  gestureStateRef: MutableRefObject<[ObjectGestureState, ObjectGestureState]>;
   setObjects: Dispatch<SetStateAction<SpatialSceneObject[]>>;
   setSelectedId: Dispatch<SetStateAction<string | null>>;
   setHoveredIdsByHand: Dispatch<SetStateAction<[string | null, string | null]>>;
@@ -27,10 +27,16 @@ type UseSceneObjectsOptions = {
 
 /** Owns scene collection edits and local GLB/self-contained GLTF imports. */
 export function useSceneObjects({
-  objectsRef, selectedIdRef, hoveredIdsByHandRef, gestureRefs,
+  objectsRef, selectedIdRef, hoveredIdsByHandRef, gestureStateRef,
   setObjects, setSelectedId, setHoveredIdsByHand, setGrabFeedback,
   setInteractionMessage, setModelImportBusy, setModelImportMessage,
 }: UseSceneObjectsOptions) {
+  const updateSceneObject = useCallback((id: string, patch: Partial<SpatialSceneObject>) => {
+    const updated = objectsRef.current.map(object => object.id === id ? { ...object, ...patch } : object);
+    objectsRef.current = updated;
+    setObjects(updated);
+  }, [objectsRef, setObjects]);
+
   const addSceneObject = useCallback((type: SpatialPrimitiveType) => {
     const object = createSpatialSceneObject(type, objectsRef.current.length);
     const next = [...objectsRef.current, object];
@@ -76,9 +82,9 @@ export function useSceneObjects({
     hoveredIdsByHandRef.current = [null, null];
     setHoveredIdsByHand([null, null]);
     setGrabFeedback(null);
-    gestureRefs.current = [createObjectGestureState(), createObjectGestureState()];
+    gestureStateRef.current = [createObjectGestureState(), createObjectGestureState()];
     setInteractionMessage("Scene cleared. Create a new object to begin.");
-  }, [objectsRef, selectedIdRef, hoveredIdsByHandRef, gestureRefs, setObjects, setSelectedId, setHoveredIdsByHand, setGrabFeedback, setInteractionMessage]);
+  }, [objectsRef, selectedIdRef, hoveredIdsByHandRef, gestureStateRef, setObjects, setSelectedId, setHoveredIdsByHand, setGrabFeedback, setInteractionMessage]);
 
   const handleModelImport = useCallback(async (event: ChangeEvent<HTMLInputElement>) => {
     const input = event.currentTarget;
@@ -127,5 +133,5 @@ export function useSceneObjects({
     }
   }, [objectsRef, selectedIdRef, setObjects, setSelectedId, setInteractionMessage, setModelImportBusy, setModelImportMessage]);
 
-  return { addSceneObject, duplicateSceneObject, deleteSelectedSceneObject, clearSceneObjects, handleModelImport };
+  return { addSceneObject, duplicateSceneObject, deleteSelectedSceneObject, clearSceneObjects, handleModelImport, updateSceneObject };
 }

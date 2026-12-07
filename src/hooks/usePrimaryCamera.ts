@@ -1,0 +1,698 @@
+import { useCallback, type Dispatch, type MutableRefObject, type RefObject, type SetStateAction } from "react";
+import type { HandLandmarker, NormalizedLandmark } from "@mediapipe/tasks-vision";
+import type { DebugData, GrabbedObjectInfo, ObjectGestureState, Status, WidthReading } from "../types/app.types";
+import { createObjectGestureState } from "../types/app.types";
+import { INITIAL_DEBUG } from "../config/appConfig";
+import { drawHand, estimateTrackedHandPoint, type WorldHandLandmark } from "../utils/handGeometry";
+import { detachCameraVideo, attachCameraStream, requestCameraStream, stopCameraStream } from "../utils/cameraResources";
+import { estimateDepthCm, estimatePalmPoseConfidence, getPalmLengthPx, getPalmWidthPx, type DepthCalibration } from "../vision/depthCalibration";
+import { createHandLandmarker } from "../vision/handLandmarker";
+import { projectToCameraSpace, OneEuroFilter3D, type SpatialPoint } from "../vision/spatialMapping";
+import { findSpatialObjectAtImagePoint } from "../vision/spatialHitTest";
+import type { PixelObservation, StereoCalibration } from "../vision/stereoReconstruction";
+import type { SpatialSceneObject } from "../vision/spatialScene";
+import type { SpatialHandPosition } from "../vision/SpatialPreview";
+import type { TwoHandGestureState } from "./useSpatialInteraction";
+
+type PrimaryCameraOptions = {
+  backgroundPixelsRef: MutableRefObject<Uint8ClampedArray | null>;
+  calculateBackgroundDifference: (video: HTMLVideoElement) => number | null;
+  calibrationRef: MutableRefObject<DepthCalibration | null>;
+  filteredDepthRef: MutableRefObject<number | null>;
+  focalLengthPxRef: MutableRefObject<number | null>;
+  handSpatialFiltersRef: MutableRefObject<OneEuroFilter3D[]>;
+  handleSceneGesture: (point: SpatialPoint | null, landmarks: NormalizedLandmark[] | null, timestamp: number, handIndex?: 0 | 1) => void;
+  handleTwoHandGesture: (first: NormalizedLandmark[] | null, second: NormalizedLandmark[] | null, timestamp: number, firstWorld: WorldHandLandmark[] | null, secondWorld: WorldHandLandmark[] | null) => boolean;
+  horizontalFovDeg: number;
+  hoveredObjectIdsByHandRef: MutableRefObject<[string | null, string | null]>;
+  landmarkCanvasRef: RefObject<HTMLCanvasElement | null>;
+  lastStereoPairKeyRef: MutableRefObject<string>;
+  landmarkerRef: MutableRefObject<HandLandmarker | null>;
+  objectGestureRef: MutableRefObject<[ObjectGestureState, ObjectGestureState]>;
+  primaryActiveDeviceIdRef: MutableRefObject<string>;
+  primaryCameraId: string;
+  primaryHandLandmarksRef: MutableRefObject<NormalizedLandmark[] | null>;
+  primaryLatestFrameAtRef: MutableRefObject<number | null>;
+  primaryStereoTipRef: MutableRefObject<PixelObservation | null>;
+  rafRef: MutableRefObject<number | null>;
+  recentWidthsRef: MutableRefObject<WidthReading[]>;
+  refreshCameraDevices: () => Promise<void>;
+  sceneObjectsRef: MutableRefObject<SpatialSceneObject[]>;
+  setBackgroundCaptured: Dispatch<SetStateAction<boolean>>;
+  setCameraAspectRatio: Dispatch<SetStateAction<number>>;
+  setCameraImageWidth: Dispatch<SetStateAction<number>>;
+  setDebug: Dispatch<SetStateAction<DebugData>>;
+  setError: Dispatch<SetStateAction<string>>;
+  setGrabFeedback: (next: GrabbedObjectInfo | null) => void;
+  setHoveredObjectIdsByHand: Dispatch<SetStateAction<[string | null, string | null]>>;
+  setPrimaryActiveDeviceId: Dispatch<SetStateAction<string>>;
+  setPrimaryCameraLabel: Dispatch<SetStateAction<string>>;
+  setPrimaryReportedFps: Dispatch<SetStateAction<number | null>>;
+  setSpatialHandPositions: Dispatch<SetStateAction<SpatialHandPosition[]>>;
+  setSpatialPoint: Dispatch<SetStateAction<SpatialPoint | null>>;
+  setStatus: Dispatch<SetStateAction<Status>>;
+  setStereoSpatialPoint: Dispatch<SetStateAction<SpatialPoint | null>>;
+  setTwoHandActive: Dispatch<SetStateAction<boolean>>;
+  setTwoHandStatus: Dispatch<SetStateAction<string>>;
+  spatialFilterRef: MutableRefObject<OneEuroFilter3D>;
+  spatialInputModeRef: MutableRefObject<"monocular" | "stereo">;
+  status: Status;
+  stereoCalibrationRef: MutableRefObject<StereoCalibration | null>;
+  stereoFilterRef: MutableRefObject<OneEuroFilter3D>;
+  streamRef: MutableRefObject<MediaStream | null>;
+  twoHandGestureRef: MutableRefObject<TwoHandGestureState>;
+  twoHandStatusRef: MutableRefObject<string>;
+  updateHandHoverTargets: (targets: [string | null, string | null]) => void;
+  updateStereoPoint: () => void;
+  videoRef: RefObject<HTMLVideoElement | null>;
+};
+
+/** Owns primary camera streaming, inference, gesture dispatch and cleanup. */
+export function usePrimaryCamera({ backgroundPixelsRef, calculateBackgroundDifference, calibrationRef, filteredDepthRef, focalLengthPxRef, handSpatialFiltersRef, handleSceneGesture, handleTwoHandGesture, horizontalFovDeg, hoveredObjectIdsByHandRef, landmarkCanvasRef, lastStereoPairKeyRef, landmarkerRef, objectGestureRef, primaryActiveDeviceIdRef, primaryCameraId, primaryHandLandmarksRef, primaryLatestFrameAtRef, primaryStereoTipRef, rafRef, recentWidthsRef, refreshCameraDevices, sceneObjectsRef, setBackgroundCaptured, setCameraAspectRatio, setCameraImageWidth, setDebug, setError, setGrabFeedback, setHoveredObjectIdsByHand, setPrimaryActiveDeviceId, setPrimaryCameraLabel, setPrimaryReportedFps, setSpatialHandPositions, setSpatialPoint, setStatus, setStereoSpatialPoint, setTwoHandActive, setTwoHandStatus, spatialFilterRef, spatialInputModeRef, status, stereoCalibrationRef, stereoFilterRef, streamRef, twoHandGestureRef, twoHandStatusRef, updateHandHoverTargets, updateStereoPoint, videoRef }: PrimaryCameraOptions) {
+const stopCamera = useCallback(() => {
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+
+    landmarkerRef.current?.close();
+    landmarkerRef.current = null;
+
+    stopCameraStream(streamRef.current);
+    streamRef.current = null;
+    primaryActiveDeviceIdRef.current = "";
+    setPrimaryActiveDeviceId("");
+    primaryLatestFrameAtRef.current = null;
+
+    setPrimaryCameraLabel("");
+    setPrimaryReportedFps(null);
+
+    detachCameraVideo(videoRef.current);
+
+    recentWidthsRef.current = [];
+    filteredDepthRef.current = null;
+    backgroundPixelsRef.current = null;
+    spatialFilterRef.current.reset();
+
+    primaryStereoTipRef.current = null;
+
+    // Reset both independent single-hand controllers.
+    objectGestureRef.current = [
+      createObjectGestureState(),
+      createObjectGestureState(),
+    ];
+
+    twoHandGestureRef.current = {
+      active: false,
+      targetObjectId: null,
+
+      startDistancePx: 0,
+      startScale: 1,
+      objectDepth: 0.6,
+
+      startPalmNormal: null,
+      startScreenAngle: 0,
+
+      startRotation: {
+        x: 0,
+        y: 0,
+        z: 0,
+      },
+
+      positionOffset: null,
+
+      lastUpdateAt: 0,
+      suppressSingleUntilOpen: false,
+    };
+
+    setTwoHandActive(false);
+    setGrabFeedback(null);
+    hoveredObjectIdsByHandRef.current = [null, null];
+    setHoveredObjectIdsByHand([null, null]);
+    setSpatialHandPositions([]);
+    handSpatialFiltersRef.current.forEach(
+      (filter) => filter.reset()
+    );
+
+    twoHandStatusRef.current =
+      "Select an object, then pinch with both hands.";
+
+    setTwoHandStatus(twoHandStatusRef.current);
+
+    stereoFilterRef.current.reset();
+
+    lastStereoPairKeyRef.current = "";
+
+    setStereoSpatialPoint(null);
+
+    setBackgroundCaptured(false);
+    setSpatialPoint(null);
+    setDebug(INITIAL_DEBUG);
+    setStatus("idle");
+  },
+    [
+      backgroundPixelsRef, filteredDepthRef, handSpatialFiltersRef, hoveredObjectIdsByHandRef,
+      landmarkerRef, lastStereoPairKeyRef, objectGestureRef, primaryActiveDeviceIdRef,
+      primaryLatestFrameAtRef, primaryStereoTipRef, rafRef, recentWidthsRef, setBackgroundCaptured,
+      setDebug, setGrabFeedback, setHoveredObjectIdsByHand, setPrimaryActiveDeviceId,
+      setPrimaryCameraLabel, setPrimaryReportedFps, setSpatialHandPositions, setSpatialPoint,
+      setStatus, setStereoSpatialPoint, setTwoHandActive, setTwoHandStatus, spatialFilterRef,
+      stereoFilterRef, streamRef, twoHandGestureRef, twoHandStatusRef, videoRef,
+    ]
+  );
+
+const startCamera = useCallback(async () => {
+    if (status === "starting" || status === "running") return;
+
+    try {
+      setError("");
+      setStatus("starting");
+
+      const videoConstraints = {
+        width: { ideal: 640 },
+        height: { ideal: 480 },
+        frameRate: { ideal: 30, max: 30 },
+
+        deviceId: primaryCameraId
+          ? { exact: primaryCameraId }
+          : undefined,
+
+        facingMode: primaryCameraId
+          ? undefined
+          : "user",
+
+        resizeMode: { ideal: "none" },
+      } satisfies MediaTrackConstraints & {
+        resizeMode: ConstrainDOMString;
+      };
+
+      const stream = await requestCameraStream({
+        audio: false,
+        video: videoConstraints,
+      });
+
+      // Inspect the actual camera stream.
+      const videoTrack = stream.getVideoTracks()[0];
+
+      const primarySettings = videoTrack.getSettings();
+
+      setPrimaryCameraLabel(
+        videoTrack.label || "Primary camera"
+      );
+
+      setPrimaryReportedFps(
+        primarySettings.frameRate ?? null
+      );
+
+      primaryActiveDeviceIdRef.current =
+        primarySettings.deviceId ?? primaryCameraId;
+      setPrimaryActiveDeviceId(primaryActiveDeviceIdRef.current);
+
+      void refreshCameraDevices();
+
+      console.log("Selected camera:", videoTrack.label);
+      console.log("Actual camera settings:", videoTrack.getSettings());
+      console.log("Camera capabilities:", videoTrack.getCapabilities());
+
+      streamRef.current = stream;
+
+      const video = await attachCameraStream(
+        videoRef.current,
+        stream,
+        "Video element not found.",
+      );
+
+      const actualWidth = video.videoWidth || 640;
+      const actualHeight = video.videoHeight || 480;
+
+      setCameraImageWidth(actualWidth);
+
+      setCameraAspectRatio(
+        actualWidth / actualHeight
+      );
+
+      const initialized = await createHandLandmarker("GPU", 2);
+
+      landmarkerRef.current = initialized.landmarker;
+
+      setStatus("running");
+
+      let lastVideoTime = -1;
+      let lastDetectionAt = 0;
+      let lastUiUpdate = 0;
+      let lastSpatialUiUpdate = 0;
+      let lastHandPreviewUpdate = 0;
+
+      let fpsWindowStart = performance.now();
+      let processedFrames = 0;
+      let measuredFps = 0;
+
+      const targetInterval = 1000 / 30;
+
+      const processFrame = () => {
+        const now = performance.now();
+
+        if (
+          video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA &&
+          video.currentTime !== lastVideoTime &&
+          now - lastDetectionAt >= targetInterval
+        ) {
+          lastVideoTime = video.currentTime;
+          lastDetectionAt = now;
+          primaryLatestFrameAtRef.current = now;
+
+          const result = landmarkerRef.current?.detectForVideo(
+            video,
+            now
+          );
+
+          processedFrames++;
+
+          if (now - fpsWindowStart >= 1000) {
+            measuredFps =
+              (processedFrames * 1000) / (now - fpsWindowStart);
+
+            processedFrames = 0;
+            fpsWindowStart = now;
+          }
+
+          const canvas = landmarkCanvasRef.current;
+
+          if (
+            canvas &&
+            (canvas.width !== video.videoWidth ||
+              canvas.height !== video.videoHeight)
+          ) {
+            canvas.width = video.videoWidth;
+            canvas.height = video.videoHeight;
+          }
+
+
+          // Detect up to two hands.
+          // Sort by palm position so the left/right ordering stays
+          // consistent for the two-hand rotation calculation.
+          const detectedHandEntries = [
+            ...(result?.landmarks ?? []),
+          ]
+            .map((landmarks, originalIndex) => ({
+              landmarks,
+              worldLandmarks:
+                result?.worldLandmarks?.[originalIndex] ?? null,
+            }))
+            .slice(0, 2)
+            .sort(
+              (a, b) => a.landmarks[9].x - b.landmarks[9].x
+            );
+
+          const detectedHands = detectedHandEntries.map(
+            (entry) => entry.landmarks
+          );
+
+          const detectedWorldHands = detectedHandEntries.map(
+            (entry) => entry.worldLandmarks
+          );
+
+          // --------------------------------------------------
+          // INDEPENDENT TWO-HAND OBJECT PROXIMITY
+          // --------------------------------------------------
+
+          const cameraMatrix =
+            stereoCalibrationRef.current?.camera1.matrix ?? null;
+
+          const handHoverTargets: [string | null, string | null] = [
+            null,
+            null,
+          ];
+
+          detectedHands.forEach((hand, index) => {
+            const hit = findSpatialObjectAtImagePoint({
+              objects: sceneObjectsRef.current,
+
+              normalizedX: hand[8].x,
+              normalizedY: hand[8].y,
+
+              imageWidth: video.videoWidth,
+              imageHeight: video.videoHeight,
+
+              focalLengthPx: focalLengthPxRef.current,
+              horizontalFovDeg,
+
+              cameraMatrix,
+            });
+
+            handHoverTargets[index] =
+              hit?.object.id ?? null;
+          });
+
+          // Updates both hands even if only one hand is detected.
+          updateHandHoverTargets(handHoverTargets);
+
+
+          const imageHand = detectedHands[0] ?? null;
+
+          primaryHandLandmarksRef.current = imageHand;
+
+          // Estimate an independent camera-relative XYZ point
+          // for each detected hand.
+          const handSpatialPoints: Array<SpatialPoint | null> =
+            detectedHands.map((hand, index) =>
+              estimateTrackedHandPoint(
+                hand,
+                video.videoWidth,
+                video.videoHeight,
+                calibrationRef.current,
+                focalLengthPxRef.current,
+                horizontalFovDeg,
+                handSpatialFiltersRef.current[index],
+                now
+              )
+            );
+
+          // Reset filters when the corresponding hand disappears.
+          if (!detectedHands[0]) {
+            handSpatialFiltersRef.current[0].reset();
+          }
+
+          if (!detectedHands[1]) {
+            handSpatialFiltersRef.current[1].reset();
+          }
+
+          // Process two-hand transformation before one-hand grabbing.
+          const twoHandGestureActive = handleTwoHandGesture(
+            detectedHands[0] ?? null,
+            detectedHands[1] ?? null,
+            now,
+            detectedWorldHands[0] ?? null,
+            detectedWorldHands[1] ?? null
+          );
+
+          // --------------------------------------------------
+          // INDEPENDENT SINGLE-HAND OBJECT INTERACTION
+          // --------------------------------------------------
+
+          if (
+            spatialInputModeRef.current === "monocular" &&
+            !twoHandGestureActive
+          ) {
+            const handIndices = [0, 1] as const;
+
+            handIndices.forEach((handIndex) => {
+              handleSceneGesture(
+                handSpatialPoints[handIndex] ?? null,
+                detectedHands[handIndex] ?? null,
+                now,
+                handIndex
+              );
+            });
+          }
+
+          // Publish both hand coordinates at approximately 15 FPS.
+          if (now - lastHandPreviewUpdate >= 66) {
+            const previewHands = handSpatialPoints.flatMap(
+              (handPoint, index) => {
+                if (!handPoint) return [];
+
+                const isGrabActive =
+                  twoHandGestureRef.current.active ||
+                  Boolean(
+                    objectGestureRef.current[
+                      index as 0 | 1
+                    ].grabbedObjectId
+                  );
+
+                const isInRange =
+                  hoveredObjectIdsByHandRef.current[index] !== null;
+
+                return [{
+                  id: `hand-${index + 1}`,
+                  label: `Hand ${index + 1}`,
+                  point: handPoint,
+                  color: isGrabActive
+                    ? "#22c55e"
+                    : isInRange
+                      ? "#a3e635"
+                      : index === 0
+                        ? "#38bdf8"
+                        : "#a78bfa",
+                }];
+              }
+            );
+
+            setSpatialHandPositions(previewHands);
+
+            lastHandPreviewUpdate = now;
+          }
+
+
+
+          const primaryTip = imageHand?.[8];
+          primaryStereoTipRef.current = primaryTip
+            ? {
+              x: primaryTip.x * video.videoWidth,
+              y: primaryTip.y * video.videoHeight,
+              width: video.videoWidth,
+              height: video.videoHeight,
+              timestamp: now,
+            }
+            : null;
+          updateStereoPoint();
+
+          let palmWidth: number | null;
+          let rawDepth: number | null = null;
+          let filteredDepth: number | null = null;
+
+          const backgroundDifference =
+            calculateBackgroundDifference(video);
+
+
+          if (imageHand && canvas) {
+
+            const twoHandGrabActive =
+              twoHandGestureRef.current.active;
+
+
+            const handHoverTargets =
+              hoveredObjectIdsByHandRef.current;
+
+            detectedHands.forEach((hand, index) => {
+              const isGrabbing =
+                twoHandGrabActive ||
+                Boolean(
+                  objectGestureRef.current[
+                    index as 0 | 1
+                  ].grabbedObjectId
+                );
+
+              const isInRange =
+                handHoverTargets[index] !== null;
+
+              const handColor = isGrabbing
+                ? "#22c55e"
+                : isInRange
+                  ? "#a3e635"
+                  : index === 0
+                    ? "#38bdf8"
+                    : "#a78bfa";
+
+              const tipState =
+                isGrabbing
+                  ? "grabbed"
+                  : isInRange
+                    ? "in-range"
+                    : "idle";
+
+              drawHand(
+                canvas,
+                hand,
+                index === 0,
+                handColor,
+                tipState
+              );
+            });
+
+
+            const indexTip = imageHand[8];
+
+            palmWidth = getPalmWidthPx(
+              imageHand,
+              video.videoWidth,
+              video.videoHeight
+            );
+
+            const palmLength = getPalmLengthPx(
+              imageHand,
+              video.videoWidth,
+              video.videoHeight
+            );
+
+            let palmPoseConfidence: number | null = null;
+
+            if (palmWidth !== null && palmLength !== null) {
+              recentWidthsRef.current.push({
+                timestamp: now,
+                width: palmWidth,
+                length: palmLength,
+              });
+
+              recentWidthsRef.current =
+                recentWidthsRef.current.filter(
+                  (item) => now - item.timestamp <= 1500
+                );
+
+              const activeCalibration = calibrationRef.current;
+
+              if (activeCalibration) {
+                rawDepth = estimateDepthCm(
+                  palmWidth,
+                  activeCalibration,
+                  palmLength
+                );
+
+                palmPoseConfidence = estimatePalmPoseConfidence(
+                  palmWidth,
+                  palmLength,
+                  activeCalibration
+                );
+
+                if (
+                  rawDepth !== null &&
+                  palmPoseConfidence >= 0.45
+                ) {
+                  // More confidence permits faster depth updates.
+                  // Poorly matched palm orientation produces less
+                  // influence on the filtered depth.
+                  const alpha =
+                    0.18 + 0.22 * palmPoseConfidence;
+
+                  filteredDepth =
+                    filteredDepthRef.current === null
+                      ? rawDepth
+                      : filteredDepthRef.current +
+                      alpha *
+                      (rawDepth - filteredDepthRef.current);
+
+                  filteredDepthRef.current = filteredDepth;
+                } else {
+                  // Hold the last trustworthy depth instead of
+                  // converting a palm rotation into false Z motion.
+                  filteredDepth = filteredDepthRef.current;
+                }
+              }
+            }
+
+
+            // Use calibrated palm depth as the camera-relative reference.
+            // Do not add hand-relative MediaPipe world Z directly to it.
+            const depthForProjection = filteredDepth;
+
+            if (depthForProjection !== null) {
+              const candidate = projectToCameraSpace({
+                normalizedX: indexTip.x,
+                normalizedY: indexTip.y,
+
+                depthCm: depthForProjection,
+
+                imageWidth: video.videoWidth,
+                imageHeight: video.videoHeight,
+
+                // Use measured focal length when available.
+                focalLengthPx: focalLengthPxRef.current,
+
+                // Fallback only when physical palm span is unavailable.
+                horizontalFovDeg,
+
+                // Match the mirrored camera preview.
+                mirrorX: true,
+              });
+
+              if (candidate) {
+                const smoothed = spatialFilterRef.current.update(
+                  candidate,
+                  now
+                );
+
+                // Update at up to 30 Hz instead of 15 Hz.
+                if (now - lastSpatialUiUpdate >= 33) {
+                  setSpatialPoint(smoothed);
+                  lastSpatialUiUpdate = now;
+                }
+              } else {
+                spatialFilterRef.current.reset();
+                setSpatialPoint(null);
+              }
+            } else {
+              spatialFilterRef.current.reset();
+              setSpatialPoint(null);
+            }
+
+
+            if (now - lastUiUpdate >= 200) {
+              setDebug({
+                detected: true,
+                fps: measuredFps,
+                x: indexTip.x,
+                y: indexTip.y,
+                imageZ: indexTip.z,
+                worldZ: result?.worldLandmarks?.[0]?.[8]?.z ?? null,
+                palmWidth,
+                rawDepth,
+                filteredDepth,
+                backgroundDifference,
+                tipDepthCm: filteredDepth,
+                palmPoseConfidence,
+              });
+
+              lastUiUpdate = now;
+            }
+          } else {
+            primaryHandLandmarksRef.current = null;
+
+            if (canvas) {
+              const ctx = canvas.getContext("2d");
+              ctx?.clearRect(0, 0, canvas.width, canvas.height);
+            }
+
+            filteredDepthRef.current = null;
+            spatialFilterRef.current.reset();
+            setSpatialPoint(null);
+
+            if (now - lastUiUpdate >= 200) {
+              setDebug({
+                ...INITIAL_DEBUG,
+                fps: measuredFps,
+                backgroundDifference,
+              });
+
+              lastUiUpdate = now;
+            }
+          }
+        }
+
+        rafRef.current = requestAnimationFrame(processFrame);
+      };
+
+      processFrame();
+    } catch (cause) {
+      stopCamera();
+
+      const message =
+        cause instanceof Error ? cause.message : String(cause);
+
+      setError(message);
+      setStatus("error");
+    }
+  }, [
+    calculateBackgroundDifference, calibrationRef, filteredDepthRef,
+    focalLengthPxRef, handSpatialFiltersRef, handleSceneGesture, handleTwoHandGesture,
+    horizontalFovDeg, hoveredObjectIdsByHandRef, landmarkCanvasRef, landmarkerRef,
+    objectGestureRef, primaryActiveDeviceIdRef, primaryCameraId,
+    primaryHandLandmarksRef, primaryLatestFrameAtRef, primaryStereoTipRef, rafRef, recentWidthsRef,
+    refreshCameraDevices, sceneObjectsRef, setCameraAspectRatio,
+    setCameraImageWidth, setDebug, setError, setPrimaryActiveDeviceId, setPrimaryCameraLabel, setPrimaryReportedFps,
+    setSpatialHandPositions, setSpatialPoint, setStatus, spatialFilterRef, spatialInputModeRef, status,
+    stereoCalibrationRef, stopCamera, streamRef, twoHandGestureRef,
+    updateHandHoverTargets, updateStereoPoint, videoRef,
+  ]);
+
+  return { startCamera, stopCamera };
+}
