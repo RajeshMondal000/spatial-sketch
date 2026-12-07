@@ -4,6 +4,8 @@ import type { SpatialPoint } from "../vision/spatialMapping";
 import type { StereoCalibration } from "../vision/stereoReconstruction";
 import SpatialAROverlay from "../vision/SpatialAROverlay";
 
+import type { ExperimentalFeatures } from "../config/experimentalFeatures";
+
 type PrimaryCameraWorkspaceProps = {
   cameraImageWidth: number;
   cameraAspectRatio: number;
@@ -23,10 +25,11 @@ type PrimaryCameraWorkspaceProps = {
   sceneObjects: SpatialSceneObject[];
   selectedSceneObject: SpatialSceneObject;
   hoveredObjectIds: string[];
+  experimentalFeatures: ExperimentalFeatures;
   error: string;
 };
 
-export function PrimaryCameraWorkspace({ cameraImageWidth, cameraAspectRatio, status, debug, grabbedObjectInfo, hoveredSceneObjects, startCamera, stopCamera, settingsOpen, setSettingsOpen, videoRef, landmarkCanvasRef, activeSpatialPoint, calibratedFocalLengthPx, stereoCalibration, sceneObjects, selectedSceneObject, hoveredObjectIds, error }: PrimaryCameraWorkspaceProps) {
+export function PrimaryCameraWorkspace({ cameraImageWidth, cameraAspectRatio, status, debug, grabbedObjectInfo, hoveredSceneObjects, startCamera, stopCamera, settingsOpen, setSettingsOpen, videoRef, landmarkCanvasRef, activeSpatialPoint, calibratedFocalLengthPx, stereoCalibration, sceneObjects, selectedSceneObject, hoveredObjectIds, experimentalFeatures, error }: PrimaryCameraWorkspaceProps) {
   return (
     <section
       className="camera-panel primary-camera-panel"
@@ -249,8 +252,10 @@ export function PrimaryCameraWorkspace({ cameraImageWidth, cameraAspectRatio, st
 
 
         {/* Layer 3: Live camera-registered 3D scene */}
+
         <SpatialAROverlay
           videoRef={videoRef}
+          experimentalFeatures={experimentalFeatures}
           point={activeSpatialPoint}
           enabled={status === "running"}
           imageWidth={cameraImageWidth}
@@ -269,10 +274,10 @@ export function PrimaryCameraWorkspace({ cameraImageWidth, cameraAspectRatio, st
           }
           objects={sceneObjects}
           selectedObjectId={selectedSceneObject?.id ?? null}
-
           hoveredObjectIds={hoveredObjectIds}
           grabbedObjectId={grabbedObjectInfo?.objectId ?? null}
         />
+
         {status !== "running" && (
           <div className="camera-placeholder" style={{ background: "#050a12" }}>
             <div className="camera-placeholder-icon">◎</div>

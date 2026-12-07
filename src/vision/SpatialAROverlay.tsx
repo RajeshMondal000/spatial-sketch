@@ -13,6 +13,8 @@ import {
 import type { SpatialPoint } from "./spatialMapping";
 import type { SpatialSceneObject } from "./spatialScene";
 
+import type { ExperimentalFeatures } from "../config/experimentalFeatures";
+
 interface SpatialAROverlayProps {
     videoRef: RefObject<HTMLVideoElement | null>;
 
@@ -32,6 +34,9 @@ interface SpatialAROverlayProps {
     selectedObjectId: string | null;
     hoveredObjectIds: string[];
     grabbedObjectId: string | null;
+
+    experimentalFeatures: ExperimentalFeatures;
+
 }
 
 interface ObjectVisual {
@@ -486,8 +491,15 @@ export default function SpatialAROverlay({
     selectedObjectId,
     hoveredObjectIds,
     grabbedObjectId,
+    experimentalFeatures,
 }: SpatialAROverlayProps) {
     const hostRef = useRef<HTMLDivElement>(null);
+
+
+    const personOcclusionEnabled =
+        experimentalFeatures.enabled &&
+        experimentalFeatures.personOcclusion;
+
 
     const segmentationStatusRef = useRef<
         "loading" | "ready" | "unavailable"
@@ -625,7 +637,11 @@ export default function SpatialAROverlay({
             }
         };
 
-        void initializeSegmentation();
+        if (personOcclusionEnabled) {
+            void initializeSegmentation();
+        } else {
+            segmentationStatusRef.current = "unavailable";
+        }
 
         const updateSegmentationMask = (
             video: HTMLVideoElement,
@@ -803,6 +819,7 @@ export default function SpatialAROverlay({
                 selectedObjectId: null,
                 hoveredObjectIds: hoveredObjectIdsRef.current,
                 grabbedObjectId: null,
+                experimentalFeatures,
             })
         );
 
@@ -1056,7 +1073,7 @@ export default function SpatialAROverlay({
 
             const video = videoRef.current;
 
-            if (video && segmentationActive) {
+            if (personOcclusionEnabled && video && segmentationActive) {
                 updateSegmentationMask(video, timestamp);
             }
 
@@ -1081,7 +1098,7 @@ export default function SpatialAROverlay({
                 outputCanvas.height
             );
 
-            if (segmentationMaskCanvas) {
+            if (personOcclusionEnabled && segmentationMaskCanvas) {
                 outputContext.globalCompositeOperation =
                     "destination-out";
 

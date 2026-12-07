@@ -1,0 +1,53 @@
+
+export interface ExperimentalFeatures {
+    enabled: boolean;
+    personOcclusion: boolean;
+    depthOcclusion: boolean;
+}
+
+export const DEFAULT_EXPERIMENTAL_FEATURES: ExperimentalFeatures = {
+    enabled: false,
+    personOcclusion: false,
+    depthOcclusion: false,
+};
+
+const STORAGE_KEY = "spatial-sketch-experimental-features";
+
+export function loadExperimentalFeatures(): ExperimentalFeatures {
+    try {
+        const saved = localStorage.getItem(STORAGE_KEY);
+
+        if (!saved) {
+            return { ...DEFAULT_EXPERIMENTAL_FEATURES };
+        }
+
+        const parsed: unknown = JSON.parse(saved);
+
+        if (!parsed || typeof parsed !== "object") {
+            return { ...DEFAULT_EXPERIMENTAL_FEATURES };
+        }
+
+        const value = parsed as Partial<ExperimentalFeatures>;
+
+        return {
+            enabled: value.enabled === true,
+            personOcclusion: value.personOcclusion === true,
+            depthOcclusion: value.depthOcclusion === true,
+        };
+    } catch {
+        return { ...DEFAULT_EXPERIMENTAL_FEATURES };
+    }
+}
+
+export function saveExperimentalFeatures(
+    features: ExperimentalFeatures
+): void {
+    try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(features));
+    } catch (error) {
+        console.warn(
+            "[SpatialSketch] Unable to save experimental preferences:",
+            error
+        );
+    }
+}

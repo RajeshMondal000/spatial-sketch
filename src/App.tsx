@@ -46,6 +46,13 @@ import { createHandLandmarker, type InferenceDelegate } from "./vision/handLandm
 import "./App.css";
 
 
+import {
+  DEFAULT_EXPERIMENTAL_FEATURES,
+  loadExperimentalFeatures,
+  saveExperimentalFeatures,
+  type ExperimentalFeatures,
+} from "./config/experimentalFeatures";
+
 
 import {
 
@@ -272,6 +279,23 @@ function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [showSecondaryWindow, setShowSecondaryWindow] = useState(false);
   const [showSpatialWindow, setShowSpatialWindow] = useState(false);
+
+  const [experimentalFeatures, setExperimentalFeatures] =
+    useState<ExperimentalFeatures>(loadExperimentalFeatures);
+
+  useEffect(() => {
+    saveExperimentalFeatures(experimentalFeatures);
+  }, [experimentalFeatures]);
+
+  const updateExperimentalFeature = useCallback(
+    (updates: Partial<ExperimentalFeatures>) => {
+      setExperimentalFeatures((current) => ({
+        ...current,
+        ...updates,
+      }));
+    },
+    []
+  );
 
 
   // 3D Scene Manager
@@ -1288,7 +1312,7 @@ function App() {
           background: "#03070d",
         }}
       >
-        <PrimaryCameraWorkspace cameraImageWidth={cameraImageWidth} cameraAspectRatio={cameraAspectRatio} status={status} debug={debug} grabbedObjectInfo={grabbedObjectInfo} hoveredSceneObjects={hoveredSceneObjects} startCamera={startCamera} stopCamera={stopCamera} settingsOpen={settingsOpen} setSettingsOpen={setSettingsOpen} videoRef={videoRef} landmarkCanvasRef={landmarkCanvasRef} activeSpatialPoint={activeSpatialPoint} calibratedFocalLengthPx={calibratedFocalLengthPx} stereoCalibration={stereoCalibration} sceneObjects={sceneObjects} selectedSceneObject={selectedSceneObject} hoveredObjectIds={hoveredObjectIds} error={error} />
+        <PrimaryCameraWorkspace cameraImageWidth={cameraImageWidth} cameraAspectRatio={cameraAspectRatio} status={status} debug={debug} grabbedObjectInfo={grabbedObjectInfo} hoveredSceneObjects={hoveredSceneObjects} startCamera={startCamera} stopCamera={stopCamera} settingsOpen={settingsOpen} setSettingsOpen={setSettingsOpen} videoRef={videoRef} landmarkCanvasRef={landmarkCanvasRef} activeSpatialPoint={activeSpatialPoint} calibratedFocalLengthPx={calibratedFocalLengthPx} stereoCalibration={stereoCalibration} sceneObjects={sceneObjects} selectedSceneObject={selectedSceneObject} hoveredObjectIds={hoveredObjectIds} error={error} experimentalFeatures={experimentalFeatures} />
 
         {/* Optional Camera 2 preview. Its stream and inference keep running when hidden. */}
         <FloatingWindow
@@ -1475,6 +1499,136 @@ function App() {
               boxSizing: "border-box",
             }}
           >
+            <section
+              className="calibration-panel"
+              style={{
+                marginBottom: 14,
+                border: "1px solid rgba(168, 85, 247, 0.35)",
+                background: "linear-gradient(145deg, #17152b, #101827)",
+              }}
+            >
+              <div className="calibration-heading">
+                <div>
+                  <span className="eyebrow" style={{ color: "#c4b5fd" }}>
+                    ADVANCED / OPT-IN
+                  </span>
+                  <h3>Experimental Features</h3>
+                  <p>
+                    Optional features that are still being tested. They may have
+                    performance limitations or inconsistent results.
+                  </p>
+                </div>
+                <span className="detection-pill">EXPERIMENTAL</span>
+              </div>
+
+              <label
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 12,
+                  padding: 12,
+                  marginTop: 12,
+                  background: "#111d30",
+                  border: "1px solid #35445d",
+                  borderRadius: 9,
+                }}
+              >
+                <span>
+                  <strong style={{ display: "block", fontSize: 12 }}>
+                    Enable experimental features
+                  </strong>
+                  <small style={{ color: "#91a1b6", fontSize: 10 }}>
+                    Master switch for all experimental functionality
+                  </small>
+                </span>
+
+                <input
+                  type="checkbox"
+                  checked={experimentalFeatures.enabled}
+                  onChange={(event) =>
+                    updateExperimentalFeature({
+                      enabled: event.target.checked,
+                    })
+                  }
+                  style={{ width: 18, height: 18, accentColor: "#a78bfa" }}
+                />
+              </label>
+
+              <div style={{ opacity: experimentalFeatures.enabled ? 1 : 0.48 }}>
+                <label
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 12,
+                    padding: 12,
+                    marginTop: 9,
+                    background: "#111d30",
+                    border: "1px solid #293a50",
+                    borderRadius: 9,
+                  }}
+                >
+                  <span>
+                    <strong style={{ display: "block", fontSize: 11 }}>
+                      Person-aware occlusion
+                    </strong>
+                    <small style={{ color: "#91a1b6", fontSize: 9 }}>
+                      Hide virtual objects behind detected people
+                    </small>
+                    <small style={{ display: "block", color: "#c4b5fd", fontSize: 9, marginTop: 4 }}>
+                      Experimental · May affect performance
+                    </small>
+                  </span>
+
+                  <input
+                    type="checkbox"
+                    checked={experimentalFeatures.personOcclusion}
+                    disabled={!experimentalFeatures.enabled}
+                    onChange={(event) =>
+                      updateExperimentalFeature({
+                        personOcclusion: event.target.checked,
+                      })
+                    }
+                    style={{ width: 18, height: 18, accentColor: "#a78bfa" }}
+                  />
+                </label>
+
+                <div
+                  style={{
+                    padding: 12,
+                    marginTop: 9,
+                    background: "#111d30",
+                    border: "1px solid #293a50",
+                    borderRadius: 9,
+                    opacity: 0.65,
+                  }}
+                >
+                  <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
+                    <strong style={{ fontSize: 11 }}>
+                      Depth-aware occlusion
+                    </strong>
+                    <span className="detection-pill">COMING SOON</span>
+                  </div>
+                  <small style={{ display: "block", color: "#91a1b6", fontSize: 9, marginTop: 5 }}>
+                    Estimate real-world scene depth to hide virtual objects behind
+                    desks, chairs, walls, and other surfaces.
+                  </small>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={() =>
+                  setExperimentalFeatures({ ...DEFAULT_EXPERIMENTAL_FEATURES })
+                }
+                style={{ width: "100%", marginTop: 12, fontSize: 10 }}
+              >
+                Reset experimental preferences
+              </button>
+            </section>
+
 
             {/* =====================================================
     STAGE 3B: 3D SCENE MANAGER
