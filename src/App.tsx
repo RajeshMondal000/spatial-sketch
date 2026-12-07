@@ -382,7 +382,6 @@ function App() {
 
     lastUpdateAt: 0,
     suppressSingleUntilOpen: false,
-    rotationAxis: null,
   });
 
 

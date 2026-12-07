@@ -13,8 +13,6 @@ import type { SpatialPoint } from "../vision/spatialMapping";
 import type { SpatialSceneObject } from "../vision/spatialScene";
 import type { StereoCalibration } from "../vision/stereoReconstruction";
 
-type RotationAxis = "x" | "y" | "z" | null;
-
 export type TwoHandGestureState = {
   active: boolean;
   targetObjectId: string | null;
@@ -23,6 +21,7 @@ export type TwoHandGestureState = {
   objectDepth: number;
   startPalmNormal: SpatialPoint | null;
 
+  // Independent horizontal rotation baselines.
   startFirstPalmYaw: number | null;
   startSecondPalmYaw: number | null;
 
@@ -31,9 +30,6 @@ export type TwoHandGestureState = {
   positionOffset: SpatialPoint | null;
   lastUpdateAt: number;
   suppressSingleUntilOpen: boolean;
-
-  // Locks rotation to one axis during a gesture.
-  rotationAxis: RotationAxis;
 };
 type GestureOptions = {
   focalLengthPxRef: MutableRefObject<number | null>;
@@ -717,8 +713,6 @@ export function useSpatialInteraction({ focalLengthPxRef, gestureDepthModeRef, h
           z: 0,
         };
 
-
-
         gesture.active = true;
         setTwoHandActive(true);
         gesture.targetObjectId = selected.id;
@@ -743,8 +737,6 @@ export function useSpatialInteraction({ focalLengthPxRef, gestureDepthModeRef, h
         gesture.startRotation = {
           ...selected.rotation,
         };
-
-        gesture.rotationAxis = null;
 
         gesture.lastUpdateAt = timestamp;
 
@@ -823,148 +815,114 @@ export function useSpatialInteraction({ focalLengthPxRef, gestureDepthModeRef, h
 
 
       // --------------------------------------------------
-      // SINGLE-AXIS ROTATION CONTROL
+      // ROTATION: APPROXIMATE 3D HAND-BASELINE ORIENTATION
       // --------------------------------------------------
 
       const rotationTarget = {
         ...gesture.startRotation,
       };
 
-      // Calculate all three gesture signals.
+      // Z rotation: rotation of the line between hands in
+      // the camera image plane.
       const screenRotationDelta = normalizeAngle(
         handAngle - gesture.startScreenAngle
       );
+
+      rotationTarget.z =
+        gesture.startRotation.z -
+        THREE.MathUtils.radToDeg(screenRotationDelta);
+
+
+      // --------------------------------------------------
+      // X/Y ROTATION: TWO-HAND PALM ORIENTATION
+      // --------------------------------------------------
 
       const currentPalmNormal = averagePalmNormal(
         firstWorldHand,
         secondWorldHand
       );
 
-      // X: palm pitch.
-      let pitchDelta = 0;
-
-      if (gesture.startPalmNormal && currentPalmNormal) {
-        const getPitch = (normal: SpatialPoint) =>
-          Math.atan2(
+      if (
+        gesture.startPalmNormal &&
+        currentPalmNormal
+      ) {
+        const getPalmAngles = (normal: SpatialPoint) => ({
+          pitch: Math.atan2(
             normal.y,
             Math.hypot(normal.x, normal.z)
-          );
+          ),
+        });
 
-        pitchDelta = normalizeAngle(
-          getPitch(currentPalmNormal) -
-          getPitch(gesture.startPalmNormal)
+        const startAngles = getPalmAngles(
+          gesture.startPalmNormal
         );
+
+        const currentAngles = getPalmAngles(
+          currentPalmNormal
+        );
+
+        // X ROTATION:
+        // Keep the existing, working vertical palm-tilt behavior.
+        const pitchDelta = normalizeAngle(
+          currentAngles.pitch - startAngles.pitch
+        );
+
+        const pitchDegrees =
+          THREE.MathUtils.radToDeg(pitchDelta) * 1.15;
+
+        rotationTarget.x =
+          gesture.startRotation.x +
+          Math.max(-110, Math.min(110, pitchDegrees));
       }
 
-      // Y: independent palm yaw.
+      // Y ROTATION:
+      // Do not average the two palm normals for horizontal rotation.
+      // Each hand contributes independently.
       const currentFirstYaw = getPalmYaw(firstWorldHand);
       const currentSecondYaw = getPalmYaw(secondWorldHand);
 
       const firstYawDelta =
         gesture.startFirstPalmYaw !== null &&
-        currentFirstYaw !== null
+          currentFirstYaw !== null
           ? normalizeAngle(
-              currentFirstYaw - gesture.startFirstPalmYaw
-            )
+            currentFirstYaw - gesture.startFirstPalmYaw
+          )
           : 0;
 
       const secondYawDelta =
         gesture.startSecondPalmYaw !== null &&
-        currentSecondYaw !== null
+          currentSecondYaw !== null
           ? normalizeAngle(
-              currentSecondYaw - gesture.startSecondPalmYaw
-            )
+            currentSecondYaw - gesture.startSecondPalmYaw
+          )
           : 0;
 
-      // Screen-left and screen-right hands contribute
-      // with opposite signs.
-      const yawDelta =
-        (firstYawDelta - secondYawDelta) / 2;
+      // Screen-left hand and screen-right hand produce opposite
+      // directions for equivalent sideways palm movements.
+      // Screen-left hand: positive contribution.
+      // Screen-right hand: opposite contribution.
+      //
+      // Use the strongest hand contribution so that rotating
+      // either hand remains responsive, even if the other hand
+      // stays relatively still.
+      const horizontalDelta =
+        Math.abs(firstYawDelta) >= Math.abs(secondYawDelta)
+          ? firstYawDelta
+          : -secondYawDelta;
 
-      // --------------------------------------------------
-      // DETECT AND LOCK THE ACTIVE ROTATION AXIS
-      // --------------------------------------------------
+      const yawDeadzone = THREE.MathUtils.degToRad(2.5);
 
-      const toDegrees = (radians: number) =>
-        THREE.MathUtils.radToDeg(radians);
+      const stableYawDelta =
+        Math.abs(horizontalDelta) < yawDeadzone
+          ? 0
+          : horizontalDelta;
 
-      const rotationSignals = {
-        x: Math.abs(toDegrees(pitchDelta)),
-        y: Math.abs(toDegrees(yawDelta)),
-        z: Math.abs(toDegrees(screenRotationDelta)),
-      };
+      const yawDegrees =
+        THREE.MathUtils.radToDeg(stableYawDelta) * 0.9;
 
-      // Ignore small tracking fluctuations.
-      const activationThreshold = 5;
-
-      if (gesture.rotationAxis === null) {
-        const strongestAxis = (
-          Object.entries(rotationSignals) as [
-            Exclude<RotationAxis, null>,
-            number
-          ][]
-        ).sort((a, b) => b[1] - a[1])[0];
-
-        if (strongestAxis[1] >= activationThreshold) {
-          gesture.rotationAxis = strongestAxis[0];
-
-          reportStatus(
-            `Rotation locked to ${gesture.rotationAxis.toUpperCase()} axis.`
-          );
-        }
-      }
-
-      // --------------------------------------------------
-      // APPLY ONLY THE LOCKED ROTATION
-      // --------------------------------------------------
-
-      switch (gesture.rotationAxis) {
-        case "x": {
-          // Preserve the existing working X-axis formula.
-          const pitchDegrees =
-            toDegrees(pitchDelta) * 1.15;
-
-          rotationTarget.x =
-            gesture.startRotation.x +
-            Math.max(-110, Math.min(110, pitchDegrees));
-
-          break;
-        }
-
-        case "y": {
-          const yawDeadzone = 2.5;
-
-          const yawDegrees =
-            toDegrees(yawDelta);
-
-          const stableYaw =
-            Math.abs(yawDegrees) < yawDeadzone
-              ? 0
-              : yawDegrees;
-
-          rotationTarget.y =
-            gesture.startRotation.y +
-            Math.max(
-              -110,
-              Math.min(110, stableYaw * 0.9)
-            );
-
-          break;
-        }
-
-        case "z": {
-          // Preserve the existing working Z-axis formula.
-          rotationTarget.z =
-            gesture.startRotation.z -
-            toDegrees(screenRotationDelta);
-
-          break;
-        }
-
-        default:
-          // No rotation until an axis is detected.
-          break;
-      }
+      rotationTarget.y =
+        gesture.startRotation.y +
+        Math.max(-110, Math.min(110, yawDegrees));
 
       // TRANSLATION:
       // Move the midpoint onto the object's existing depth plane.
@@ -1048,25 +1006,19 @@ export function useSpatialInteraction({ focalLengthPxRef, gestureDepthModeRef, h
 
             rotation: {
               x:
-                gesture.rotationAxis === "x"
-                  ? object.rotation.x +
-                  rotationAlpha *
-                  (rotationTarget.x - object.rotation.x)
-                  : object.rotation.x,
+                object.rotation.x +
+                rotationAlpha *
+                (rotationTarget.x - object.rotation.x),
 
               y:
-                gesture.rotationAxis === "y"
-                  ? object.rotation.y +
-                  horizontalRotationAlpha *
-                  (rotationTarget.y - object.rotation.y)
-                  : object.rotation.y,
+                object.rotation.y +
+                horizontalRotationAlpha *
+                (rotationTarget.y - object.rotation.y),
 
               z:
-                gesture.rotationAxis === "z"
-                  ? object.rotation.z +
-                  rotationAlpha *
-                  (rotationTarget.z - object.rotation.z)
-                  : object.rotation.z,
+                object.rotation.z +
+                rotationAlpha *
+                (rotationTarget.z - object.rotation.z),
             },
           };
         }
