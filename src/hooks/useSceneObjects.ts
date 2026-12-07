@@ -1,0 +1,131 @@
+import { useCallback, type ChangeEvent, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import type { ObjectGestureState, GrabbedObjectInfo } from "../types/app.types";
+import { createObjectGestureState } from "../types/app.types";
+import {
+  createSpatialObjectId,
+  createSpatialModelObject,
+  createSpatialSceneObject,
+  type SpatialPrimitiveType,
+  type SpatialSceneObject,
+} from "../vision/spatialScene";
+
+type UseSceneObjectsOptions = {
+  objectsRef: MutableRefObject<SpatialSceneObject[]>;
+  selectedIdRef: MutableRefObject<string | null>;
+  hoveredIdsByHandRef: MutableRefObject<[string | null, string | null]>;
+  gestureRefs: MutableRefObject<[ObjectGestureState, ObjectGestureState]>;
+  setObjects: Dispatch<SetStateAction<SpatialSceneObject[]>>;
+  setSelectedId: Dispatch<SetStateAction<string | null>>;
+  setHoveredIdsByHand: Dispatch<SetStateAction<[string | null, string | null]>>;
+  setGrabFeedback: (next: GrabbedObjectInfo | null) => void;
+  setInteractionMessage: Dispatch<SetStateAction<string>>;
+  setModelImportBusy: Dispatch<SetStateAction<boolean>>;
+  setModelImportMessage: Dispatch<SetStateAction<string>>;
+};
+
+/** Owns scene collection edits and local GLB/self-contained GLTF imports. */
+export function useSceneObjects({
+  objectsRef, selectedIdRef, hoveredIdsByHandRef, gestureRefs,
+  setObjects, setSelectedId, setHoveredIdsByHand, setGrabFeedback,
+  setInteractionMessage, setModelImportBusy, setModelImportMessage,
+}: UseSceneObjectsOptions) {
+  const addSceneObject = useCallback((type: SpatialPrimitiveType) => {
+    const object = createSpatialSceneObject(type, objectsRef.current.length);
+    const next = [...objectsRef.current, object];
+    objectsRef.current = next;
+    setObjects(next);
+    selectedIdRef.current = object.id;
+    setSelectedId(object.id);
+  }, [objectsRef, selectedIdRef, setObjects, setSelectedId]);
+
+  const duplicateSceneObject = useCallback(() => {
+    const selected = objectsRef.current.find(object => object.id === selectedIdRef.current);
+    if (!selected) return;
+    const duplicate: SpatialSceneObject = {
+      ...selected,
+      id: createSpatialObjectId(),
+      name: `${selected.name} Copy`,
+      position: { x: selected.position.x + 0.10, y: selected.position.y, z: selected.position.z },
+      rotation: { ...selected.rotation },
+    };
+    const next = [...objectsRef.current, duplicate];
+    objectsRef.current = next;
+    setObjects(next);
+    selectedIdRef.current = duplicate.id;
+    setSelectedId(duplicate.id);
+  }, [objectsRef, selectedIdRef, setObjects, setSelectedId]);
+
+  const deleteSelectedSceneObject = useCallback(() => {
+    const selectedId = selectedIdRef.current;
+    if (!selectedId) return;
+    const next = objectsRef.current.filter(object => object.id !== selectedId);
+    objectsRef.current = next;
+    setObjects(next);
+    const nextSelectedId = next[0]?.id ?? null;
+    selectedIdRef.current = nextSelectedId;
+    setSelectedId(nextSelectedId);
+  }, [objectsRef, selectedIdRef, setObjects, setSelectedId]);
+
+  const clearSceneObjects = useCallback(() => {
+    objectsRef.current = [];
+    setObjects([]);
+    selectedIdRef.current = null;
+    setSelectedId(null);
+    hoveredIdsByHandRef.current = [null, null];
+    setHoveredIdsByHand([null, null]);
+    setGrabFeedback(null);
+    gestureRefs.current = [createObjectGestureState(), createObjectGestureState()];
+    setInteractionMessage("Scene cleared. Create a new object to begin.");
+  }, [objectsRef, selectedIdRef, hoveredIdsByHandRef, gestureRefs, setObjects, setSelectedId, setHoveredIdsByHand, setGrabFeedback, setInteractionMessage]);
+
+  const handleModelImport = useCallback(async (event: ChangeEvent<HTMLInputElement>) => {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    if (!file) return;
+    try {
+      setModelImportBusy(true);
+      setModelImportMessage(`Importing ${file.name}...`);
+      const extension = file.name.split(".").pop()?.toLowerCase();
+      if (extension !== "glb" && extension !== "gltf") throw new Error("Unsupported model format. Select a .glb or .gltf file.");
+      if (file.size > 100 * 1024 * 1024) throw new Error("The model exceeds the 100 MB import limit.");
+      let sourceData: ArrayBuffer | string;
+      if (extension === "glb") sourceData = await file.arrayBuffer();
+      else {
+        const text = await file.text();
+        const document = JSON.parse(text) as { buffers?: Array<{ uri?: string }>; images?: Array<{ uri?: string }> };
+        const externalUris = [...(document.buffers ?? []), ...(document.images ?? [])]
+          .map(resource => resource.uri)
+          .filter((uri): uri is string => typeof uri === "string" && !uri.startsWith("data:"));
+        if (externalUris.length) throw new Error("This GLTF references separate texture or binary files. Please export it as a self-contained GLB, or use a GLTF with embedded data resources.");
+        sourceData = text;
+      }
+      const loader = new GLTFLoader();
+      const importedScene = await new Promise<THREE.Object3D>((resolve, reject) => {
+        loader.parse(sourceData, "", gltf => {
+          const root = gltf.scene ?? gltf.scenes[0];
+          if (!root) { reject(new Error("The imported file does not contain a 3D scene.")); return; }
+          resolve(root);
+        }, error => reject(error instanceof Error ? error : new Error(String(error))));
+      });
+      const modelObject = createSpatialModelObject(file.name, importedScene, objectsRef.current.length);
+      const next = [...objectsRef.current, modelObject];
+      objectsRef.current = next;
+      setObjects(next);
+      selectedIdRef.current = modelObject.id;
+      setSelectedId(modelObject.id);
+      setModelImportMessage(`${file.name} imported successfully. Largest dimension normalized to 20 cm at scale 1.`);
+      setInteractionMessage(`${modelObject.name} is ready. Select it or use pinch-to-grab.`);
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : String(cause);
+      setModelImportMessage(`Import failed: ${message}`);
+      console.error("SpatialSketch model import:", cause);
+    } finally {
+      setModelImportBusy(false);
+      input.value = "";
+    }
+  }, [objectsRef, selectedIdRef, setObjects, setSelectedId, setInteractionMessage, setModelImportBusy, setModelImportMessage]);
+
+  return { addSceneObject, duplicateSceneObject, deleteSelectedSceneObject, clearSceneObjects, handleModelImport };
+}

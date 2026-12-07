@@ -43,7 +43,6 @@ import {
 
 import {
   parseStereoCalibration,
-  triangulateStereoPoint,
   type PixelObservation,
   type StereoCalibration,
 } from "./vision/stereoReconstruction";
@@ -65,13 +64,10 @@ import {
 
 import * as THREE from "three";
 
-import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
-
 import {
-  createSpatialObjectId,
+
   createSpatialSceneObject,
-  createSpatialModelObject,
-  type SpatialPrimitiveType,
+
   type SpatialSceneObject,
 } from "./vision/spatialScene";
 
@@ -90,7 +86,6 @@ import {
   BACKGROUND_WIDTH,
   BACKGROUND_HEIGHT,
   INITIAL_STEREO_DIAGNOSTICS,
-  STEREO_THRESHOLDS,
   INITIAL_CAMERA_METRICS,
   INITIAL_DEBUG,
   SAMPLE_DEFINITIONS,
@@ -100,8 +95,11 @@ import { loadSavedCalibration } from "./utils/calibrationStorage";
 import { createStereoCheckerboardSvg } from "./utils/stereoCheckerboard";
 import { useCameraDevices } from "./hooks/useCameraDevices";
 import { useSecondaryCamera } from "./hooks/useSecondaryCamera";
+import { useSceneObjects } from "./hooks/useSceneObjects";
+import { useStereoVision } from "./hooks/useStereoVision";
 import {
   attachCameraStream,
+  detachCameraVideo,
   requestCameraStream,
   stopCameraStream,
 } from "./utils/cameraResources";
@@ -513,6 +511,19 @@ function App() {
   ]);
 
 
+  const { addSceneObject, duplicateSceneObject, deleteSelectedSceneObject, clearSceneObjects, handleModelImport } = useSceneObjects({
+    objectsRef: sceneObjectsRef,
+    selectedIdRef: selectedSceneObjectIdRef,
+    hoveredIdsByHandRef: hoveredObjectIdsByHandRef,
+    gestureRefs: objectGestureRefs,
+    setObjects: setSceneObjects,
+    setSelectedId: setSelectedSceneObjectId,
+    setHoveredIdsByHand: setHoveredObjectIdsByHand,
+    setGrabFeedback,
+    setInteractionMessage,
+    setModelImportBusy,
+    setModelImportMessage,
+  });
   const updateSceneObject = useCallback(
     (
       id: string,
@@ -1351,150 +1362,18 @@ function App() {
 
 
 
-  const updateStereoPoint = useCallback(() => {
-    const calibration = stereoCalibrationRef.current;
-
-    if (!calibration) return;
-
-    const primary = primaryStereoTipRef.current;
-    const secondary = secondaryStereoTipRef.current;
-
-    if (!primary || !secondary) {
-      setStereoSpatialPoint(null);
-
-      setStereoDiagnostics({
-        ...INITIAL_STEREO_DIAGNOSTICS,
-        status: !primary
-          ? "Waiting for Camera 1 hand"
-          : "Waiting for Camera 2 hand",
-      });
-
-      lastStereoPairKeyRef.current = "";
-      stereoFilterRef.current.reset();
-
-      return;
-    }
-
-    // Compare the timestamps at which the latest hand observations
-    // were processed by their respective video loops.
-    //
-    // This is a software timing approximation, not hardware exposure
-    // synchronization.
-    const pairSkewMs = Math.abs(
-      primary.timestamp - secondary.timestamp
-    );
-
-    if (pairSkewMs > STEREO_THRESHOLDS.maxPairSkewMs) {
-      setStereoDiagnostics((previous) => ({
-        ...previous,
-        status: "Waiting for a synchronized pair",
-        pairSkewMs,
-      }));
-
-      // Keep the last valid point, but do not add a new one.
-      return;
-    }
-
-    const pairKey =
-      `${primary.timestamp.toFixed(2)}:` +
-      `${secondary.timestamp.toFixed(2)}`;
-
-    if (pairKey === lastStereoPairKeyRef.current) {
-      return;
-    }
-
-    lastStereoPairKeyRef.current = pairKey;
-
-    const result = triangulateStereoPoint(
-      calibration,
-      primary,
-      secondary
-    );
-
-    if (!result) {
-      setStereoSpatialPoint(null);
-
-      setStereoDiagnostics({
-        status: "Triangulation failed",
-        pairSkewMs,
-        rayGapMm: null,
-        reprojectionErrorPx: null,
-        depthCm: null,
-      });
-
-      stereoFilterRef.current.reset();
-
-      return;
-    }
-
-    const depthMm = result.depthMm;
-
-    const qualityAccepted =
-      result.rayGapMm <=
-      STEREO_THRESHOLDS.maxRayGapMm &&
-      result.reprojectionErrorPx <=
-      STEREO_THRESHOLDS.maxReprojectionErrorPx &&
-      depthMm >= STEREO_THRESHOLDS.minDepthMm &&
-      depthMm <= STEREO_THRESHOLDS.maxDepthMm;
-
-    if (!qualityAccepted) {
-      setStereoSpatialPoint(null);
-
-      setStereoDiagnostics({
-        status: "Low-confidence reconstruction rejected",
-        pairSkewMs,
-        rayGapMm: result.rayGapMm,
-        reprojectionErrorPx: result.reprojectionErrorPx,
-        depthCm: depthMm / 10,
-      });
-
-      stereoFilterRef.current.reset();
-
-      return;
-    }
-
-    // Convert Camera 1 OpenCV coordinates (mm)
-    // to the existing SpatialSketch convention (metres).
-    //
-    // The two sign inversions preserve the existing
-    // mirrored X and upward-positive Y conventions.
-
-    const cameraPoint: SpatialPoint = {
-      x: -result.pointCamera1Mm.x / 1000,
-      y: -result.pointCamera1Mm.y / 1000,
-      z: result.pointCamera1Mm.z / 1000,
-    };
-
-    const pairTimestamp = Math.max(
-      primary.timestamp,
-      secondary.timestamp
-    );
-
-    const smoothedPoint = stereoFilterRef.current.update(
-      cameraPoint,
-      pairTimestamp
-    );
-
-    setStereoSpatialPoint(smoothedPoint);
-
-    if (spatialInputModeRef.current === "stereo") {
-      handleSceneGesture(
-        smoothedPoint,
-        primaryHandLandmarksRef.current,
-        pairTimestamp,
-        0
-      );
-    }
-
-    setStereoDiagnostics({
-      status: "Stereo reconstruction active",
-      pairSkewMs,
-      rayGapMm: result.rayGapMm,
-      reprojectionErrorPx: result.reprojectionErrorPx,
-      depthCm: depthMm / 10,
-    });
-  }, [handleSceneGesture]);
-
+  const updateStereoPoint = useStereoVision({
+    calibrationRef: stereoCalibrationRef,
+    primaryTipRef: primaryStereoTipRef,
+    secondaryTipRef: secondaryStereoTipRef,
+    pairKeyRef: lastStereoPairKeyRef,
+    filterRef: stereoFilterRef,
+    spatialInputModeRef,
+    primaryHandLandmarksRef,
+    setPoint: setStereoSpatialPoint,
+    setDiagnostics: setStereoDiagnostics,
+    handleSceneGesture,
+  });
   const handleStereoCalibrationFile = async (
     event: ChangeEvent<HTMLInputElement>
   ) => {
@@ -2685,256 +2564,6 @@ function App() {
     }
   };
 
-
-  const handleModelImport = async (
-    event: ChangeEvent<HTMLInputElement>
-  ) => {
-    const input = event.currentTarget;
-    const file = input.files?.[0];
-
-    if (!file) return;
-
-    try {
-      setModelImportBusy(true);
-      setModelImportMessage(`Importing ${file.name}...`);
-
-      const extension = file.name
-        .split(".")
-        .pop()
-        ?.toLowerCase();
-
-      if (extension !== "glb" && extension !== "gltf") {
-        throw new Error(
-          "Unsupported model format. Select a .glb or .gltf file."
-        );
-      }
-
-      // Avoid unexpectedly large uploads on the local laptop.
-      const maximumFileSize = 100 * 1024 * 1024;
-
-      if (file.size > maximumFileSize) {
-        throw new Error(
-          "The model exceeds the 100 MB import limit."
-        );
-      }
-
-      let sourceData: ArrayBuffer | string;
-
-      if (extension === "glb") {
-        // GLB contains its geometry and embedded resources
-        // in a single binary file.
-        sourceData = await file.arrayBuffer();
-      } else {
-        // Only self-contained GLTF files are supported in
-        // this import pass.
-        const text = await file.text();
-
-        const document = JSON.parse(text) as {
-          buffers?: Array<{ uri?: string }>;
-          images?: Array<{ uri?: string }>;
-        };
-
-        const externalUris = [
-          ...(document.buffers ?? []),
-          ...(document.images ?? []),
-        ]
-          .map((resource) => resource.uri)
-          .filter(
-            (uri): uri is string =>
-              typeof uri === "string" &&
-              !uri.startsWith("data:")
-          );
-
-        if (externalUris.length > 0) {
-          throw new Error(
-            "This GLTF references separate texture or binary files. " +
-            "Please export it as a self-contained GLB, or use a GLTF " +
-            "with embedded data resources."
-          );
-        }
-
-        sourceData = text;
-      }
-
-      const loader = new GLTFLoader();
-
-      // Parse locally. No model is uploaded to a server.
-      const importedScene =
-        await new Promise<THREE.Object3D>(
-          (resolve, reject) => {
-            loader.parse(
-              sourceData,
-              "",
-              (gltf) => {
-                const root =
-                  gltf.scene ?? gltf.scenes[0];
-
-                if (!root) {
-                  reject(
-                    new Error(
-                      "The imported file does not contain a 3D scene."
-                    )
-                  );
-
-                  return;
-                }
-
-                resolve(root);
-              },
-              (error) => {
-                reject(
-                  error instanceof Error
-                    ? error
-                    : new Error(String(error))
-                );
-              }
-            );
-          }
-        );
-
-      const modelObject = createSpatialModelObject(
-        file.name,
-        importedScene,
-        sceneObjectsRef.current.length
-      );
-
-      const next = [
-        ...sceneObjectsRef.current,
-        modelObject,
-      ];
-
-      // Update runtime references and UI.
-      sceneObjectsRef.current = next;
-      setSceneObjects(next);
-
-      selectedSceneObjectIdRef.current =
-        modelObject.id;
-
-      setSelectedSceneObjectId(modelObject.id);
-
-      setModelImportMessage(
-        `${file.name} imported successfully. ` +
-        "Largest dimension normalized to 20 cm at scale 1."
-      );
-
-      setInteractionMessage(
-        `${modelObject.name} is ready. Select it or use pinch-to-grab.`
-      );
-
-    } catch (cause) {
-      const message =
-        cause instanceof Error
-          ? cause.message
-          : String(cause);
-
-      setModelImportMessage(
-        `Import failed: ${message}`
-      );
-
-      console.error("SpatialSketch model import:", cause);
-
-    } finally {
-      setModelImportBusy(false);
-
-      // Reset so the same file can be selected again.
-      input.value = "";
-    }
-  };
-
-
-
-  const addSceneObject = (
-    type: SpatialPrimitiveType
-  ) => {
-    const object = createSpatialSceneObject(
-      type,
-      sceneObjectsRef.current.length
-    );
-
-    const next = [
-      ...sceneObjectsRef.current,
-      object,
-    ];
-
-    sceneObjectsRef.current = next;
-    setSceneObjects(next);
-
-    selectedSceneObjectIdRef.current = object.id;
-    setSelectedSceneObjectId(object.id);
-  };
-
-  const duplicateSceneObject = () => {
-    const selected = sceneObjectsRef.current.find(
-      (object) =>
-        object.id === selectedSceneObjectIdRef.current
-    );
-
-    if (!selected) return;
-
-    const duplicate: SpatialSceneObject = {
-      ...selected,
-
-      id: createSpatialObjectId(),
-
-      name: `${selected.name} Copy`,
-
-      position: {
-        x: selected.position.x + 0.10,
-        y: selected.position.y,
-        z: selected.position.z,
-      },
-
-      rotation: { ...selected.rotation },
-    };
-
-    const next = [
-      ...sceneObjectsRef.current,
-      duplicate,
-    ];
-
-    sceneObjectsRef.current = next;
-    setSceneObjects(next);
-
-    selectedSceneObjectIdRef.current = duplicate.id;
-    setSelectedSceneObjectId(duplicate.id);
-  };
-
-  const deleteSelectedSceneObject = () => {
-    const selectedId = selectedSceneObjectIdRef.current;
-
-    if (!selectedId) return;
-
-    const next = sceneObjectsRef.current.filter(
-      (object) => object.id !== selectedId
-    );
-
-    sceneObjectsRef.current = next;
-    setSceneObjects(next);
-
-    const nextSelectedId = next[0]?.id ?? null;
-
-    selectedSceneObjectIdRef.current = nextSelectedId;
-    setSelectedSceneObjectId(nextSelectedId);
-  };
-
-  const clearSceneObjects = () => {
-    sceneObjectsRef.current = [];
-    setSceneObjects([]);
-
-    selectedSceneObjectIdRef.current = null;
-    setSelectedSceneObjectId(null);
-    hoveredObjectIdsByHandRef.current = [null, null];
-    setHoveredObjectIdsByHand([null, null]);
-
-    setGrabFeedback(null);
-
-    objectGestureRefs.current = [
-      createObjectGestureState(),
-      createObjectGestureState(),
-    ];
-
-    setInteractionMessage("Scene cleared. Create a new object to begin.");
-  };
 
 
 
