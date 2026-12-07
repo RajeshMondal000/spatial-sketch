@@ -472,9 +472,11 @@ export default function SpatialPreview({
         // X is now horizontal.
         // Y is now vertical.
         // Z extends into the scene.
+        // Elevated front perspective for the 3D editor.
+        // The camera remains outside the workspace, looking inward.
         camera.position.set(
-            0,
-            0,
+            halfWidth * 0.85,
+            halfHeight * 0.55,
             -maxDepth * 0.85
         );
 

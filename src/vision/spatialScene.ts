@@ -137,7 +137,11 @@ export function createSpatialModelObject(
 ): SpatialSceneObject {
     const model = cloneSkeleton(sourceScene);
 
-    model.updateMatrixWorld(true);
+    // Keep centering separate from the imported model's transforms.
+    const centeringRoot = new THREE.Group();
+    centeringRoot.add(model);
+
+    centeringRoot.updateMatrixWorld(true);
 
     const bounds = new THREE.Box3().setFromObject(model);
 
@@ -149,6 +153,14 @@ export function createSpatialModelObject(
 
     const size = bounds.getSize(new THREE.Vector3());
     const center = bounds.getCenter(new THREE.Vector3());
+
+    // Convert the world-space center into the centering root's
+    // local coordinate system before applying the translation.
+    centeringRoot.worldToLocal(center);
+
+    model.position.sub(center);
+
+    centeringRoot.updateMatrixWorld(true);
 
     const largestDimension = Math.max(
         size.x,
@@ -169,12 +181,19 @@ export function createSpatialModelObject(
     const normalizationScale =
         targetSizeMeters / largestDimension;
 
-    // Centre the model around its origin.
-    model.position.sub(center);
+    // Keep source-axis correction independent of user rotation.
+    const orientationRoot = new THREE.Group();
+
+    orientationRoot.rotation.set(
+        Math.PI,
+        0,
+        0
+    );
+
+    orientationRoot.add(centeringRoot);
 
     const normalizedScene = new THREE.Group();
-    normalizedScene.add(model);
-
+    normalizedScene.add(orientationRoot);
     normalizedScene.scale.setScalar(normalizationScale);
 
     const cleanedName = fileName.replace(
