@@ -78,6 +78,20 @@ interface WorldHandLandmark {
   z: number;
 }
 
+type ObjectGestureState = {
+  pinching: boolean;
+  grabbedObjectId: string | null;
+  offset: SpatialPoint | null;
+  lastMoveAt: number;
+};
+
+const createObjectGestureState = (): ObjectGestureState => ({
+  pinching: false,
+  grabbedObjectId: null,
+  offset: null,
+  lastMoveAt: 0,
+});
+
 
 const STORAGE_KEY = "spatial-sketch-depth-calibration";
 const PALM_SPAN_STORAGE_KEY = "spatial-sketch-palm-span-cm";
@@ -1094,19 +1108,12 @@ function App() {
   const primaryHandLandmarksRef =
     useRef<NormalizedLandmark[] | null>(null);
 
-  // Gesture state with pinch hysteresis.
-  const objectGestureRef = useRef<{
-    pinching: boolean;
-    grabbedObjectId: string | null;
-    offset: SpatialPoint | null;
-    lastMoveAt: number;
-  }>({
-    pinching: false,
-    grabbedObjectId: null,
-    offset: null,
-    lastMoveAt: 0,
-  });
-
+  const objectGestureRefs = useRef<
+    [ObjectGestureState, ObjectGestureState]
+  >([
+    createObjectGestureState(),
+    createObjectGestureState(),
+  ]);
 
   const updateHandHoverTargets = useCallback(
     (targets: [string | null, string | null]) => {
@@ -1282,9 +1289,10 @@ function App() {
     (
       point: SpatialPoint | null,
       landmarks: NormalizedLandmark[] | null,
-      timestamp: number
+      timestamp: number,
+      handIndex: 0 | 1 = 0
     ) => {
-      const gesture = objectGestureRef.current;
+      const gesture = objectGestureRefs.current[handIndex];
 
       // Depth is no longer required for object acquisition.
       if (!landmarks || landmarks.length < 21) {
@@ -1563,12 +1571,10 @@ function App() {
       };
 
       const resetOneHandGesture = () => {
-        objectGestureRef.current = {
-          pinching: false,
-          grabbedObjectId: null,
-          offset: null,
-          lastMoveAt: 0,
-        };
+        objectGestureRefs.current = [
+          createObjectGestureState(),
+          createObjectGestureState(),
+        ];
       };
 
       const getHandMetrics = (
@@ -2227,7 +2233,8 @@ function App() {
       handleSceneGesture(
         smoothedPoint,
         primaryHandLandmarksRef.current,
-        pairTimestamp
+        pairTimestamp,
+        0
       );
     }
 
@@ -2479,13 +2486,11 @@ function App() {
 
     primaryStereoTipRef.current = null;
 
-    // Reset both interaction controllers.
-    objectGestureRef.current = {
-      pinching: false,
-      grabbedObjectId: null,
-      offset: null,
-      lastMoveAt: 0,
-    };
+    // Reset both independent single-hand controllers.
+    objectGestureRefs.current = [
+      createObjectGestureState(),
+      createObjectGestureState(),
+    ];
 
     twoHandGestureRef.current = {
       active: false,
@@ -3059,6 +3064,26 @@ function App() {
             detectedWorldHands[1] ?? null
           );
 
+          // --------------------------------------------------
+          // INDEPENDENT SINGLE-HAND OBJECT INTERACTION
+          // --------------------------------------------------
+
+          if (
+            spatialInputModeRef.current === "monocular" &&
+            !twoHandGestureActive
+          ) {
+            const handIndices = [0, 1] as const;
+
+            handIndices.forEach((handIndex) => {
+              handleSceneGesture(
+                handSpatialPoints[handIndex] ?? null,
+                detectedHands[handIndex] ?? null,
+                now,
+                handIndex
+              );
+            });
+          }
+
           // Publish both hand coordinates at approximately 15 FPS.
           if (now - lastHandPreviewUpdate >= 66) {
             const previewHands = handSpatialPoints.flatMap(
@@ -3067,9 +3092,10 @@ function App() {
 
                 const isGrabActive =
                   twoHandGestureRef.current.active ||
-                  (
-                    index === 0 &&
-                    Boolean(objectGestureRef.current.grabbedObjectId)
+                  Boolean(
+                    objectGestureRefs.current[
+                      index as 0 | 1
+                    ].grabbedObjectId
                   );
 
                 const isInRange =
@@ -3122,8 +3148,6 @@ function App() {
             const twoHandGrabActive =
               twoHandGestureRef.current.active;
 
-            const oneHandGrabActive =
-              Boolean(objectGestureRef.current.grabbedObjectId);
 
             const handHoverTargets =
               hoveredObjectIdsByHandRef.current;
@@ -3131,7 +3155,11 @@ function App() {
             detectedHands.forEach((hand, index) => {
               const isGrabbing =
                 twoHandGrabActive ||
-                (index === 0 && oneHandGrabActive);
+                Boolean(
+                  objectGestureRefs.current[
+                    index as 0 | 1
+                  ].grabbedObjectId
+                );
 
               const isInRange =
                 handHoverTargets[index] !== null;
@@ -3261,13 +3289,6 @@ function App() {
                   now
                 );
 
-                if (
-                  spatialInputModeRef.current === "monocular" &&
-                  !twoHandGestureActive
-                ) {
-                  handleSceneGesture(smoothed, imageHand, now);
-                }
-
                 // Update at up to 30 Hz instead of 15 Hz.
                 if (now - lastSpatialUiUpdate >= 33) {
                   setSpatialPoint(smoothed);
@@ -3280,13 +3301,6 @@ function App() {
             } else {
               spatialFilterRef.current.reset();
               setSpatialPoint(null);
-
-              if (
-                spatialInputModeRef.current === "monocular" &&
-                !twoHandGestureActive
-              ) {
-                handleSceneGesture(null, imageHand, now);
-              }
             }
 
 
@@ -3310,13 +3324,6 @@ function App() {
             }
           } else {
             primaryHandLandmarksRef.current = null;
-
-            if (
-              spatialInputModeRef.current === "monocular" &&
-              !twoHandGestureActive
-            ) {
-              handleSceneGesture(null, null, now);
-            }
 
             if (canvas) {
               const ctx = canvas.getContext("2d");
@@ -3971,12 +3978,10 @@ function App() {
 
     setGrabFeedback(null);
 
-    objectGestureRef.current = {
-      pinching: false,
-      grabbedObjectId: null,
-      offset: null,
-      lastMoveAt: 0,
-    };
+    objectGestureRefs.current = [
+      createObjectGestureState(),
+      createObjectGestureState(),
+    ];
 
     setInteractionMessage("Scene cleared. Create a new object to begin.");
   };
@@ -5309,12 +5314,10 @@ function App() {
 
                       setGestureDepthMode(mode);
 
-                      objectGestureRef.current = {
-                        pinching: false,
-                        grabbedObjectId: null,
-                        offset: null,
-                        lastMoveAt: 0,
-                      };
+                      objectGestureRefs.current = [
+                        createObjectGestureState(),
+                        createObjectGestureState(),
+                      ];
 
                       setInteractionMessage(
                         mode === "locked"
