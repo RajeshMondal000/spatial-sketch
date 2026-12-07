@@ -916,62 +916,6 @@ export function useSpatialInteraction({ focalLengthPxRef, gestureDepthModeRef, h
         gesture.startRotation.y +
         Math.max(-110, Math.min(110, yawDegrees));
 
-      if (
-        gesture.startPalmNormal &&
-        currentPalmNormal
-      ) {
-        const getPalmAngles = (normal: SpatialPoint) => ({
-          // Wrist tilt forward/backward.
-          pitch: Math.atan2(
-            normal.y,
-            Math.hypot(normal.x, normal.z)
-          ),
-
-          // Wrist tilt left/right.
-          yaw: Math.atan2(
-            normal.x,
-            Math.max(0.15, -normal.z)
-          ),
-        });
-
-        const startAngles = getPalmAngles(
-          gesture.startPalmNormal
-        );
-
-        const currentAngles = getPalmAngles(
-          currentPalmNormal
-        );
-
-        const pitchDelta = normalizeAngle(
-          currentAngles.pitch - startAngles.pitch
-        );
-
-        const yawDelta = normalizeAngle(
-          currentAngles.yaw - startAngles.yaw
-        );
-
-        // Sensitivity is deliberately moderate initially.
-        const rotationSensitivity = 1.15;
-
-        const pitchDegrees = THREE.MathUtils.radToDeg(
-          pitchDelta
-        ) * rotationSensitivity;
-
-        const yawDegrees = THREE.MathUtils.radToDeg(
-          yawDelta
-        ) * rotationSensitivity;
-
-        rotationTarget.x =
-          gesture.startRotation.x +
-          Math.max(-110, Math.min(110, pitchDegrees));
-
-        rotationTarget.y =
-          gesture.startRotation.y +
-          Math.max(-110, Math.min(110, yawDegrees));
-      }
-
-
-
       // TRANSLATION:
       // Move the midpoint onto the object's existing depth plane.
       const matrix =
@@ -1010,11 +954,19 @@ export function useSpatialInteraction({ focalLengthPxRef, gestureDepthModeRef, h
 
       // Light smoothing reduces hand-jitter without making
       // the object feel excessively delayed.
-      const positionAlpha = 0.65;
-      const scaleAlpha = 0.45;
+      const deltaTime = Math.max(
+        0.001,
+        Math.min(0.1, (timestamp - gesture.lastUpdateAt) / 1000)
+      );
 
-      const rotationAlpha = 0.65;
-      const horizontalRotationAlpha = 0.32;
+      const getSmoothingAlpha = (timeConstant: number) =>
+        1 - Math.exp(-deltaTime / timeConstant);
+
+      // Time constants in seconds.
+      const positionAlpha = getSmoothingAlpha(0.075);
+      const scaleAlpha = getSmoothingAlpha(0.12);
+      const rotationAlpha = getSmoothingAlpha(0.09);
+      const horizontalRotationAlpha = getSmoothingAlpha(0.12);
 
       const updatedObjects = sceneObjectsRef.current.map(
         (object) => {
