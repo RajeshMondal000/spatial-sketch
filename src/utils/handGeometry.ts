@@ -1,11 +1,16 @@
 import type { NormalizedLandmark } from "@mediapipe/tasks-vision";
 import {
   estimateDepthCm,
+  estimatePalmPoseConfidence,
   getPalmLengthPx,
   getPalmWidthPx,
   type DepthCalibration,
 } from "../vision/depthCalibration";
-import { OneEuroFilter3D, type SpatialPoint } from "../vision/spatialMapping";
+import {
+  OneEuroFilter3D,
+  projectToCameraSpace,
+  type SpatialPoint,
+} from "../vision/spatialMapping";
 
 export interface WorldHandLandmark {
   x: number;
