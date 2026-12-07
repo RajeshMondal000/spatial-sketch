@@ -72,6 +72,12 @@ import {
 
 type Status = "idle" | "starting" | "running" | "error";
 
+interface WorldHandLandmark {
+  x: number;
+  y: number;
+  z: number;
+}
+
 
 const STORAGE_KEY = "spatial-sketch-depth-calibration";
 const PALM_SPAN_STORAGE_KEY = "spatial-sketch-palm-span-cm";
@@ -245,73 +251,73 @@ function drawHand(
   }
 
 
-// Highlight the exact index fingertip used for selection.
-if (tipState !== "idle") {
-  const tipX = toX(8);
-  const tipY = toY(8);
+  // Highlight the exact index fingertip used for selection.
+  if (tipState !== "idle") {
+    const tipX = toX(8);
+    const tipY = toY(8);
 
-  const highlightColor =
-    tipState === "grabbed"
-      ? "#22c55e"
-      : "#a3e635";
+    const highlightColor =
+      tipState === "grabbed"
+        ? "#22c55e"
+        : "#a3e635";
 
-  ctx.save();
+    ctx.save();
 
-  ctx.shadowColor = highlightColor;
-  ctx.shadowBlur = 14;
+    ctx.shadowColor = highlightColor;
+    ctx.shadowBlur = 14;
 
-  ctx.strokeStyle = highlightColor;
-  ctx.lineWidth = Math.max(2, width / 300);
+    ctx.strokeStyle = highlightColor;
+    ctx.lineWidth = Math.max(2, width / 300);
 
-  // Targeting ring.
-  ctx.beginPath();
+    // Targeting ring.
+    ctx.beginPath();
 
-  ctx.arc(
-    tipX,
-    tipY,
-    Math.max(12, width / 42),
-    0,
-    Math.PI * 2
-  );
+    ctx.arc(
+      tipX,
+      tipY,
+      Math.max(12, width / 42),
+      0,
+      Math.PI * 2
+    );
 
-  ctx.stroke();
+    ctx.stroke();
 
-  // Centre point.
-  ctx.beginPath();
+    // Centre point.
+    ctx.beginPath();
 
-  ctx.arc(
-    tipX,
-    tipY,
-    Math.max(3.5, width / 140),
-    0,
-    Math.PI * 2
-  );
+    ctx.arc(
+      tipX,
+      tipY,
+      Math.max(3.5, width / 140),
+      0,
+      Math.PI * 2
+    );
 
-  ctx.fillStyle = highlightColor;
-  ctx.fill();
+    ctx.fillStyle = highlightColor;
+    ctx.fill();
 
-  // Small crosshair for more precise visual targeting.
-  const crossSize = Math.max(7, width / 90);
-  const gap = Math.max(4, width / 180);
+    // Small crosshair for more precise visual targeting.
+    const crossSize = Math.max(7, width / 90);
+    const gap = Math.max(4, width / 180);
 
-  ctx.beginPath();
+    ctx.beginPath();
 
-  ctx.moveTo(tipX - crossSize, tipY);
-  ctx.lineTo(tipX - gap, tipY);
+    ctx.moveTo(tipX - crossSize, tipY);
+    ctx.lineTo(tipX - gap, tipY);
 
-  ctx.moveTo(tipX + gap, tipY);
-  ctx.lineTo(tipX + crossSize, tipY);
+    ctx.moveTo(tipX + gap, tipY);
+    ctx.lineTo(tipX + crossSize, tipY);
 
-  ctx.moveTo(tipX, tipY - crossSize);
-  ctx.lineTo(tipX, tipY - gap);
+    ctx.moveTo(tipX, tipY - crossSize);
+    ctx.lineTo(tipX, tipY - gap);
 
-  ctx.moveTo(tipX, tipY + gap);
-  ctx.lineTo(tipX, tipY + crossSize);
+    ctx.moveTo(tipX, tipY + gap);
+    ctx.lineTo(tipX, tipY + crossSize);
 
-  ctx.stroke();
+    ctx.stroke();
 
-  ctx.restore();
-}
+    ctx.restore();
+  }
 }
 
 
@@ -373,6 +379,105 @@ function estimateTrackedHandPoint(
 
   return candidate ? filter.update(candidate, timestamp) : null;
 }
+
+
+/**
+ * Estimate the palm's 3D orientation from MediaPipe world landmarks.
+ *
+ * Uses:
+ * 0  = wrist
+ * 5  = index MCP
+ * 17 = pinky MCP
+ *
+ * This measures palm orientation, not absolute hand position.
+ */
+function estimatePalmNormal(
+  landmarks: WorldHandLandmark[] | null
+): SpatialPoint | null {
+  if (!landmarks || landmarks.length < 18) {
+    return null;
+  }
+
+  const wrist = landmarks[0];
+  const index = landmarks[5];
+  const pinky = landmarks[17];
+
+  const ax = index.x - wrist.x;
+  const ay = index.y - wrist.y;
+  const az = index.z - wrist.z;
+
+  const bx = pinky.x - wrist.x;
+  const by = pinky.y - wrist.y;
+  const bz = pinky.z - wrist.z;
+
+  // Cross product gives the palm-plane normal.
+  let nx = ay * bz - az * by;
+  let ny = az * bx - ax * bz;
+  let nz = ax * by - ay * bx;
+
+  const magnitude = Math.hypot(nx, ny, nz);
+
+  if (
+    !Number.isFinite(magnitude) ||
+    magnitude < 0.00001
+  ) {
+    return null;
+  }
+
+  nx /= magnitude;
+  ny /= magnitude;
+  nz /= magnitude;
+
+  // Canonicalize the normal so both palms use
+  // the same camera-facing direction.
+  if (nz > 0) {
+    nx *= -1;
+    ny *= -1;
+    nz *= -1;
+  }
+
+  return {
+    x: nx,
+    y: ny,
+    z: nz,
+  };
+}
+
+function averagePalmNormal(
+  firstHand: WorldHandLandmark[] | null,
+  secondHand: WorldHandLandmark[] | null
+): SpatialPoint | null {
+  const first = estimatePalmNormal(firstHand);
+  const second = estimatePalmNormal(secondHand);
+
+  if (!first && !second) return null;
+
+  if (!first) return second;
+  if (!second) return first;
+
+  // Align both normals before averaging.
+  const dot =
+    first.x * second.x +
+    first.y * second.y +
+    first.z * second.z;
+
+  const direction = dot < 0 ? -1 : 1;
+
+  const x = first.x + second.x * direction;
+  const y = first.y + second.y * direction;
+  const z = first.z + second.z * direction;
+
+  const magnitude = Math.hypot(x, y, z);
+
+  if (magnitude < 0.00001) return first;
+
+  return {
+    x: x / magnitude,
+    y: y / magnitude,
+    z: z / magnitude,
+  };
+}
+
 
 
 function format(value: number | null, digits = 2) {
@@ -849,23 +954,33 @@ function App() {
   const [selectedSceneObjectId, setSelectedSceneObjectId] =
     useState<string | null>(null);
 
-  // Object currently under the index fingertip.
-  // This is independent of whether the user has pinched.
-  const [hoveredSceneObjectId, setHoveredSceneObjectId] =
-    useState<string | null>(null);
+  // Each hand has an independent hover target.
+  const [hoveredObjectIdsByHand, setHoveredObjectIdsByHand] =
+    useState<[string | null, string | null]>([null, null]);
 
-  const hoveredSceneObjectIdRef =
-    useRef<string | null>(null);
+  const hoveredObjectIdsByHandRef =
+    useRef<[string | null, string | null]>([null, null]);
+
+  // Unique objects to highlight in the 3D renderers.
+  const hoveredObjectIds = Array.from(
+    new Set(
+      hoveredObjectIdsByHand.filter(
+        (id): id is string => id !== null
+      )
+    )
+  );
 
   const selectedSceneObject =
     sceneObjects.find((object) => object.id === selectedSceneObjectId) ??
     sceneObjects[0] ??
     null;
 
-  const hoveredSceneObject =
-    sceneObjects.find(
-      (object) => object.id === hoveredSceneObjectId
-    ) ?? null;
+  const hoveredSceneObjects = hoveredObjectIdsByHand.map(
+    (id) =>
+      id
+        ? sceneObjects.find((object) => object.id === id) ?? null
+        : null
+  );
 
   const [interactionMessage, setInteractionMessage] =
     useState("Pinch near an object to grab and move it.");
@@ -921,7 +1036,7 @@ function App() {
     startScale: number;
     objectDepth: number;
 
-    startHandVector: SpatialPoint | null;
+    startPalmNormal: SpatialPoint | null;
     startScreenAngle: number;
 
     startRotation: {
@@ -942,7 +1057,7 @@ function App() {
     startScale: 1,
     objectDepth: 0.6,
 
-    startHandVector: null,
+    startPalmNormal: null,
     startScreenAngle: 0,
 
     startRotation: {
@@ -993,18 +1108,21 @@ function App() {
   });
 
 
-  const updateHoveredSceneObject = useCallback(
-    (objectId: string | null) => {
+  const updateHandHoverTargets = useCallback(
+    (targets: [string | null, string | null]) => {
+      const previous = hoveredObjectIdsByHandRef.current;
+
       if (
-        hoveredSceneObjectIdRef.current === objectId
+        previous[0] === targets[0] &&
+        previous[1] === targets[1]
       ) {
         return;
       }
 
-      hoveredSceneObjectIdRef.current = objectId;
-      setHoveredSceneObjectId(objectId);
+      hoveredObjectIdsByHandRef.current = targets;
+      setHoveredObjectIdsByHand(targets);
 
-      // Do not overwrite the active grabbing message.
+      // Preserve the active grab feedback.
       if (
         grabbedObjectInfoRef.current ||
         twoHandGestureRef.current.active
@@ -1012,19 +1130,25 @@ function App() {
         return;
       }
 
-      const target = objectId
-        ? sceneObjectsRef.current.find(
-          (object) => object.id === objectId
-        )
-        : null;
+      const messages = targets.flatMap((id, index) => {
+        if (!id) return [];
+
+        const object = sceneObjectsRef.current.find(
+          (item) => item.id === id
+        );
+
+        return object
+          ? [`HAND ${index + 1} · ${object.name}`]
+          : [];
+      });
 
       setInteractionMessage(
-        target
-          ? `IN RANGE · ${target.name} · Pinch to grab.`
-          : "Move your index fingertip over an object to enter grab range."
+        messages.length
+          ? `${messages.join("  |  ")} · PINCH TO GRAB`
+          : "Move either index fingertip over an object to enter grab range."
       );
     },
-    []
+    [setInteractionMessage]
   );
 
 
@@ -1173,7 +1297,6 @@ function App() {
           setGrabFeedback(null);
         }
 
-        updateHoveredSceneObject(null);
         return;
       }
 
@@ -1242,14 +1365,6 @@ function App() {
         cameraMatrix: matrix ?? null,
       });
 
-      const currentGrabbedId = gesture.grabbedObjectId;
-
-      if (currentGrabbedId) {
-        updateHoveredSceneObject(currentGrabbedId);
-      } else {
-        updateHoveredSceneObject(hit?.object.id ?? null);
-      }
-
       const pointerX = (1 - indexTip.x) * width;
       const pointerY = indexTip.y * height;
 
@@ -1309,8 +1424,6 @@ function App() {
             nearestObject.id;
 
           setSelectedSceneObjectId(nearestObject.id);
-
-          updateHoveredSceneObject(nearestObject.id);
 
           setInteractionMessage(
             `GRABBED · ${nearestObject.name}`
@@ -1414,7 +1527,6 @@ function App() {
     },
     [
       setGrabFeedback,
-      updateHoveredSceneObject,
       horizontalFovDeg,
     ]
   );
@@ -1438,8 +1550,8 @@ function App() {
       firstHand: NormalizedLandmark[] | null,
       secondHand: NormalizedLandmark[] | null,
       timestamp: number,
-      firstSpatialPoint: SpatialPoint | null,
-      secondSpatialPoint: SpatialPoint | null
+      firstWorldHand: WorldHandLandmark[] | null,
+      secondWorldHand: WorldHandLandmark[] | null
     ): boolean => {
       const gesture = twoHandGestureRef.current;
 
@@ -1712,14 +1824,10 @@ function App() {
         gesture.objectDepth = selected.position.z;
 
         // Record the initial 3D vector between the two tracked fingertips.
-        gesture.startHandVector =
-          firstSpatialPoint && secondSpatialPoint
-            ? {
-              x: secondSpatialPoint.x - firstSpatialPoint.x,
-              y: secondSpatialPoint.y - firstSpatialPoint.y,
-              z: secondSpatialPoint.z - firstSpatialPoint.z,
-            }
-            : null;
+        gesture.startPalmNormal = averagePalmNormal(
+          firstWorldHand,
+          secondWorldHand
+        );
 
         gesture.startScreenAngle = handAngle;
 
@@ -1816,86 +1924,70 @@ function App() {
         gesture.startRotation.z -
         THREE.MathUtils.radToDeg(screenRotationDelta);
 
-      // X/Y rotation: changes in the estimated 3D direction
-      // of the line joining the two index fingertips.
-      //
-      // This is an approximate monocular measurement.
+
+      // --------------------------------------------------
+      // X/Y ROTATION: TWO-HAND PALM ORIENTATION
+      // --------------------------------------------------
+
+      const currentPalmNormal = averagePalmNormal(
+        firstWorldHand,
+        secondWorldHand
+      );
+
       if (
-        gesture.startHandVector &&
-        firstSpatialPoint &&
-        secondSpatialPoint
+        gesture.startPalmNormal &&
+        currentPalmNormal
       ) {
-        const startVector = gesture.startHandVector;
+        const getPalmAngles = (normal: SpatialPoint) => ({
+          // Wrist tilt forward/backward.
+          pitch: Math.atan2(
+            normal.y,
+            Math.hypot(normal.x, normal.z)
+          ),
 
-        const currentVector = {
-          x: secondSpatialPoint.x - firstSpatialPoint.x,
-          y: secondSpatialPoint.y - firstSpatialPoint.y,
-          z: secondSpatialPoint.z - firstSpatialPoint.z,
-        };
+          // Wrist tilt left/right.
+          yaw: Math.atan2(
+            normal.x,
+            Math.max(0.15, -normal.z)
+          ),
+        });
 
-        const startMagnitude = Math.hypot(
-          startVector.x,
-          startVector.y,
-          startVector.z
+        const startAngles = getPalmAngles(
+          gesture.startPalmNormal
         );
 
-        const currentMagnitude = Math.hypot(
-          currentVector.x,
-          currentVector.y,
-          currentVector.z
+        const currentAngles = getPalmAngles(
+          currentPalmNormal
         );
 
-        if (
-          startMagnitude > 0.025 &&
-          currentMagnitude > 0.025
-        ) {
-          const getDirectionAngles = (
-            vector: SpatialPoint
-          ) => ({
-            yaw: Math.atan2(vector.x, vector.z),
+        const pitchDelta = normalizeAngle(
+          currentAngles.pitch - startAngles.pitch
+        );
 
-            pitch: Math.atan2(
-              vector.y,
-              Math.hypot(vector.x, vector.z)
-            ),
-          });
+        const yawDelta = normalizeAngle(
+          currentAngles.yaw - startAngles.yaw
+        );
 
-          const startAngles = getDirectionAngles(startVector);
-          const currentAngles = getDirectionAngles(currentVector);
+        // Sensitivity is deliberately moderate initially.
+        const rotationSensitivity = 1.15;
 
-          const yawDelta = normalizeAngle(
-            currentAngles.yaw - startAngles.yaw
-          );
+        const pitchDegrees = THREE.MathUtils.radToDeg(
+          pitchDelta
+        ) * rotationSensitivity;
 
-          const pitchDelta = normalizeAngle(
-            currentAngles.pitch - startAngles.pitch
-          );
+        const yawDegrees = THREE.MathUtils.radToDeg(
+          yawDelta
+        ) * rotationSensitivity;
 
-          // Restrict the initial gesture range to prevent
-          // sudden jumps from noisy monocular depth estimates.
-          const yawDegrees = Math.max(
-            -100,
-            Math.min(
-              100,
-              THREE.MathUtils.radToDeg(yawDelta)
-            )
-          );
+        rotationTarget.x =
+          gesture.startRotation.x +
+          Math.max(-110, Math.min(110, pitchDegrees));
 
-          const pitchDegrees = Math.max(
-            -100,
-            Math.min(
-              100,
-              THREE.MathUtils.radToDeg(pitchDelta)
-            )
-          );
-
-          rotationTarget.x =
-            gesture.startRotation.x + pitchDegrees;
-
-          rotationTarget.y =
-            gesture.startRotation.y + yawDegrees;
-        }
+        rotationTarget.y =
+          gesture.startRotation.y +
+          Math.max(-110, Math.min(110, yawDegrees));
       }
+
 
 
       // TRANSLATION:
@@ -1995,7 +2087,12 @@ function App() {
 
       return true;
     },
-    [setGrabFeedback, setTwoHandActive, horizontalFovDeg]
+    [
+      setGrabFeedback,
+      setInteractionMessage,
+      setTwoHandActive,
+      horizontalFovDeg,
+    ]
   );
 
 
@@ -2398,7 +2495,7 @@ function App() {
       startScale: 1,
       objectDepth: 0.6,
 
-      startHandVector: null,
+      startPalmNormal: null,
       startScreenAngle: 0,
 
       startRotation: {
@@ -2415,8 +2512,8 @@ function App() {
 
     setTwoHandActive(false);
     setGrabFeedback(null);
-    hoveredSceneObjectIdRef.current = null;
-    setHoveredSceneObjectId(null);
+    hoveredObjectIdsByHandRef.current = [null, null];
+    setHoveredObjectIdsByHand([null, null]);
     setSpatialHandPositions([]);
     handSpatialFiltersRef.current.forEach(
       (filter) => filter.reset()
@@ -2867,13 +2964,61 @@ function App() {
           // Detect up to two hands.
           // Sort by palm position so the left/right ordering stays
           // consistent for the two-hand rotation calculation.
-          const detectedHands = [
+          const detectedHandEntries = [
             ...(result?.landmarks ?? []),
           ]
+            .map((landmarks, originalIndex) => ({
+              landmarks,
+              worldLandmarks:
+                result?.worldLandmarks?.[originalIndex] ?? null,
+            }))
             .slice(0, 2)
             .sort(
-              (a, b) => a[9].x - b[9].x
+              (a, b) => a.landmarks[9].x - b.landmarks[9].x
             );
+
+          const detectedHands = detectedHandEntries.map(
+            (entry) => entry.landmarks
+          );
+
+          const detectedWorldHands = detectedHandEntries.map(
+            (entry) => entry.worldLandmarks
+          );
+
+          // --------------------------------------------------
+          // INDEPENDENT TWO-HAND OBJECT PROXIMITY
+          // --------------------------------------------------
+
+          const cameraMatrix =
+            stereoCalibrationRef.current?.camera1.matrix ?? null;
+
+          const handHoverTargets: [string | null, string | null] = [
+            null,
+            null,
+          ];
+
+          detectedHands.forEach((hand, index) => {
+            const hit = findSpatialObjectAtImagePoint({
+              objects: sceneObjectsRef.current,
+
+              normalizedX: hand[8].x,
+              normalizedY: hand[8].y,
+
+              imageWidth: video.videoWidth,
+              imageHeight: video.videoHeight,
+
+              focalLengthPx: focalLengthPxRef.current,
+              horizontalFovDeg,
+
+              cameraMatrix,
+            });
+
+            handHoverTargets[index] =
+              hit?.object.id ?? null;
+          });
+
+          // Updates both hands even if only one hand is detected.
+          updateHandHoverTargets(handHoverTargets);
 
 
           const imageHand = detectedHands[0] ?? null;
@@ -2910,19 +3055,25 @@ function App() {
             detectedHands[0] ?? null,
             detectedHands[1] ?? null,
             now,
-            handSpatialPoints[0] ?? null,
-            handSpatialPoints[1] ?? null
+            detectedWorldHands[0] ?? null,
+            detectedWorldHands[1] ?? null
           );
 
           // Publish both hand coordinates at approximately 15 FPS.
           if (now - lastHandPreviewUpdate >= 66) {
-            const isGrabActive =
-              twoHandGestureRef.current.active ||
-              Boolean(objectGestureRef.current.grabbedObjectId);
-
             const previewHands = handSpatialPoints.flatMap(
               (handPoint, index) => {
                 if (!handPoint) return [];
+
+                const isGrabActive =
+                  twoHandGestureRef.current.active ||
+                  (
+                    index === 0 &&
+                    Boolean(objectGestureRef.current.grabbedObjectId)
+                  );
+
+                const isInRange =
+                  hoveredObjectIdsByHandRef.current[index] !== null;
 
                 return [{
                   id: `hand-${index + 1}`,
@@ -2930,9 +3081,11 @@ function App() {
                   point: handPoint,
                   color: isGrabActive
                     ? "#22c55e"
-                    : index === 0
-                      ? "#38bdf8"
-                      : "#a78bfa",
+                    : isInRange
+                      ? "#a3e635"
+                      : index === 0
+                        ? "#38bdf8"
+                        : "#a78bfa",
                 }];
               }
             );
@@ -2972,8 +3125,8 @@ function App() {
             const oneHandGrabActive =
               Boolean(objectGestureRef.current.grabbedObjectId);
 
-            const inRange =
-              hoveredSceneObjectIdRef.current !== null;
+            const handHoverTargets =
+              hoveredObjectIdsByHandRef.current;
 
             detectedHands.forEach((hand, index) => {
               const isGrabbing =
@@ -2981,7 +3134,7 @@ function App() {
                 (index === 0 && oneHandGrabActive);
 
               const isInRange =
-                index === 0 && inRange;
+                handHoverTargets[index] !== null;
 
               const handColor = isGrabbing
                 ? "#22c55e"
@@ -3208,6 +3361,7 @@ function App() {
     updateStereoPoint,
     handleSceneGesture,
     handleTwoHandGesture,
+    updateHandHoverTargets,
     horizontalFovDeg,
   ]);
 
@@ -3812,8 +3966,8 @@ function App() {
 
     selectedSceneObjectIdRef.current = null;
     setSelectedSceneObjectId(null);
-    hoveredSceneObjectIdRef.current = null;
-    setHoveredSceneObjectId(null);
+    hoveredObjectIdsByHandRef.current = [null, null];
+    setHoveredObjectIdsByHand([null, null]);
 
     setGrabFeedback(null);
 
@@ -4030,37 +4184,38 @@ function App() {
                 {status === "running" ? (debug.detected ? "HAND DETECTED" : "TRACKING") : status === "starting" ? "CONNECTING" : status === "error" ? "ERROR" : "OFFLINE"}
               </span>
 
-              {hoveredSceneObject && !grabbedObjectInfo && (
-                <div
-                  role="status"
-                  aria-live="polite"
-                  style={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: 7,
-                    padding: "9px 12px",
-                    borderRadius: 9,
-                    background: "rgba(54, 83, 20, 0.94)",
-                    border: "1px solid #a3e635",
-                    color: "#d9f99d",
-                    fontSize: 10,
-                    fontWeight: 850,
-                    boxShadow: "0 0 16px rgba(163,230,53,0.18)",
-                  }}
-                >
-                  <span
-                    style={{
-                      width: 8,
-                      height: 8,
-                      borderRadius: "50%",
-                      background: "#a3e635",
-                      boxShadow: "0 0 9px #a3e635",
-                    }}
-                  />
-
-                  IN RANGE · {hoveredSceneObject.name}
-                </div>
-              )}
+              {!grabbedObjectInfo &&
+                hoveredSceneObjects.map((object, index) =>
+                  object ? (
+                    <div
+                      key={`hand-range-${index}`}
+                      role="status"
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: 7,
+                        padding: "9px 12px",
+                        borderRadius: 9,
+                        background: "rgba(54, 83, 20, 0.94)",
+                        border: "1px solid #a3e635",
+                        color: "#d9f99d",
+                        fontSize: 10,
+                        fontWeight: 850,
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      <span
+                        style={{
+                          width: 8,
+                          height: 8,
+                          borderRadius: "50%",
+                          background: "#a3e635",
+                        }}
+                      />
+                      HAND {index + 1} · IN RANGE · {object.name}
+                    </div>
+                  ) : null
+                )}
 
 
               {grabbedObjectInfo && (
@@ -4213,7 +4368,7 @@ function App() {
               objects={sceneObjects}
               selectedObjectId={selectedSceneObject?.id ?? null}
 
-              hoveredObjectId={hoveredSceneObjectId}
+              hoveredObjectIds={hoveredObjectIds}
               grabbedObjectId={grabbedObjectInfo?.objectId ?? null}
             />
             {status !== "running" && (
@@ -4363,7 +4518,7 @@ function App() {
               imageAspectRatio={cameraAspectRatio}
               sceneObjects={sceneObjects}
               selectedObjectId={selectedSceneObject?.id ?? null}
-              hoveredObjectId={hoveredSceneObjectId}
+              hoveredObjectIds={hoveredObjectIds}
               grabbedObjectId={grabbedObjectInfo?.objectId ?? null}
               handPoints={spatialHandPositions}
             />
@@ -5251,10 +5406,10 @@ function App() {
                     }}
                   >
                     {[
-                      ["✥", "Pinch both", "Grab object"],
-                      ["↔", "Spread / close", "Scale"],
-                      ["↻", "Tilt / rotate", "Rotate X / Y / Z"],
-                      ["↕", "Move together", "Translate X/Y"],
+                      ["↻", "Rotate hand line", "Z axis"],
+                      ["↔", "Tilt palms left/right", "Y axis"],
+                      ["↕", "Tilt palms forward/back", "X axis"],
+                      ["◎", "Move both hands", "Translate / scale"],
                     ].map(([symbol, label, description]) => (
                       <div
                         key={label}

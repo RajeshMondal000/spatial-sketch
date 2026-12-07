@@ -23,7 +23,7 @@ interface SpatialAROverlayProps {
 
     objects: SpatialSceneObject[];
     selectedObjectId: string | null;
-    hoveredObjectId: string | null;
+    hoveredObjectIds: string[];
     grabbedObjectId: string | null;
 }
 
@@ -476,14 +476,14 @@ export default function SpatialAROverlay({
     calibrationImageHeight,
     objects,
     selectedObjectId,
-    hoveredObjectId,
+    hoveredObjectIds,
     grabbedObjectId,
 }: SpatialAROverlayProps) {
     const hostRef = useRef<HTMLDivElement>(null);
 
     const objectsRef = useRef(objects);
     const selectedObjectIdRef = useRef(selectedObjectId);
-    const hoveredObjectIdRef = useRef(hoveredObjectId);
+    const hoveredObjectIdsRef = useRef(hoveredObjectIds);
     const grabbedObjectIdRef = useRef(grabbedObjectId);
     const pointRef = useRef(point);
 
@@ -496,8 +496,8 @@ export default function SpatialAROverlay({
     }, [selectedObjectId]);
 
     useEffect(() => {
-        hoveredObjectIdRef.current = hoveredObjectId;
-    }, [hoveredObjectId]);
+        hoveredObjectIdsRef.current = hoveredObjectIds;
+    }, [hoveredObjectIds]);
 
     useEffect(() => {
         grabbedObjectIdRef.current = grabbedObjectId;
@@ -618,7 +618,7 @@ export default function SpatialAROverlay({
                 calibrationImageHeight,
                 objects: [],
                 selectedObjectId: null,
-                hoveredObjectId: null,
+                hoveredObjectIds: hoveredObjectIdsRef.current,
                 grabbedObjectId: null,
             })
         );
@@ -674,7 +674,7 @@ export default function SpatialAROverlay({
                     object.id === selectedObjectIdRef.current;
 
                 const hovered =
-                    object.id === hoveredObjectIdRef.current;
+                    hoveredObjectIdsRef.current.includes(object.id);
 
                 const grabbed =
                     object.id === grabbedObjectIdRef.current;

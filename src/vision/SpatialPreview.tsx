@@ -29,7 +29,7 @@ interface SpatialPreviewProps {
 
     sceneObjects: SpatialSceneObject[];
     selectedObjectId: string | null;
-    hoveredObjectId: string | null;
+    hoveredObjectIds: string[];
     grabbedObjectId: string | null;
 
     handPoints: SpatialHandPosition[];
@@ -216,7 +216,7 @@ function syncPreviewSceneObjects(
     runtime: PreviewObjects,
     sceneObjects: SpatialSceneObject[],
     selectedObjectId: string | null,
-    hoveredObjectId: string | null,
+    hoveredObjectIds: string[],
     grabbedObjectId: string | null
 ) {
     const scene = runtime.scene;
@@ -268,7 +268,7 @@ function syncPreviewSceneObjects(
         const isGrabbed =
             object.id === grabbedObjectId;
         const isHovered =
-            object.id === hoveredObjectId;
+            hoveredObjectIds.includes(object.id);
 
         visual.outline.visible =
             object.visible &&
@@ -364,7 +364,7 @@ export default function SpatialPreview({
     imageAspectRatio,
     sceneObjects,
     selectedObjectId,
-    hoveredObjectId,
+    hoveredObjectIds,
     grabbedObjectId,
     handPoints,
 }: SpatialPreviewProps) {
@@ -375,20 +375,20 @@ export default function SpatialPreview({
     // Live data for the diagnostic 3D scene.
     const sceneObjectsInputRef = useRef(sceneObjects);
     const selectedObjectIdInputRef = useRef(selectedObjectId);
-    const hoveredObjectIdInputRef = useRef(hoveredObjectId);
+    const hoveredObjectIdsInputRef = useRef(hoveredObjectIds);
     const grabbedObjectIdInputRef = useRef(grabbedObjectId);
     const handPointsInputRef = useRef(handPoints);
 
     useEffect(() => {
         sceneObjectsInputRef.current = sceneObjects;
         selectedObjectIdInputRef.current = selectedObjectId;
-        hoveredObjectIdInputRef.current = hoveredObjectId;
+        hoveredObjectIdsInputRef.current = hoveredObjectIds;
         grabbedObjectIdInputRef.current = grabbedObjectId;
         handPointsInputRef.current = handPoints;
     }, [
         sceneObjects,
         selectedObjectId,
-        hoveredObjectId,
+        hoveredObjectIds,
         grabbedObjectId,
         handPoints,
     ]);
@@ -680,7 +680,7 @@ export default function SpatialPreview({
                     runtime,
                     sceneObjectsInputRef.current,
                     selectedObjectIdInputRef.current,
-                    hoveredObjectIdInputRef.current,
+                    hoveredObjectIdsInputRef.current,
                     grabbedObjectIdInputRef.current
                 );
 
