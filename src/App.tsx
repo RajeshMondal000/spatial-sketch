@@ -99,6 +99,13 @@ import { format } from "./utils/format";
 import { loadSavedCalibration } from "./utils/calibrationStorage";
 import { createStereoCheckerboardSvg } from "./utils/stereoCheckerboard";
 import { useCameraDevices } from "./hooks/useCameraDevices";
+import {
+  attachCameraStream,
+  clearCameraCanvas,
+  detachCameraVideo,
+  requestCameraStream,
+  stopCameraStream,
+} from "./utils/cameraResources";
 
 
 
@@ -1708,7 +1715,7 @@ function App() {
     landmarkerRef.current?.close();
     landmarkerRef.current = null;
 
-    streamRef.current?.getTracks().forEach((track) => track.stop());
+    stopCameraStream(streamRef.current);
     streamRef.current = null;
     primaryActiveDeviceIdRef.current = "";
     setPrimaryActiveDeviceId("");
@@ -1717,9 +1724,7 @@ function App() {
     setPrimaryCameraLabel("");
     setPrimaryReportedFps(null);
 
-    if (videoRef.current) {
-      videoRef.current.srcObject = null;
-    }
+    detachCameraVideo(videoRef.current);
 
     recentWidthsRef.current = [];
     filteredDepthRef.current = null;
@@ -1799,19 +1804,10 @@ function App() {
     secondaryLandmarkerRef.current?.close();
     secondaryLandmarkerRef.current = null;
 
-    previousStream?.getTracks().forEach((track) => track.stop());
+    stopCameraStream(previousStream);
 
-    if (secondaryVideoRef.current) {
-      secondaryVideoRef.current.pause();
-      secondaryVideoRef.current.srcObject = null;
-    }
-
-    if (secondaryLandmarkCanvasRef.current) {
-      const ctx = secondaryLandmarkCanvasRef.current.getContext("2d");
-      const canvas = secondaryLandmarkCanvasRef.current;
-
-      ctx?.clearRect(0, 0, canvas.width, canvas.height);
-    }
+    detachCameraVideo(secondaryVideoRef.current, true);
+    clearCameraCanvas(secondaryLandmarkCanvasRef.current);
 
     secondaryLatestFrameAtRef.current = null;
 
@@ -1860,7 +1856,7 @@ function App() {
 
       setSecondaryStatus("starting");
 
-      const stream = await navigator.mediaDevices.getUserMedia({
+      const stream = await requestCameraStream({
         audio: false,
         video: {
           deviceId: { exact: secondaryCameraId },
@@ -1872,14 +1868,11 @@ function App() {
 
       secondaryStreamRef.current = stream;
 
-      const video = secondaryVideoRef.current;
-
-      if (!video) {
-        throw new Error("Secondary video element not found.");
-      }
-
-      video.srcObject = stream;
-      await video.play();
+      const video = await attachCameraStream(
+        secondaryVideoRef.current,
+        stream,
+        "Secondary video element not found.",
+      );
 
       const track = stream.getVideoTracks()[0];
       const settings = track.getSettings();
@@ -2080,10 +2073,6 @@ function App() {
       setError("");
       setStatus("starting");
 
-      if (!navigator.mediaDevices?.getUserMedia) {
-        throw new Error("Camera access requires localhost or HTTPS.");
-      }
-
       const videoConstraints = {
         width: { ideal: 640 },
         height: { ideal: 480 },
@@ -2102,7 +2091,7 @@ function App() {
         resizeMode: ConstrainDOMString;
       };
 
-      const stream = await navigator.mediaDevices.getUserMedia({
+      const stream = await requestCameraStream({
         audio: false,
         video: videoConstraints,
       });
@@ -2132,15 +2121,11 @@ function App() {
 
       streamRef.current = stream;
 
-      const video = videoRef.current;
-
-      if (!video) {
-        throw new Error("Video element not found.");
-      }
-
-      video.srcObject = stream;
-
-      await video.play();
+      const video = await attachCameraStream(
+        videoRef.current,
+        stream,
+        "Video element not found.",
+      );
 
       const actualWidth = video.videoWidth || 640;
       const actualHeight = video.videoHeight || 480;
