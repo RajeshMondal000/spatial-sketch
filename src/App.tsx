@@ -80,7 +80,10 @@ import { useCameraDevices } from "./hooks/useCameraDevices";
 import { useSecondaryCamera } from "./hooks/useSecondaryCamera";
 import { useSceneObjects } from "./hooks/useSceneObjects";
 import { useStereoVision } from "./hooks/useStereoVision";
-import { useSpatialInteraction } from "./hooks/useSpatialInteraction";
+import {
+  useSpatialInteraction,
+  type TwoHandGestureState,
+} from "./hooks/useSpatialInteraction";
 import { usePrimaryCamera } from "./hooks/usePrimaryCamera";
 import { SceneManagerPanel } from "./components/SceneManagerPanel";
 import { PrimaryCameraWorkspace } from "./components/PrimaryCameraWorkspace";
@@ -354,28 +357,7 @@ function App() {
     "Select an object, then pinch with both hands."
   );
 
-  const twoHandGestureRef = useRef<{
-    active: boolean;
-    targetObjectId: string | null;
-
-    startDistancePx: number;
-    startScale: number;
-    objectDepth: number;
-
-    startPalmNormal: SpatialPoint | null;
-    startScreenAngle: number;
-
-    startRotation: {
-      x: number;
-      y: number;
-      z: number;
-    };
-
-    positionOffset: SpatialPoint | null;
-
-    lastUpdateAt: number;
-    suppressSingleUntilOpen: boolean;
-  }>({
+  const twoHandGestureRef = useRef<TwoHandGestureState>({
     active: false,
     targetObjectId: null,
 
@@ -384,6 +366,10 @@ function App() {
     objectDepth: 0.6,
 
     startPalmNormal: null,
+
+    startFirstPalmYaw: null,
+    startSecondPalmYaw: null,
+
     startScreenAngle: 0,
 
     startRotation: {
@@ -507,12 +493,12 @@ function App() {
     setModelImportBusy,
     setModelImportMessage,
   });
-  
 
 
 
 
-  
+
+
 
 
 
@@ -528,7 +514,7 @@ function App() {
   ]);
 
 
-  
+
 
 
 
@@ -799,11 +785,11 @@ function App() {
     initialCameraMetrics: INITIAL_CAMERA_METRICS,
   });
 
-  
 
 
 
-  
+
+
 
   const { startCamera, stopCamera } = usePrimaryCamera({
     backgroundPixelsRef, calculateBackgroundDifference, calibrationRef, filteredDepthRef,

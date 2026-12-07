@@ -69,7 +69,7 @@ type PrimaryCameraOptions = {
 
 /** Owns primary camera streaming, inference, gesture dispatch and cleanup. */
 export function usePrimaryCamera({ backgroundPixelsRef, calculateBackgroundDifference, calibrationRef, filteredDepthRef, focalLengthPxRef, handSpatialFiltersRef, handleSceneGesture, handleTwoHandGesture, horizontalFovDeg, hoveredObjectIdsByHandRef, landmarkCanvasRef, lastStereoPairKeyRef, landmarkerRef, objectGestureRef, primaryActiveDeviceIdRef, primaryCameraId, primaryHandLandmarksRef, primaryLatestFrameAtRef, primaryStereoTipRef, rafRef, recentWidthsRef, refreshCameraDevices, sceneObjectsRef, setBackgroundCaptured, setCameraAspectRatio, setCameraImageWidth, setDebug, setError, setGrabFeedback, setHoveredObjectIdsByHand, setPrimaryActiveDeviceId, setPrimaryCameraLabel, setPrimaryReportedFps, setSpatialHandPositions, setSpatialPoint, setStatus, setStereoSpatialPoint, setTwoHandActive, setTwoHandStatus, spatialFilterRef, spatialInputModeRef, status, stereoCalibrationRef, stereoFilterRef, streamRef, twoHandGestureRef, twoHandStatusRef, updateHandHoverTargets, updateStereoPoint, videoRef }: PrimaryCameraOptions) {
-const stopCamera = useCallback(() => {
+  const stopCamera = useCallback(() => {
     if (rafRef.current !== null) {
       cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
@@ -111,6 +111,10 @@ const stopCamera = useCallback(() => {
       objectDepth: 0.6,
 
       startPalmNormal: null,
+
+      startFirstPalmYaw: null,
+      startSecondPalmYaw: null,
+
       startScreenAngle: 0,
 
       startRotation: {
@@ -161,7 +165,7 @@ const stopCamera = useCallback(() => {
     ]
   );
 
-const startCamera = useCallback(async () => {
+  const startCamera = useCallback(async () => {
     if (status === "starting" || status === "running") return;
 
     try {

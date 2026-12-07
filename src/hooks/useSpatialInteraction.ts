@@ -3,7 +3,11 @@ import type { NormalizedLandmark } from "@mediapipe/tasks-vision";
 import * as THREE from "three";
 import type { GrabbedObjectInfo, ObjectGestureState } from "../types/app.types";
 import { createObjectGestureState } from "../types/app.types";
-import { averagePalmNormal, type WorldHandLandmark } from "../utils/handGeometry";
+import {
+  averagePalmNormal,
+  estimatePalmNormal,
+  type WorldHandLandmark,
+} from "../utils/handGeometry";
 import { findSpatialObjectAtImagePoint } from "../vision/spatialHitTest";
 import type { SpatialPoint } from "../vision/spatialMapping";
 import type { SpatialSceneObject } from "../vision/spatialScene";
@@ -16,6 +20,11 @@ export type TwoHandGestureState = {
   startScale: number;
   objectDepth: number;
   startPalmNormal: SpatialPoint | null;
+
+  // Independent horizontal rotation baselines.
+  startFirstPalmYaw: number | null;
+  startSecondPalmYaw: number | null;
+
   startScreenAngle: number;
   startRotation: { x: number; y: number; z: number };
   positionOffset: SpatialPoint | null;
@@ -43,7 +52,7 @@ type GestureOptions = {
 
 /** Keeps each hand's single-hand gesture state independent and coordinates two-hand transforms. */
 export function useSpatialInteraction({ focalLengthPxRef, gestureDepthModeRef, horizontalFovDeg, objectGestureRef, sceneObjectsRef, selectedSceneObjectIdRef, setGrabFeedback, setInteractionMessage, setSceneObjects, setSelectedSceneObjectId, setTwoHandActive, setTwoHandStatus, stereoCalibrationRef, twoHandGestureRef, twoHandStatusRef, videoRef }: GestureOptions) {
-const handleSceneGesture = useCallback(
+  const handleSceneGesture = useCallback(
     (
       point: SpatialPoint | null,
       landmarks: NormalizedLandmark[] | null,
@@ -298,7 +307,7 @@ const handleSceneGesture = useCallback(
     ]
   );
 
-const handleTwoHandGesture = useCallback(
+  const handleTwoHandGesture = useCallback(
     (
       firstHand: NormalizedLandmark[] | null,
       secondHand: NormalizedLandmark[] | null,
@@ -356,9 +365,99 @@ const handleTwoHandGesture = useCallback(
         return angle;
       };
 
-      // --------------------------------------------------
-      // HAND LOSS / TWO-HAND RELEASE HANDLING
-      // --------------------------------------------------
+      const getPalmYaw = (
+        worldHand: WorldHandLandmark[] | null
+      ): number | null => {
+        const normal = estimatePalmNormal(worldHand);
+
+        if (!normal) return null;
+
+        return Math.atan2(normal.x, -normal.z);
+      };
+
+      const getProjectionParameters = () => {
+        const video = videoRef.current;
+
+        const width = video?.videoWidth || 640;
+        const height = video?.videoHeight || 480;
+
+        const matrix = stereoCalibrationRef.current?.camera1.matrix;
+
+        const fx =
+          matrix?.[0]?.[0] ??
+          focalLengthPxRef.current ??
+          width / (
+            2 * Math.tan(horizontalFovDeg * Math.PI / 360)
+          );
+
+        const fy = matrix?.[1]?.[1] ?? fx;
+        const cx = matrix?.[0]?.[2] ?? width / 2;
+        const cy = matrix?.[1]?.[2] ?? height / 2;
+
+        return { width, height, fx, fy, cx, cy };
+      };
+
+      /**
+       * Continue a two-hand grab as a one-hand grab.
+       * Recalculating the offset prevents the object from jumping.
+       */
+      const continueWithOneHand = (
+        hand: NormalizedLandmark[],
+        handIndex: 0 | 1,
+        object: SpatialSceneObject,
+        timestamp: number
+      ) => {
+        const { width, height, fx, fy, cx, cy } =
+          getProjectionParameters();
+
+        const tip = hand[8];
+
+        const pointerX = (1 - tip.x) * width;
+        const pointerY = tip.y * height;
+
+        const handOnObjectPlane = {
+          x: (pointerX - (width - cx)) * object.position.z / fx,
+          y: (cy - pointerY) * object.position.z / fy,
+          z: object.position.z,
+        };
+
+        objectGestureRef.current[handIndex] = {
+          pinching: true,
+          grabbedObjectId: object.id,
+          offset: {
+            x: object.position.x - handOnObjectPlane.x,
+            y: object.position.y - handOnObjectPlane.y,
+            z: 0,
+          },
+          lastMoveAt: timestamp,
+        };
+
+        const otherIndex = handIndex === 0 ? 1 : 0;
+
+        objectGestureRef.current[otherIndex] =
+          createObjectGestureState();
+
+        gesture.active = false;
+        gesture.targetObjectId = null;
+        gesture.positionOffset = null;
+        gesture.suppressSingleUntilOpen = false;
+
+        setTwoHandActive(false);
+
+        setGrabFeedback({
+          objectId: object.id,
+          objectName: object.name,
+          mode: "one-hand",
+        });
+
+        setInteractionMessage(
+          `One-hand manipulation active · ${object.name}`
+        );
+
+        reportStatus(
+          "One hand released. The remaining hand is still holding the object."
+        );
+      };
 
       if (
         !firstHand ||
@@ -367,44 +466,54 @@ const handleTwoHandGesture = useCallback(
         secondHand.length < 21
       ) {
         if (gesture.active) {
-          gesture.active = false;
-          setTwoHandActive(false);
-          gesture.targetObjectId = null;
-          gesture.positionOffset = null;
-          gesture.suppressSingleUntilOpen = true;
-          setGrabFeedback(null);
-
-          reportStatus(
-            "Second hand lost. Release both hands to reset."
+          const selectedObject = sceneObjectsRef.current.find(
+            object => object.id === gesture.targetObjectId
           );
-        }
 
-        if (gesture.suppressSingleUntilOpen) {
-          const firstOpen =
-            !firstHand ||
-            getHandMetrics(firstHand).pinchRatio > 0.48;
+          const remainingHand = (firstHand?.length ?? 0) >= 21
+            ? firstHand
+            : (secondHand?.length ?? 0) >= 21
+              ? secondHand
+              : null;
 
-          const secondOpen =
-            !secondHand ||
-            getHandMetrics(secondHand).pinchRatio > 0.48;
-
-          if (firstOpen && secondOpen) {
-            gesture.suppressSingleUntilOpen = false;
-
-            reportStatus(
-              "Two-hand controls ready. Pinch with both hands."
+          if (
+            selectedObject &&
+            remainingHand &&
+            getHandMetrics(remainingHand).pinchRatio < 0.48
+          ) {
+            // The remaining hand continues the grab.
+            // When the second array entry is absent, the remaining
+            // detected hand occupies index 0 after camera sorting.
+            continueWithOneHand(
+              remainingHand,
+              0,
+              selectedObject,
+              timestamp
             );
 
             return false;
           }
 
-          return true;
+          gesture.active = false;
+          setTwoHandActive(false);
+          gesture.targetObjectId = null;
+          gesture.positionOffset = null;
+          gesture.suppressSingleUntilOpen = false;
+
+          objectGestureRef.current = [
+            createObjectGestureState(),
+            createObjectGestureState(),
+          ];
+
+          setGrabFeedback(null);
+
+          reportStatus(
+            "Two-hand transformation ended. Pinch again to grab."
+          );
         }
 
         if (!firstHand && !secondHand) {
-          reportStatus(
-            "Show both hands to enable two-hand controls."
-          );
+          reportStatus("Show your hands to enable interaction.");
         }
 
         return false;
@@ -441,20 +550,58 @@ const handleTwoHandGesture = useCallback(
       // RELEASE ACTIVE TWO-HAND TRANSFORMATION
       // --------------------------------------------------
 
-      if (gesture.active && !(
-        first.pinchRatio < 0.48 &&
-        second.pinchRatio < 0.48
-      )) {
+      if (
+        gesture.active &&
+        (
+          first.pinchRatio >= 0.48 ||
+          second.pinchRatio >= 0.48
+        )
+      ) {
+        const selectedObject = sceneObjectsRef.current.find(
+          object => object.id === gesture.targetObjectId
+        );
+
+        if (selectedObject) {
+          // Continue with whichever hand is still pinching.
+          if (first.pinchRatio < 0.48) {
+            continueWithOneHand(
+              firstHand,
+              0,
+              selectedObject,
+              timestamp
+            );
+
+            return false;
+          }
+
+          if (second.pinchRatio < 0.48) {
+            continueWithOneHand(
+              secondHand,
+              1,
+              selectedObject,
+              timestamp
+            );
+
+            return false;
+          }
+        }
+
+        // Both hands released or the object no longer exists.
         gesture.active = false;
         setTwoHandActive(false);
         gesture.targetObjectId = null;
         gesture.positionOffset = null;
-        gesture.suppressSingleUntilOpen = true;
+        gesture.suppressSingleUntilOpen = false;
 
-        reportStatus("Two-hand transformation completed.");
+        objectGestureRef.current = [
+          createObjectGestureState(),
+          createObjectGestureState(),
+        ];
+
+        reportStatus("Object released.");
         setGrabFeedback(null);
 
-        return true;
+        return false;
       }
 
       // --------------------------------------------------
@@ -580,6 +727,10 @@ const handleTwoHandGesture = useCallback(
           secondWorldHand
         );
 
+        // Capture each hand's horizontal orientation independently.
+        gesture.startFirstPalmYaw = getPalmYaw(firstWorldHand);
+        gesture.startSecondPalmYaw = getPalmYaw(secondWorldHand);
+
         gesture.startScreenAngle = handAngle;
 
         // Preserve the object's initial Euler rotation.
@@ -645,8 +796,14 @@ const handleTwoHandGesture = useCallback(
       // SCALE:
       // The ratio between current and initial hand separation
       // controls uniform object scale.
-      const scaleRatio =
+      const rawScaleRatio =
         handDistance / gesture.startDistancePx;
+
+      // Ignore tiny hand-spacing variations while rotating.
+      const scaleRatio =
+        Math.abs(rawScaleRatio - 1) < 0.035
+          ? 1
+          : rawScaleRatio;
 
       const targetScale = Math.max(
         0.1,
@@ -684,6 +841,80 @@ const handleTwoHandGesture = useCallback(
         firstWorldHand,
         secondWorldHand
       );
+
+      if (
+        gesture.startPalmNormal &&
+        currentPalmNormal
+      ) {
+        const getPalmAngles = (normal: SpatialPoint) => ({
+          pitch: Math.atan2(
+            normal.y,
+            Math.hypot(normal.x, normal.z)
+          ),
+        });
+
+        const startAngles = getPalmAngles(
+          gesture.startPalmNormal
+        );
+
+        const currentAngles = getPalmAngles(
+          currentPalmNormal
+        );
+
+        // X ROTATION:
+        // Keep the existing, working vertical palm-tilt behavior.
+        const pitchDelta = normalizeAngle(
+          currentAngles.pitch - startAngles.pitch
+        );
+
+        const pitchDegrees =
+          THREE.MathUtils.radToDeg(pitchDelta) * 1.15;
+
+        rotationTarget.x =
+          gesture.startRotation.x +
+          Math.max(-110, Math.min(110, pitchDegrees));
+      }
+
+      // Y ROTATION:
+      // Do not average the two palm normals for horizontal rotation.
+      // Each hand contributes independently.
+      const currentFirstYaw = getPalmYaw(firstWorldHand);
+      const currentSecondYaw = getPalmYaw(secondWorldHand);
+
+      const firstYawDelta =
+        gesture.startFirstPalmYaw !== null &&
+          currentFirstYaw !== null
+          ? normalizeAngle(
+            currentFirstYaw - gesture.startFirstPalmYaw
+          )
+          : 0;
+
+      const secondYawDelta =
+        gesture.startSecondPalmYaw !== null &&
+          currentSecondYaw !== null
+          ? normalizeAngle(
+            currentSecondYaw - gesture.startSecondPalmYaw
+          )
+          : 0;
+
+      // Screen-left hand and screen-right hand produce opposite
+      // directions for equivalent sideways palm movements.
+      const horizontalDelta =
+        (firstYawDelta - secondYawDelta) / 2;
+
+      const yawDeadzone = THREE.MathUtils.degToRad(2.5);
+
+      const stableYawDelta =
+        Math.abs(horizontalDelta) < yawDeadzone
+          ? 0
+          : horizontalDelta;
+
+      const yawDegrees =
+        THREE.MathUtils.radToDeg(stableYawDelta) * 0.9;
+
+      rotationTarget.y =
+        gesture.startRotation.y +
+        Math.max(-110, Math.min(110, yawDegrees));
 
       if (
         gesture.startPalmNormal &&
@@ -781,7 +1012,9 @@ const handleTwoHandGesture = useCallback(
       // the object feel excessively delayed.
       const positionAlpha = 0.65;
       const scaleAlpha = 0.45;
+
       const rotationAlpha = 0.65;
+      const horizontalRotationAlpha = 0.32;
 
       const updatedObjects = sceneObjectsRef.current.map(
         (object) => {
@@ -819,7 +1052,7 @@ const handleTwoHandGesture = useCallback(
 
               y:
                 object.rotation.y +
-                rotationAlpha *
+                horizontalRotationAlpha *
                 (rotationTarget.y - object.rotation.y),
 
               z:
