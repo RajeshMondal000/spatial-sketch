@@ -45,7 +45,7 @@ import {
 import { createHandLandmarker, type InferenceDelegate } from "./vision/handLandmarker";
 import "./App.css";
 
-
+import { ExperimentalDepthPreview } from "./components/ExperimentalDepthPreview";
 import {
   DEFAULT_EXPERIMENTAL_FEATURES,
   loadExperimentalFeatures,
@@ -1604,12 +1604,101 @@ function App() {
                     opacity: 0.65,
                   }}
                 >
-                  <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
-                    <strong style={{ fontSize: 11 }}>
-                      Depth-aware occlusion
-                    </strong>
-                    <span className="detection-pill">COMING SOON</span>
+
+                  <label
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 12,
+                      padding: 12,
+                      marginTop: 9,
+                      background: "#111d30",
+                      border: "1px solid #293a50",
+                      borderRadius: 9,
+                    }}
+                  >
+                    <span>
+                      <strong style={{ display: "block", fontSize: 11 }}>
+                        Depth estimation preview
+                      </strong>
+                      <small style={{ color: "#91a1b6", fontSize: 9 }}>
+                        Generate a live relative-depth map from the camera
+                      </small>
+                      <small
+                        style={{
+                          display: "block",
+                          color: "#c4b5fd",
+                          fontSize: 9,
+                          marginTop: 4,
+                        }}
+                      >
+                        Experimental · Requires model download
+                      </small>
+                    </span>
+
+                    <input
+                      type="checkbox"
+                      checked={experimentalFeatures.depthPreview}
+                      disabled={!experimentalFeatures.enabled}
+                      onChange={(event) =>
+                        updateExperimentalFeature({
+                          depthPreview: event.target.checked,
+                        })
+                      }
+                      style={{
+                        width: 18,
+                        height: 18,
+                        accentColor: "#a78bfa",
+                      }}
+                    />
+                  </label>
+
+                  <ExperimentalDepthPreview
+                    videoRef={videoRef}
+                    enabled={
+                      experimentalFeatures.enabled &&
+                      experimentalFeatures.depthPreview &&
+                      status === "running"
+                    }
+                  />
+
+                  <div
+                    style={{
+                      padding: 12,
+                      marginTop: 9,
+                      background: "#111d30",
+                      border: "1px solid #293a50",
+                      borderRadius: 9,
+                      opacity: 0.65,
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        gap: 8,
+                      }}
+                    >
+                      <strong style={{ fontSize: 11 }}>
+                        Depth-aware occlusion
+                      </strong>
+                      <span className="detection-pill">COMING SOON</span>
+                    </div>
+
+                    <small
+                      style={{
+                        display: "block",
+                        color: "#91a1b6",
+                        fontSize: 9,
+                        marginTop: 5,
+                      }}
+                    >
+                      Use depth estimates to hide virtual objects behind real-world
+                      surfaces. This will be implemented after depth-map validation.
+                    </small>
                   </div>
+
                   <small style={{ display: "block", color: "#91a1b6", fontSize: 9, marginTop: 5 }}>
                     Estimate real-world scene depth to hide virtual objects behind
                     desks, chairs, walls, and other surfaces.

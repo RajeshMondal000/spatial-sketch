@@ -2,12 +2,14 @@
 export interface ExperimentalFeatures {
     enabled: boolean;
     personOcclusion: boolean;
+    depthPreview: boolean;
     depthOcclusion: boolean;
 }
 
 export const DEFAULT_EXPERIMENTAL_FEATURES: ExperimentalFeatures = {
     enabled: false,
     personOcclusion: false,
+    depthPreview: false,
     depthOcclusion: false,
 };
 
@@ -33,6 +35,7 @@ export function loadExperimentalFeatures(): ExperimentalFeatures {
             enabled: value.enabled === true,
             personOcclusion: value.personOcclusion === true,
             depthOcclusion: value.depthOcclusion === true,
+            depthPreview: value.depthPreview === true,
         };
     } catch {
         return { ...DEFAULT_EXPERIMENTAL_FEATURES };
