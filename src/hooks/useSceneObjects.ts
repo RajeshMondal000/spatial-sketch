@@ -7,6 +7,7 @@ import {
   createSpatialObjectId,
   createSpatialModelObject,
   createSpatialSceneObject,
+  findObjectAwarePlacement,
   type SpatialPrimitiveType,
   type SpatialSceneObject,
 } from "../vision/spatialScene";
@@ -38,30 +39,82 @@ export function useSceneObjects({
   }, [objectsRef, setObjects]);
 
   const addSceneObject = useCallback((type: SpatialPrimitiveType) => {
-    const object = createSpatialSceneObject(type, objectsRef.current.length);
-    const next = [...objectsRef.current, object];
+    const existing = objectsRef.current;
+
+    const object = createSpatialSceneObject(
+      type,
+      existing.length
+    );
+
+    object.position = findObjectAwarePlacement(
+      object,
+      existing,
+      selectedIdRef.current
+    );
+
+    const next = [...existing, object];
+
     objectsRef.current = next;
     setObjects(next);
+
     selectedIdRef.current = object.id;
     setSelectedId(object.id);
-  }, [objectsRef, selectedIdRef, setObjects, setSelectedId]);
+
+    setInteractionMessage(
+      `Created ${object.name} using object-aware placement.`
+    );
+  }, [
+    objectsRef,
+    selectedIdRef,
+    setObjects,
+    setSelectedId,
+    setInteractionMessage,
+  ]);
 
   const duplicateSceneObject = useCallback(() => {
-    const selected = objectsRef.current.find(object => object.id === selectedIdRef.current);
+    const existing = objectsRef.current;
+
+    const selected = existing.find(
+      object => object.id === selectedIdRef.current
+    );
+
     if (!selected) return;
+
     const duplicate: SpatialSceneObject = {
       ...selected,
       id: createSpatialObjectId(),
       name: `${selected.name} Copy`,
-      position: { x: selected.position.x + 0.10, y: selected.position.y, z: selected.position.z },
+      position: { ...selected.position },
       rotation: { ...selected.rotation },
+      dimensions: selected.dimensions
+        ? { ...selected.dimensions }
+        : undefined,
     };
-    const next = [...objectsRef.current, duplicate];
+
+    duplicate.position = findObjectAwarePlacement(
+      duplicate,
+      existing,
+      selected.id
+    );
+
+    const next = [...existing, duplicate];
+
     objectsRef.current = next;
     setObjects(next);
+
     selectedIdRef.current = duplicate.id;
     setSelectedId(duplicate.id);
-  }, [objectsRef, selectedIdRef, setObjects, setSelectedId]);
+
+    setInteractionMessage(
+      `Duplicated ${selected.name} beside the original object.`
+    );
+  }, [
+    objectsRef,
+    selectedIdRef,
+    setObjects,
+    setSelectedId,
+    setInteractionMessage,
+  ]);
 
   const deleteSelectedSceneObject = useCallback(() => {
     const selectedId = selectedIdRef.current;
@@ -116,6 +169,11 @@ export function useSceneObjects({
         }, error => reject(error instanceof Error ? error : new Error(String(error))));
       });
       const modelObject = createSpatialModelObject(file.name, importedScene, objectsRef.current.length);
+      modelObject.position = findObjectAwarePlacement(
+        modelObject,
+        objectsRef.current,
+        selectedIdRef.current
+      );
       const next = [...objectsRef.current, modelObject];
       objectsRef.current = next;
       setObjects(next);

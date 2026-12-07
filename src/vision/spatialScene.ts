@@ -36,7 +36,13 @@ export interface SpatialSceneObject {
     color: string;
     visible: boolean;
 
-    // Present only for imported GLB/GLTF models.
+    // Unrotated local dimensions in metres.
+    dimensions?: {
+        x: number;
+        y: number;
+        z: number;
+    };
+
     modelScene?: THREE.Object3D;
     modelFileName?: string;
 }
@@ -107,6 +113,17 @@ export function createSpatialSceneObject(
     type: SpatialPrimitiveType,
     index = 0
 ): SpatialSceneObject {
+
+    const PRIMITIVE_DIMENSIONS: Record<
+        SpatialPrimitiveType,
+        { x: number; y: number; z: number }
+    > = {
+        cube: { x: 0.12, y: 0.12, z: 0.12 },
+        sphere: { x: 0.13, y: 0.13, z: 0.13 },
+        cylinder: { x: 0.10, y: 0.14, z: 0.10 },
+        cone: { x: 0.13, y: 0.14, z: 0.13 },
+        torus: { x: 0.142, y: 0.032, z: 0.142 },
+    };
     return {
         id: createSpatialObjectId(),
         name: `${PRIMITIVE_NAMES[type]} ${index + 1}`,
@@ -119,6 +136,7 @@ export function createSpatialSceneObject(
         },
         scale: 1,
         color: PRIMITIVE_COLORS[type],
+        dimensions: { ...PRIMITIVE_DIMENSIONS[type] },
         visible: true,
     };
 }
@@ -177,6 +195,12 @@ export function createSpatialModelObject(
 
     normalizedScene.scale.setScalar(normalizationScale);
 
+    const normalizedDimensions = {
+        x: size.x * normalizationScale,
+        y: size.y * normalizationScale,
+        z: size.z * normalizationScale,
+    };
+
     const cleanedName = fileName.replace(
         /\.(glb|gltf)$/i,
         ""
@@ -196,6 +220,225 @@ export function createSpatialModelObject(
         color: "#e2e8f0",
         visible: true,
         modelScene: normalizedScene,
+        dimensions: normalizedDimensions,
         modelFileName: fileName,
     };
 }
+
+
+type ObjectBounds = {
+    x: number;
+    y: number;
+    z: number;
+};
+
+const PLACEMENT_GAP = 0.025;
+
+function getLocalDimensions(
+    object: SpatialSceneObject
+): ObjectBounds {
+    if (object.dimensions) {
+        return object.dimensions;
+    }
+
+    switch (object.type) {
+        case "sphere":
+            return { x: 0.13, y: 0.13, z: 0.13 };
+        case "cylinder":
+            return { x: 0.10, y: 0.14, z: 0.10 };
+        case "cone":
+            return { x: 0.13, y: 0.14, z: 0.13 };
+        case "torus":
+            return { x: 0.142, y: 0.032, z: 0.142 };
+        default:
+            return { x: 0.12, y: 0.12, z: 0.12 };
+    }
+}
+
+/**
+ * Calculates world-axis-aligned half extents.
+ * Rotation and uniform object scale are both included.
+ */
+function getWorldHalfExtents(
+    object: SpatialSceneObject
+): ObjectBounds {
+    const dimensions = getLocalDimensions(object);
+
+    const halfX = dimensions.x * object.scale / 2;
+    const halfY = dimensions.y * object.scale / 2;
+    const halfZ = dimensions.z * object.scale / 2;
+
+    const rotation = new THREE.Euler(
+        THREE.MathUtils.degToRad(object.rotation.x),
+        THREE.MathUtils.degToRad(object.rotation.y),
+        THREE.MathUtils.degToRad(object.rotation.z),
+        "XYZ"
+    );
+
+    const matrix = new THREE.Matrix4()
+        .makeRotationFromEuler(rotation);
+
+    const elements = matrix.elements;
+
+    return {
+        x:
+            Math.abs(elements[0]) * halfX +
+            Math.abs(elements[4]) * halfY +
+            Math.abs(elements[8]) * halfZ,
+
+        y:
+            Math.abs(elements[1]) * halfX +
+            Math.abs(elements[5]) * halfY +
+            Math.abs(elements[9]) * halfZ,
+
+        z:
+            Math.abs(elements[2]) * halfX +
+            Math.abs(elements[6]) * halfY +
+            Math.abs(elements[10]) * halfZ,
+    };
+}
+
+function calculateOverlapVolume(
+    aPosition: ObjectBounds,
+    aHalf: ObjectBounds,
+    bPosition: ObjectBounds,
+    bHalf: ObjectBounds
+): number {
+    const overlapX = Math.max(
+        0,
+        Math.min(
+            aPosition.x + aHalf.x,
+            bPosition.x + bHalf.x
+        ) -
+        Math.max(
+            aPosition.x - aHalf.x,
+            bPosition.x - bHalf.x
+        )
+    );
+
+    const overlapY = Math.max(
+        0,
+        Math.min(
+            aPosition.y + aHalf.y,
+            bPosition.y + bHalf.y
+        ) -
+        Math.max(
+            aPosition.y - aHalf.y,
+            bPosition.y - bHalf.y
+        )
+    );
+
+    const overlapZ = Math.max(
+        0,
+        Math.min(
+            aPosition.z + aHalf.z,
+            bPosition.z + bHalf.z
+        ) -
+        Math.max(
+            aPosition.z - aHalf.z,
+            bPosition.z - bHalf.z
+        )
+    );
+
+    return overlapX * overlapY * overlapZ;
+}
+
+/**
+ * Places a new object adjacent to the selected object.
+ *
+ * Candidate order:
+ * right, left, above, below, front, behind.
+ *
+ * Chooses a collision-free candidate whenever possible.
+ */
+export function findObjectAwarePlacement(
+    newObject: SpatialSceneObject,
+    existingObjects: SpatialSceneObject[],
+    anchorObjectId: string | null
+): { x: number; y: number; z: number } {
+    const anchor = existingObjects.find(
+        object =>
+            object.id === anchorObjectId &&
+            object.visible
+    );
+
+    if (!anchor) {
+        return { ...newObject.position };
+    }
+
+    const anchorHalf = getWorldHalfExtents(anchor);
+    const newHalf = getWorldHalfExtents(newObject);
+
+    const anchorPosition = anchor.position;
+
+    const candidates = [
+        {
+            x: anchorPosition.x + anchorHalf.x + newHalf.x + PLACEMENT_GAP,
+            y: anchorPosition.y,
+            z: anchorPosition.z,
+        },
+        {
+            x: anchorPosition.x - anchorHalf.x - newHalf.x - PLACEMENT_GAP,
+            y: anchorPosition.y,
+            z: anchorPosition.z,
+        },
+        {
+            x: anchorPosition.x,
+            y: anchorPosition.y + anchorHalf.y + newHalf.y + PLACEMENT_GAP,
+            z: anchorPosition.z,
+        },
+        {
+            x: anchorPosition.x,
+            y: anchorPosition.y - anchorHalf.y - newHalf.y - PLACEMENT_GAP,
+            z: anchorPosition.z,
+        },
+        {
+            x: anchorPosition.x,
+            y: anchorPosition.y,
+            z: anchorPosition.z + anchorHalf.z + newHalf.z + PLACEMENT_GAP,
+        },
+        {
+            x: anchorPosition.x,
+            y: anchorPosition.y,
+            z: anchorPosition.z - anchorHalf.z - newHalf.z - PLACEMENT_GAP,
+        },
+    ];
+
+    const otherObjects = existingObjects.filter(
+        object =>
+            object.visible &&
+            object.id !== newObject.id
+    );
+
+    let bestPosition = candidates[0];
+    let bestOverlap = Number.POSITIVE_INFINITY;
+
+    for (const candidate of candidates) {
+        let totalOverlap = 0;
+
+        for (const other of otherObjects) {
+            const otherHalf = getWorldHalfExtents(other);
+
+            totalOverlap += calculateOverlapVolume(
+                candidate,
+                newHalf,
+                other.position,
+                otherHalf
+            );
+        }
+
+        if (totalOverlap < bestOverlap) {
+            bestOverlap = totalOverlap;
+            bestPosition = candidate;
+        }
+
+        // A collision-free position is the best possible result.
+        if (totalOverlap === 0) {
+            return candidate;
+        }
+    }
+
+    // All six positions are occupied. Return the least-overlapping one.
+    return bestPosition;
+}
+
