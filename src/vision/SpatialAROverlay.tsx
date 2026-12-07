@@ -697,9 +697,15 @@ export default function SpatialAROverlay({
                 );
 
                 visual.root.rotation.set(
-                    THREE.MathUtils.degToRad(-object.rotation.x),
-                    THREE.MathUtils.degToRad(-object.rotation.y),
-                    THREE.MathUtils.degToRad(-object.rotation.z)
+                    THREE.MathUtils.degToRad(
+                        -object.rotation.x
+                    ),
+                    THREE.MathUtils.degToRad(
+                        object.rotation.y
+                    ),
+                    THREE.MathUtils.degToRad(
+                        -object.rotation.z
+                    )
                 );
 
                 visual.root.scale.setScalar(
