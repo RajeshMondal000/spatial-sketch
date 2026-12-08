@@ -5,6 +5,7 @@ import type { StereoCalibration } from "../vision/stereoReconstruction";
 import SpatialAROverlay from "../vision/SpatialAROverlay";
 
 import type { ExperimentalFeatures } from "../config/experimentalFeatures";
+import type { MonocularCalibration } from "../vision/monocularCalibration";
 
 type PrimaryCameraWorkspaceProps = {
   cameraImageWidth: number;
@@ -33,10 +34,54 @@ type PrimaryCameraWorkspaceProps = {
   selectedSceneObject: SpatialSceneObject;
   hoveredObjectIds: string[];
   experimentalFeatures: ExperimentalFeatures;
+
+  monocularCalibration: MonocularCalibration | null;
+  primaryActiveDeviceId: string;
   error: string;
 };
 
-export function PrimaryCameraWorkspace({ cameraImageWidth, cameraAspectRatio, status, debug, grabbedObjectInfo, hoveredSceneObjects, startCamera, stopCamera, settingsOpen, setSettingsOpen, videoRef, depthFrameRef, personDepthRef, landmarkCanvasRef, activeSpatialPoint, calibratedFocalLengthPx, stereoCalibration, sceneObjects, selectedSceneObject, hoveredObjectIds, experimentalFeatures, error }: PrimaryCameraWorkspaceProps) {
+export function PrimaryCameraWorkspace({ cameraImageWidth, cameraAspectRatio, status, debug, grabbedObjectInfo, hoveredSceneObjects, startCamera, stopCamera, settingsOpen, setSettingsOpen, videoRef, depthFrameRef, personDepthRef, landmarkCanvasRef, activeSpatialPoint, calibratedFocalLengthPx, stereoCalibration, sceneObjects, selectedSceneObject, hoveredObjectIds, experimentalFeatures, monocularCalibration, primaryActiveDeviceId, error }: PrimaryCameraWorkspaceProps) {
+
+  const monocularCalibrationMatches =
+    monocularCalibration !== null &&
+    (
+      !monocularCalibration.cameraDeviceId ||
+      !primaryActiveDeviceId ||
+      monocularCalibration.cameraDeviceId === primaryActiveDeviceId
+    ) &&
+    Math.abs(
+      monocularCalibration.imageWidth /
+      monocularCalibration.imageHeight -
+      cameraAspectRatio
+    ) < 0.015;
+
+  const activeCameraMatrix =
+    stereoCalibration
+      ? stereoCalibration.camera1.matrix
+      : monocularCalibrationMatches
+        ? monocularCalibration.cameraMatrix
+        : null;
+
+  const activeCalibrationWidth =
+    stereoCalibration?.imageWidth ??
+    (monocularCalibrationMatches
+      ? monocularCalibration.imageWidth
+      : cameraImageWidth);
+
+  const activeCalibrationHeight =
+    stereoCalibration?.imageHeight ??
+    (monocularCalibrationMatches
+      ? monocularCalibration.imageHeight
+      : Math.round(cameraImageWidth / cameraAspectRatio));
+
+  const activeFocalLengthPx =
+    stereoCalibration
+      ? calibratedFocalLengthPx
+      : monocularCalibrationMatches
+        ? monocularCalibration.focalLengthPx.fx
+        : calibratedFocalLengthPx;
+
+
   return (
     <section
       className="camera-panel primary-camera-panel"
@@ -272,15 +317,10 @@ export function PrimaryCameraWorkspace({ cameraImageWidth, cameraAspectRatio, st
             1,
             Math.round(cameraImageWidth / cameraAspectRatio)
           )}
-          focalLengthPx={calibratedFocalLengthPx}
-          cameraMatrix={stereoCalibration?.camera1.matrix ?? null}
-          calibrationImageWidth={
-            stereoCalibration?.imageWidth ?? cameraImageWidth
-          }
-          calibrationImageHeight={
-            stereoCalibration?.imageHeight ??
-            Math.round(cameraImageWidth / cameraAspectRatio)
-          }
+          focalLengthPx={activeFocalLengthPx}
+          cameraMatrix={activeCameraMatrix}
+          calibrationImageWidth={activeCalibrationWidth}
+          calibrationImageHeight={activeCalibrationHeight}
           objects={sceneObjects}
           selectedObjectId={selectedSceneObject?.id ?? null}
           hoveredObjectIds={hoveredObjectIds}

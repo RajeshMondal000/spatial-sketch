@@ -102,7 +102,14 @@ import { PrimaryCameraWorkspace } from "./components/PrimaryCameraWorkspace";
 import { StereoRuntimePanel } from "./components/StereoRuntimePanel";
 import { DualCameraPanel } from "./components/DualCameraPanel";
 
+import { MonocularCalibrationManager } from "./components/MonocularCalibrationManager";
 
+import {
+  loadMonocularCalibration,
+  saveMonocularCalibration,
+  clearMonocularCalibration,
+  type MonocularCalibration,
+} from "./vision/monocularCalibration";
 
 function App() {
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -148,6 +155,14 @@ function App() {
   // Prevent processing the same frame pair repeatedly.
   const lastStereoPairKeyRef =
     useRef("");
+
+  const [monocularCalibration, setMonocularCalibration] =
+    useState<MonocularCalibration | null>(
+      loadMonocularCalibration
+    );
+
+  const [monocularCalibrationFileName, setMonocularCalibrationFileName] =
+    useState("camera_intrinsics.json");
 
   // Device IDs of the currently active cameras.
   const primaryActiveDeviceIdRef = useRef("");
@@ -308,6 +323,43 @@ function App() {
     },
     []
   );
+
+  const handleMonocularCalibrationImport = useCallback(
+    (calibration: MonocularCalibration, fileName: string) => {
+      saveMonocularCalibration(calibration);
+
+      setMonocularCalibration(calibration);
+      setMonocularCalibrationFileName(fileName);
+
+      // Reset spatial filters so old measurements don't mix
+      // with the newly calibrated camera projection.
+      spatialFilterRef.current.reset();
+      handSpatialFiltersRef.current.forEach((filter) => filter.reset());
+
+      setSpatialPoint(null);
+      setStereoSpatialPoint(null);
+
+      console.info("Monocular camera calibration loaded:", {
+        resolution: `${calibration.imageWidth}x${calibration.imageHeight}`,
+        fx: calibration.focalLengthPx.fx,
+        fy: calibration.focalLengthPx.fy,
+        cx: calibration.principalPointPx.cx,
+        cy: calibration.principalPointPx.cy,
+        rms: calibration.rmsReprojectionErrorPx,
+      });
+    },
+    []
+  );
+
+  const handleMonocularCalibrationClear = useCallback(() => {
+    clearMonocularCalibration();
+    setMonocularCalibration(null);
+    setMonocularCalibrationFileName("");
+
+    spatialFilterRef.current.reset();
+    handSpatialFiltersRef.current.forEach((filter) => filter.reset());
+    setSpatialPoint(null);
+  }, []);
 
 
   // 3D Scene Manager
@@ -1324,7 +1376,20 @@ function App() {
           background: "#03070d",
         }}
       >
-        <PrimaryCameraWorkspace cameraImageWidth={cameraImageWidth} cameraAspectRatio={cameraAspectRatio} status={status} debug={debug} grabbedObjectInfo={grabbedObjectInfo} hoveredSceneObjects={hoveredSceneObjects} startCamera={startCamera} stopCamera={stopCamera} settingsOpen={settingsOpen} setSettingsOpen={setSettingsOpen} videoRef={videoRef} landmarkCanvasRef={landmarkCanvasRef} activeSpatialPoint={activeSpatialPoint} calibratedFocalLengthPx={calibratedFocalLengthPx} stereoCalibration={stereoCalibration} sceneObjects={sceneObjects} selectedSceneObject={selectedSceneObject} hoveredObjectIds={hoveredObjectIds} error={error} experimentalFeatures={experimentalFeatures} depthFrameRef={depthFrameRef}
+        <PrimaryCameraWorkspace
+          cameraImageWidth={cameraImageWidth}
+          cameraAspectRatio={cameraAspectRatio}
+          status={status} debug={debug} grabbedObjectInfo={grabbedObjectInfo}
+          hoveredSceneObjects={hoveredSceneObjects} startCamera={startCamera}
+          stopCamera={stopCamera} settingsOpen={settingsOpen} setSettingsOpen={setSettingsOpen}
+          videoRef={videoRef} landmarkCanvasRef={landmarkCanvasRef} activeSpatialPoint={activeSpatialPoint}
+          calibratedFocalLengthPx={calibratedFocalLengthPx}
+          stereoCalibration={stereoCalibration} sceneObjects={sceneObjects}
+          selectedSceneObject={selectedSceneObject} hoveredObjectIds={hoveredObjectIds}
+          error={error} experimentalFeatures={experimentalFeatures}
+          depthFrameRef={depthFrameRef}
+          monocularCalibration={monocularCalibration}
+          primaryActiveDeviceId={primaryActiveDeviceId}
           personDepthRef={personDepthRef} />
 
         {/* Optional Camera 2 preview. Its stream and inference keep running when hidden. */}
@@ -1962,6 +2027,17 @@ function App() {
             <MonocularCalibrationCapture
               videoRef={videoRef}
               cameraActive={status === "running"}
+            />
+
+            <MonocularCalibrationManager
+              calibration={monocularCalibration}
+              fileName={monocularCalibrationFileName}
+              cameraDeviceId={primaryActiveDeviceId}
+              cameraLabel={primaryCameraLabel}
+              cameraWidth={cameraImageWidth}
+              cameraHeight={Math.round(cameraImageWidth / cameraAspectRatio)}
+              onImport={handleMonocularCalibrationImport}
+              onClear={handleMonocularCalibrationClear}
             />
 
 
