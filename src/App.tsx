@@ -933,23 +933,20 @@ function App() {
       return;
     }
 
+
     const now = performance.now();
 
-    // Retrieve paired width and length measurements.
     const recent = recentWidthsRef.current
-      .filter(
-        (reading) => now - reading.timestamp <= 1200
-      )
-      .slice(-20);
+      .filter((reading) => now - reading.timestamp <= 1200)
+      .slice(-30);
 
-    if (recent.length < 5) {
+    if (recent.length < 8) {
       setCalibrationMessage(
         "Hold your palm steadily in view for at least one second."
       );
       return;
     }
 
-    // Calculate both measurements from the same frames.
     const palmWidthPx = median(
       recent.map((reading) => reading.width)
     );
@@ -958,17 +955,43 @@ function App() {
       recent.map((reading) => reading.length)
     );
 
+    // Calculate relative median absolute deviation.
+    // This rejects unstable hand measurements.
+    const calculateVariation = (values: number[], center: number) => {
+      const deviations = values.map(
+        (value) => Math.abs(value - center)
+      );
+
+      return median(deviations) / center * 100;
+    };
+
+    const widthVariation = calculateVariation(
+      recent.map((reading) => reading.width),
+      palmWidthPx
+    );
+
+    const lengthVariation = calculateVariation(
+      recent.map((reading) => reading.length),
+      palmLengthPx
+    );
+
     if (
       !Number.isFinite(palmWidthPx) ||
       !Number.isFinite(palmLengthPx) ||
       palmWidthPx <= 5 ||
       palmLengthPx <= 5
     ) {
+      setCalibrationMessage("Invalid palm measurements.");
+      return;
+    }
+
+    if (widthVariation > 5 || lengthVariation > 7) {
       setCalibrationMessage(
-        "Unable to measure palm width and length. Face your palm towards the camera."
+        `Unstable palm detected. Width variation: ${widthVariation.toFixed(1)}%, length variation: ${lengthVariation.toFixed(1)}%. Hold your hand still.`
       );
       return;
     }
+
 
     // Save both measurements.
     const newSample: DepthSample = {
@@ -1025,9 +1048,10 @@ function App() {
       );
 
       setCalibrationMessage(
-        orientationAware
-          ? `Orientation-aware calibration complete. Error: ${nextCalibration.meanAbsolutePercentError.toFixed(2)}%.`
-          : "Calibration is still using width-only estimation. Recapture all three positions with palm width and length."
+        `Calibration ${nextCalibration.quality}. ` +
+        `Error: ${nextCalibration.meanAbsolutePercentError.toFixed(2)}%. ` +
+        `Palm measurement stability: ${widthVariation.toFixed(1)}% width, ` +
+        `${lengthVariation.toFixed(1)}% length.`
       );
     } else {
       localStorage.setItem(
@@ -1969,6 +1993,16 @@ function App() {
                   value={physicalPalmSpanCm}
                   onChange={(event) => {
                     const value = event.target.value;
+                    const numericValue = Number(value);
+
+                    if (
+                      value.trim() !== "" &&
+                      (!Number.isFinite(numericValue) ||
+                        numericValue < 3 ||
+                        numericValue > 15)
+                    ) {
+                      return;
+                    }
 
                     setPhysicalPalmSpanCm(value);
 
