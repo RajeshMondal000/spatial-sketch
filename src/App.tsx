@@ -6,7 +6,7 @@ import {
   type ChangeEvent,
 } from "react";
 import { FloatingWindow, Metric } from "./components/UtilityWindows";
-
+import { MonocularCalibrationCapture } from "./components/MonocularCalibrationCapture";
 import type {
   NormalizedLandmark,
   HandLandmarker,
@@ -1959,7 +1959,10 @@ function App() {
                 </small>
               </div>
             </section>
-
+            <MonocularCalibrationCapture
+              videoRef={videoRef}
+              cameraActive={status === "running"}
+            />
 
 
             <section className="calibration-panel">
