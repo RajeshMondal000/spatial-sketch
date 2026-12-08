@@ -14,8 +14,6 @@ import type {
 
 import {
   buildDepthCalibration,
-  median,
-  type CalibrationPointId,
   type DepthCalibration,
   type DepthSample,
 } from "./vision/depthCalibration";
@@ -83,7 +81,6 @@ import {
   INITIAL_STEREO_DIAGNOSTICS,
   INITIAL_CAMERA_METRICS,
   INITIAL_DEBUG,
-  SAMPLE_DEFINITIONS,
 } from "./config/appConfig";
 import { format } from "./utils/format";
 import { loadSavedCalibration } from "./utils/calibrationStorage";
@@ -110,6 +107,8 @@ import {
   clearMonocularCalibration,
   type MonocularCalibration,
 } from "./vision/monocularCalibration";
+
+import { PalmCalibrationWizard } from "./components/PalmCalibrationWizard";
 
 function App() {
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -717,14 +716,6 @@ function App() {
 
 
 
-  const [sampleDistances, setSampleDistances] = useState<
-    Record<CalibrationPointId, string>
-  >({
-    near: "35",
-    middle: "55",
-    far: "75",
-  });
-
   const [samples, setSamples] = useState<DepthSample[]>(
     savedCalibration.calibration?.samples ?? []
   );
@@ -749,12 +740,6 @@ function App() {
     spatialFilterRef.current.reset();
   }, [calibratedFocalLengthPx]);
 
-  const [calibrationMessage, setCalibrationMessage] = useState(
-    savedCalibration.calibration
-      ? "Previous calibration restored."
-      : "Capture three measured hand positions to calibrate depth."
-  );
-
   useEffect(() => {
     calibrationRef.current = calibration;
     filteredDepthRef.current = null;
@@ -778,7 +763,6 @@ function App() {
     const video = videoRef.current;
 
     if (!video || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
-      setCalibrationMessage("Camera is not ready.");
       return;
     }
 
@@ -788,7 +772,6 @@ function App() {
     });
 
     if (!ctx) {
-      setCalibrationMessage("Unable to create background reference.");
       return;
     }
 
@@ -803,10 +786,6 @@ function App() {
 
     backgroundPixelsRef.current = new Uint8ClampedArray(imageData.data);
     setBackgroundCaptured(true);
-
-    setCalibrationMessage(
-      "Background captured. Keep the camera position and lighting stable."
-    );
   }, [getSamplerCanvas]);
 
   // Compare the current scene against the captured background.
@@ -901,174 +880,6 @@ function App() {
     twoHandGestureRef, twoHandStatusRef, updateHandHoverTargets, updateStereoPoint, videoRef, monocularCalibrationRef,
   });
 
-  const updateSampleDistance = (
-    id: CalibrationPointId,
-    value: string
-  ) => {
-    setSampleDistances((previous) => ({
-      ...previous,
-      [id]: value,
-    }));
-  };
-
-
-  const captureCalibrationSample = (id: CalibrationPointId) => {
-    if (status !== "running" || !debug.detected) {
-      setCalibrationMessage(
-        "Start the camera and show your hand first."
-      );
-      return;
-    }
-
-    const distanceCm = Number(sampleDistances[id]);
-
-    if (
-      !Number.isFinite(distanceCm) ||
-      distanceCm < 10 ||
-      distanceCm > 300
-    ) {
-      setCalibrationMessage(
-        "Enter a valid measured distance between 10 and 300 cm."
-      );
-      return;
-    }
-
-
-    const now = performance.now();
-
-    const recent = recentWidthsRef.current
-      .filter((reading) => now - reading.timestamp <= 1200)
-      .slice(-30);
-
-    if (recent.length < 8) {
-      setCalibrationMessage(
-        "Hold your palm steadily in view for at least one second."
-      );
-      return;
-    }
-
-    const palmWidthPx = median(
-      recent.map((reading) => reading.width)
-    );
-
-    const palmLengthPx = median(
-      recent.map((reading) => reading.length)
-    );
-
-    // Calculate relative median absolute deviation.
-    // This rejects unstable hand measurements.
-    const calculateVariation = (values: number[], center: number) => {
-      const deviations = values.map(
-        (value) => Math.abs(value - center)
-      );
-
-      return median(deviations) / center * 100;
-    };
-
-    const widthVariation = calculateVariation(
-      recent.map((reading) => reading.width),
-      palmWidthPx
-    );
-
-    const lengthVariation = calculateVariation(
-      recent.map((reading) => reading.length),
-      palmLengthPx
-    );
-
-    if (
-      !Number.isFinite(palmWidthPx) ||
-      !Number.isFinite(palmLengthPx) ||
-      palmWidthPx <= 5 ||
-      palmLengthPx <= 5
-    ) {
-      setCalibrationMessage("Invalid palm measurements.");
-      return;
-    }
-
-    if (widthVariation > 5 || lengthVariation > 7) {
-      setCalibrationMessage(
-        `Unstable palm detected. Width variation: ${widthVariation.toFixed(1)}%, length variation: ${lengthVariation.toFixed(1)}%. Hold your hand still.`
-      );
-      return;
-    }
-
-
-    // Save both measurements.
-    const newSample: DepthSample = {
-      id,
-      distanceCm,
-      palmWidthPx,
-      palmLengthPx,
-    };
-
-    const nextSamples = [
-      ...samples.filter(
-        (sample) => sample.id !== id
-      ),
-      newSample,
-    ];
-
-    const orderedSamples = SAMPLE_DEFINITIONS
-      .map((definition) =>
-        nextSamples.find(
-          (sample) => sample.id === definition.id
-        )
-      )
-      .filter(
-        (sample): sample is DepthSample =>
-          sample !== undefined
-      );
-
-    setSamples(orderedSamples);
-
-    const nextCalibration =
-      orderedSamples.length === 3
-        ? buildDepthCalibration(orderedSamples)
-        : null;
-
-    // Update the active calibration immediately.
-    calibrationRef.current = nextCalibration;
-    setCalibration(nextCalibration);
-
-    filteredDepthRef.current = null;
-    spatialFilterRef.current.reset();
-    setSpatialPoint(null);
-
-    if (nextCalibration) {
-      const orientationAware =
-        nextCalibration.scaleAreaPxCm !== undefined &&
-        nextCalibration.referencePalmAspectRatio !== undefined;
-
-      localStorage.setItem(
-        STORAGE_KEY,
-        JSON.stringify({
-          samples: orderedSamples,
-          backgroundDistance,
-        })
-      );
-
-      setCalibrationMessage(
-        `Calibration ${nextCalibration.quality}. ` +
-        `Error: ${nextCalibration.meanAbsolutePercentError.toFixed(2)}%. ` +
-        `Palm measurement stability: ${widthVariation.toFixed(1)}% width, ` +
-        `${lengthVariation.toFixed(1)}% length.`
-      );
-    } else {
-      localStorage.setItem(
-        STORAGE_KEY,
-        JSON.stringify({
-          samples: orderedSamples,
-          backgroundDistance,
-        })
-      );
-
-      setCalibrationMessage(
-        `${orderedSamples.length}/3 positions captured. Width and length recorded.`
-      );
-    }
-  };
-
-
   const saveBackgroundDistance = (value: string) => {
     setBackgroundDistance(value);
 
@@ -1081,11 +892,53 @@ function App() {
     );
   };
 
+
+  const handleAutomaticCalibrationComplete = (
+    completedSamples: DepthSample[],
+    palmSpanCm: number
+  ) => {
+    const nextCalibration = buildDepthCalibration(completedSamples);
+
+    if (!nextCalibration) {
+      return false;
+    }
+
+    setSamples(completedSamples);
+    setCalibration(nextCalibration);
+    calibrationRef.current = nextCalibration;
+
+    setPhysicalPalmSpanCm(String(palmSpanCm));
+
+    localStorage.setItem(
+      PALM_SPAN_STORAGE_KEY,
+      String(palmSpanCm)
+    );
+
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        samples: completedSamples,
+        backgroundDistance,
+      })
+    );
+
+    filteredDepthRef.current = null;
+    spatialFilterRef.current.reset();
+    handSpatialFiltersRef.current.forEach(
+      filter => filter.reset()
+    );
+
+    setSpatialPoint(null);
+    setStereoSpatialPoint(null);
+
+    return true;
+  };
+
+
   const resetCalibration = () => {
     setSamples([]);
     setCalibration(null);
     calibrationRef.current = null;
-    setCalibrationMessage("Calibration cleared. Capture three new positions.");
     filteredDepthRef.current = null;
     spatialFilterRef.current.reset();
     setSpatialPoint(null);
@@ -2150,137 +2003,15 @@ function App() {
               </div>
             </section>
 
-            <section className="calibration-panel">
-              <div className="calibration-heading">
-                <div>
-                  <span className="eyebrow">CALIBRATION STEP 02</span>
-                  <h3>Three-Point Hand Depth Calibration</h3>
-
-                  <p>
-                    Measure from the camera lens to the centre of your palm.
-                    Keep your palm facing directly towards the camera, with
-                    fingers spread naturally and wrist straight at all three positions.
-                  </p>
-                </div>
-
-                <span className={`detection-pill ${calibration ? "active" : ""}`}>
-                  {samples.length}/3 POSITIONS
-                </span>
-              </div>
-
-              <div className="calibration-grid">
-                {SAMPLE_DEFINITIONS.map((definition) => {
-                  const saved = samples.find(
-                    (sample) => sample.id === definition.id
-                  );
-
-                  return (
-                    <div className="calibration-card" key={definition.id}>
-                      <div className="calibration-card-heading">
-                        <strong>{definition.label}</strong>
-
-                        <span className={saved ? "sample-complete" : ""}>
-                          {saved ? "Captured" : "Pending"}
-                        </span>
-                      </div>
-
-                      <label htmlFor={`distance-${definition.id}`}>
-                        Measured distance (cm)
-                      </label>
-
-                      <input
-                        id={`distance-${definition.id}`}
-                        type="number"
-                        min="10"
-                        max="300"
-                        value={sampleDistances[definition.id]}
-                        onChange={(event) =>
-                          updateSampleDistance(
-                            definition.id,
-                            event.target.value
-                          )
-                        }
-                      />
-
-                      <div className="sample-measurement">
-                        <span>Recorded palm width</span>
-
-                        <strong>
-                          {saved
-                            ? `${saved.palmWidthPx.toFixed(1)} px`
-                            : "--"}
-                        </strong>
-                      </div>
-                      <div className="sample-measurement">
-                        <span>Recorded palm length</span>
-
-                        <strong>
-                          {saved?.palmLengthPx
-                            ? `${saved.palmLengthPx.toFixed(1)} px`
-                            : "Not captured"}
-                        </strong>
-                      </div>
-
-                      <button
-                        className="secondary-button sample-button"
-                        onClick={() =>
-                          captureCalibrationSample(definition.id)
-                        }
-                        disabled={status !== "running" || !debug.detected}
-                      >
-                        {saved ? "Recapture position" : "Capture position"}
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-
-              <div className="calibration-result">
-                <div>
-                  <span className="eyebrow">CALIBRATION RESULT</span>
-
-                  <h3>
-                    {calibration
-                      ? `Calibration ${calibration.quality}`
-                      : "Awaiting three measurements"}
-                  </h3>
-
-                  <p>{calibrationMessage}</p>
-
-                  {calibration && (
-                    <p>
-                      Calibration error:{" "}
-                      {calibration.meanAbsolutePercentError.toFixed(2)}%
-                    </p>
-                  )}
-                </div>
-
-                <button
-                  className="secondary-button"
-                  onClick={resetCalibration}
-                  disabled={samples.length === 0}
-                >
-                  Reset calibration
-                </button>
-              </div>
-
-              {backgroundCaptured &&
-                validBackgroundDistance !== null &&
-                samples.length === 3 &&
-                samples.some(
-                  (sample) => sample.distanceCm >= validBackgroundDistance
-                ) && (
-                  <div className="technical-note">
-                    <strong>Check your workspace measurements</strong>
-
-                    <p>
-                      One of the calibration distances reaches or exceeds
-                      the background distance. Make sure all calibration
-                      positions are in front of the background plane.
-                    </p>
-                  </div>
-                )}
-            </section>
+            <PalmCalibrationWizard
+              cameraActive={status === "running"}
+              handDetected={debug.detected}
+              recentWidthsRef={recentWidthsRef}
+              initialSamples={samples}
+              initialPalmSpanCm={physicalPalmSpanCm}
+              onComplete={handleAutomaticCalibrationComplete}
+              onReset={resetCalibration}
+            />
 
             <section
               className="calibration-panel"
