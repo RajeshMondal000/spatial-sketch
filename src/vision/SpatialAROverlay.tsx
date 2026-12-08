@@ -918,6 +918,28 @@ export default function SpatialAROverlay({
         distortionMaterial.uniforms.uSkew.value =
             cameraIntrinsics.skew;
 
+
+        const updateDistortionIntrinsics = () => {
+            const scaleX = outputCanvas.width / imageWidth;
+            const scaleY = outputCanvas.height / imageHeight;
+
+            distortionMaterial.uniforms.uIntrinsics.value.set(
+                cameraIntrinsics.fx * scaleX,
+                cameraIntrinsics.fy * scaleY,
+                cameraIntrinsics.cx * scaleX,
+                cameraIntrinsics.cy * scaleY
+            );
+
+            distortionMaterial.uniforms.uSkew.value =
+                cameraIntrinsics.skew * scaleX;
+
+            distortionMaterial.uniforms.uResolution.value.set(
+                outputCanvas.width,
+                outputCanvas.height
+            );
+        };
+
+
         distortionMaterial.uniforms.uDistortion.value.set(
             coefficients[0] ?? 0,
             coefficients[1] ?? 0,
@@ -1498,10 +1520,9 @@ export default function SpatialAROverlay({
                 outputCanvas.height
             );
 
-            distortionMaterial.uniforms.uResolution.value.set(
-                outputCanvas.width,
-                outputCanvas.height
-            );
+            // Keep camera intrinsics and shader pixels
+            // in the same coordinate system.
+            updateDistortionIntrinsics();
 
             Object.assign(canvas.style, {
                 left: `${left}px`,
