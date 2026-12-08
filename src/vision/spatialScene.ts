@@ -3,7 +3,7 @@ import * as THREE from "three";
 import {
     clone as cloneSkeleton,
 } from "three/addons/utils/SkeletonUtils.js";
-
+export type PersonLayerMode = "auto" | "manual";
 export type SpatialPrimitiveType =
     | "cube"
     | "sphere"
@@ -50,6 +50,7 @@ export interface SpatialSceneObject {
 
     modelScene?: THREE.Object3D;
     modelFileName?: string;
+    personLayerMode?: PersonLayerMode;
 }
 
 export function createSpatialObjectId(): string {
@@ -116,7 +117,9 @@ function getInitialPosition(index: number) {
 
 export function createSpatialSceneObject(
     type: SpatialPrimitiveType,
-    index = 0
+    index = 0,
+    personLayer: "behind",
+    personLayerMode: "auto",
 ): SpatialSceneObject {
 
     const PRIMITIVE_DIMENSIONS: Record<
@@ -157,7 +160,9 @@ export function createSpatialSceneObject(
 export function createSpatialModelObject(
     fileName: string,
     sourceScene: THREE.Object3D,
-    index = 0
+    index = 0,
+    personLayer: "behind",
+    personLayerMode: "auto",
 ): SpatialSceneObject {
     const model = cloneSkeleton(sourceScene);
 

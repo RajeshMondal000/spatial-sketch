@@ -897,7 +897,30 @@ export default function SpatialAROverlay({
                     }
                 }
 
-                // Reparent the visual whenever its person-relative layer changes.
+                // Automatically classify the object relative to the tracked person depth.
+                if (object.personLayerMode !== "manual") {
+                    const trackedPersonPoint = pointRef.current;
+
+                    if (
+                        trackedPersonPoint &&
+                        Number.isFinite(trackedPersonPoint.z) &&
+                        trackedPersonPoint.z > 0
+                    ) {
+                        const personDepth = trackedPersonPoint.z;
+                        const objectDepth = object.position.z;
+
+                        // Hysteresis prevents rapid switching when depths are close.
+                        const depthMargin = 0.06;
+
+                        if (objectDepth < personDepth - depthMargin) {
+                            object.personLayer = "front";
+                        } else if (objectDepth > personDepth + depthMargin) {
+                            object.personLayer = "behind";
+                        }
+                    }
+                }
+
+                // Reparent the visual into its current rendering pass.
                 const targetGroup =
                     object.personLayer === "front"
                         ? frontPersonGroup

@@ -358,7 +358,7 @@ export function SceneManagerPanel({ sceneObjects, addSceneObject, modelFileInput
             }}
           >
             <strong style={{ fontSize: 11 }}>
-              Person Layer
+              Person-relative layering
             </strong>
 
             <p
@@ -369,8 +369,8 @@ export function SceneManagerPanel({ sceneObjects, addSceneObject, modelFileInput
                 margin: "5px 0 10px",
               }}
             >
-              Choose whether this virtual object should appear behind
-              the detected person or in front of them.
+              Automatically determines whether the object appears in front
+              of or behind the detected person using estimated camera-relative depth.
             </p>
 
             <div
@@ -382,126 +382,134 @@ export function SceneManagerPanel({ sceneObjects, addSceneObject, modelFileInput
             >
               <button
                 type="button"
+                className="secondary-button"
                 onClick={() =>
                   updateSceneObject(selectedSceneObject.id, {
-                    personLayer: "behind",
+                    personLayerMode: "auto",
                   })
                 }
-                className="secondary-button"
                 style={{
                   padding: 10,
                   fontSize: 10,
                   borderColor:
-                    (selectedSceneObject.personLayer ?? "behind") === "behind"
-                      ? "#38bdf8"
+                    selectedSceneObject.personLayerMode !== "manual"
+                      ? "#22c55e"
                       : "#35455c",
                   background:
-                    (selectedSceneObject.personLayer ?? "behind") === "behind"
-                      ? "#19344b"
+                    selectedSceneObject.personLayerMode !== "manual"
+                      ? "#173629"
                       : "#0b1220",
                 }}
               >
-                Behind person
+                Automatic
               </button>
 
               <button
                 type="button"
+                className="secondary-button"
                 onClick={() =>
                   updateSceneObject(selectedSceneObject.id, {
-                    personLayer: "front",
+                    personLayerMode: "manual",
                   })
                 }
-                className="secondary-button"
                 style={{
                   padding: 10,
                   fontSize: 10,
                   borderColor:
-                    selectedSceneObject.personLayer === "front"
+                    selectedSceneObject.personLayerMode === "manual"
                       ? "#a78bfa"
                       : "#35455c",
                   background:
-                    selectedSceneObject.personLayer === "front"
+                    selectedSceneObject.personLayerMode === "manual"
                       ? "#30244a"
                       : "#0b1220",
                 }}
               >
-                In front
+                Manual override
               </button>
             </div>
 
             <div
               style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 7,
                 marginTop: 10,
-                fontSize: 9,
-                color: "#aabbd0",
+                padding: 9,
+                background: "#0b1220",
+                borderRadius: 7,
+                fontSize: 10,
               }}
             >
-              <span
+              <div
                 style={{
-                  width: 8,
-                  height: 8,
-                  borderRadius: "50%",
-                  background:
-                    selectedSceneObject.personLayer === "front"
-                      ? "#a78bfa"
-                      : "#38bdf8",
-                }}
-              />
-              {selectedSceneObject.personLayer === "front"
-                ? "Rendered over the person mask"
-                : "Occluded by the person mask"}
-            </div>
-          </div>
-
-          <div
-            style={{
-              marginTop: 9,
-              padding: 9,
-              background: "#0b1220",
-              border: "1px solid #35455c",
-              borderRadius: 7,
-              fontSize: 10,
-            }}
-          >
-            <div
-              style={{
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-              }}
-            >
-              <span style={{ color: "#91a1b6" }}>
-                Active rendering layer
-              </span>
-
-              <strong
-                style={{
-                  color:
-                    selectedSceneObject.personLayer === "front"
-                      ? "#c4b5fd"
-                      : "#7dd3fc",
+                  display: "flex",
+                  justifyContent: "space-between",
+                  gap: 8,
                 }}
               >
-                {selectedSceneObject.personLayer === "front"
-                  ? "FRONT PASS"
-                  : "BEHIND PASS"}
-              </strong>
+                <span style={{ color: "#91a1b6" }}>
+                  Current rendering layer
+                </span>
+
+                <strong
+                  style={{
+                    color:
+                      selectedSceneObject.personLayer === "front"
+                        ? "#c4b5fd"
+                        : "#7dd3fc",
+                  }}
+                >
+                  {selectedSceneObject.personLayer === "front"
+                    ? "FRONT"
+                    : "BEHIND"}
+                </strong>
+              </div>
+
+              <p
+                style={{
+                  margin: "6px 0 0",
+                  color: "#91a1b6",
+                  lineHeight: 1.5,
+                }}
+              >
+                {selectedSceneObject.personLayerMode === "manual"
+                  ? "Manual override is active. The automatic depth comparison is disabled for this object."
+                  : "Automatic mode is active. The layer updates as the tracked person depth changes."}
+              </p>
             </div>
 
-            <p
-              style={{
-                margin: "7px 0 0",
-                color: "#91a1b6",
-                lineHeight: 1.5,
-              }}
-            >
-              {selectedSceneObject.personLayer === "front"
-                ? "This object should be composited over the camera image and person."
-                : "This object should be removed where the person segmentation mask is present."}
-            </p>
+            {selectedSceneObject.personLayerMode === "manual" && (
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "1fr 1fr",
+                  gap: 7,
+                  marginTop: 9,
+                }}
+              >
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={() =>
+                    updateSceneObject(selectedSceneObject.id, {
+                      personLayer: "behind",
+                    })
+                  }
+                >
+                  Behind person
+                </button>
+
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={() =>
+                    updateSceneObject(selectedSceneObject.id, {
+                      personLayer: "front",
+                    })
+                  }
+                >
+                  In front
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Position */}
