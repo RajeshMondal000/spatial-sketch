@@ -317,6 +317,20 @@ export function useSpatialInteraction({ focalLengthPxRef, gestureDepthModeRef, h
     ): boolean => {
       const gesture = twoHandGestureRef.current;
 
+      const interpolateAngleDegrees = (
+        current: number,
+        target: number,
+        alpha: number
+      ) => {
+        const difference =
+          THREE.MathUtils.euclideanModulo(
+            target - current + 180,
+            360
+          ) - 180;
+
+        return current + alpha * difference;
+      };
+
       const reportStatus = (message: string) => {
         if (twoHandStatusRef.current !== message) {
           twoHandStatusRef.current = message;
@@ -790,15 +804,45 @@ export function useSpatialInteraction({ focalLengthPxRef, gestureDepthModeRef, h
         ...gesture.startRotation,
       };
 
-      // Z rotation: rotation of the line between hands in
-      // the camera image plane.
+
+      // Z rotation: camera-plane rotation.
+      //
+      // The camera preview is mirrored, while the AR renderer
+      // converts SpatialSketch rotation into camera coordinates.
+      //
+      // Apply the rotation around a fixed world-space Z axis
+      // instead of modifying the object's local Euler Z angle.
+
       const screenRotationDelta = normalizeAngle(
         handAngle - gesture.startScreenAngle
       );
 
-      rotationTarget.z =
-        gesture.startRotation.z -
-        THREE.MathUtils.radToDeg(screenRotationDelta);
+      const baseEuler = new THREE.Euler(
+        THREE.MathUtils.degToRad(rotationTarget.x),
+        THREE.MathUtils.degToRad(rotationTarget.y),
+        THREE.MathUtils.degToRad(gesture.startRotation.z),
+        "XYZ"
+      );
+
+      const baseQuaternion = new THREE.Quaternion()
+        .setFromEuler(baseEuler);
+
+      const worldZRotation = new THREE.Quaternion()
+        .setFromAxisAngle(
+          new THREE.Vector3(0, 0, 1),
+          screenRotationDelta
+        );
+
+      // Pre-multiply to rotate around the fixed world-space axis.
+      baseQuaternion.premultiply(worldZRotation);
+
+      const correctedEuler = new THREE.Euler()
+        .setFromQuaternion(baseQuaternion, "XYZ");
+
+      rotationTarget.x = THREE.MathUtils.radToDeg(correctedEuler.x);
+      rotationTarget.y = THREE.MathUtils.radToDeg(correctedEuler.y);
+      rotationTarget.z = THREE.MathUtils.radToDeg(correctedEuler.z);
+
 
 
       // --------------------------------------------------
@@ -965,20 +1009,23 @@ export function useSpatialInteraction({ focalLengthPxRef, gestureDepthModeRef, h
               (targetScale - object.scale),
 
             rotation: {
-              x:
-                object.rotation.x +
-                rotationAlpha *
-                (rotationTarget.x - object.rotation.x),
+              x: interpolateAngleDegrees(
+                object.rotation.x,
+                rotationTarget.x,
+                rotationAlpha
+              ),
 
-              y:
-                object.rotation.y +
-                horizontalRotationAlpha *
-                (rotationTarget.y - object.rotation.y),
+              y: interpolateAngleDegrees(
+                object.rotation.y,
+                rotationTarget.y,
+                horizontalRotationAlpha
+              ),
 
-              z:
-                object.rotation.z +
-                rotationAlpha *
-                (rotationTarget.z - object.rotation.z),
+              z: interpolateAngleDegrees(
+                object.rotation.z,
+                rotationTarget.z,
+                rotationAlpha
+              ),
             },
           };
         }

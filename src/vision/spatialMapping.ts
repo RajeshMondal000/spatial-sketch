@@ -268,8 +268,8 @@ class OneEuroScalar {
     private readonly derivativeCutoff: number;
 
     constructor(
-        minCutoff = 1.8,
-        beta = 0.12,
+        minCutoff = 1.35,
+        beta = 0.18,
         derivativeCutoff = 1.0
     ) {
         this.minCutoff = minCutoff;

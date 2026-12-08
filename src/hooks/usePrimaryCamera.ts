@@ -5,9 +5,21 @@ import { createObjectGestureState } from "../types/app.types";
 import { INITIAL_DEBUG } from "../config/appConfig";
 import { drawHand, estimateTrackedHandPoint, type WorldHandLandmark } from "../utils/handGeometry";
 import { detachCameraVideo, attachCameraStream, requestCameraStream, stopCameraStream } from "../utils/cameraResources";
-import { estimateDepthCm, estimatePalmPoseConfidence, getPalmLengthPx, getPalmWidthPx, type DepthCalibration } from "../vision/depthCalibration";
+import {
+  estimateDepthCm,
+  estimatePalmPoseConfidence,
+  getPalmLengthPx,
+  getPalmWidthPx,
+  median,
+  type DepthCalibration,
+} from "../vision/depthCalibration";
 import { createHandLandmarker } from "../vision/handLandmarker";
-import { projectToCameraSpace, OneEuroFilter3D, type SpatialPoint } from "../vision/spatialMapping";
+import {
+  projectToCameraSpace,
+  estimateFingertipDepthCm,
+  OneEuroFilter3D,
+  type SpatialPoint,
+} from "../vision/spatialMapping";
 import { findSpatialObjectAtImagePoint } from "../vision/spatialHitTest";
 import type { PixelObservation, StereoCalibration } from "../vision/stereoReconstruction";
 import type { SpatialSceneObject } from "../vision/spatialScene";
@@ -76,7 +88,59 @@ type PrimaryCameraOptions = {
 };
 
 /** Owns primary camera streaming, inference, gesture dispatch and cleanup. */
-export function usePrimaryCamera({ backgroundPixelsRef, calculateBackgroundDifference, calibrationRef, filteredDepthRef, focalLengthPxRef, handSpatialFiltersRef, monocularCalibrationRef, handleSceneGesture, handleTwoHandGesture, horizontalFovDeg, hoveredObjectIdsByHandRef, landmarkCanvasRef, lastStereoPairKeyRef, landmarkerRef, objectGestureRef, primaryActiveDeviceIdRef, primaryCameraId, primaryHandLandmarksRef, primaryLatestFrameAtRef, primaryStereoTipRef, rafRef, recentWidthsRef, refreshCameraDevices, sceneObjectsRef, setBackgroundCaptured, setCameraAspectRatio, setCameraImageWidth, setDebug, setError, setGrabFeedback, setHoveredObjectIdsByHand, setPrimaryActiveDeviceId, setPrimaryCameraLabel, setPrimaryReportedFps, setSpatialHandPositions, setSpatialPoint, setStatus, setStereoSpatialPoint, setTwoHandActive, setTwoHandStatus, spatialFilterRef, spatialInputModeRef, status, stereoCalibrationRef, stereoFilterRef, streamRef, twoHandGestureRef, twoHandStatusRef, updateHandHoverTargets, updateStereoPoint, videoRef }: PrimaryCameraOptions) {
+export function usePrimaryCamera({
+  backgroundPixelsRef,
+  calculateBackgroundDifference,
+  calibrationRef,
+  filteredDepthRef,
+  focalLengthPxRef,
+  handSpatialFiltersRef,
+  monocularCalibrationRef,
+  handleSceneGesture,
+  handleTwoHandGesture,
+  horizontalFovDeg,
+  hoveredObjectIdsByHandRef,
+  landmarkCanvasRef,
+  lastStereoPairKeyRef,
+  landmarkerRef,
+  objectGestureRef,
+  primaryActiveDeviceIdRef,
+  primaryCameraId,
+  primaryHandLandmarksRef,
+  primaryLatestFrameAtRef,
+  primaryStereoTipRef,
+  rafRef,
+  recentWidthsRef,
+  refreshCameraDevices,
+  sceneObjectsRef,
+  setBackgroundCaptured,
+  setCameraAspectRatio,
+  setCameraImageWidth,
+  setDebug,
+  setError,
+  setGrabFeedback,
+  setHoveredObjectIdsByHand,
+  setPrimaryActiveDeviceId,
+  setPrimaryCameraLabel,
+  setPrimaryReportedFps,
+  setSpatialHandPositions,
+  setSpatialPoint,
+  setStatus,
+  setStereoSpatialPoint,
+  setTwoHandActive,
+  setTwoHandStatus,
+  spatialFilterRef,
+  spatialInputModeRef,
+  status,
+  stereoCalibrationRef,
+  stereoFilterRef,
+  streamRef,
+  twoHandGestureRef,
+  twoHandStatusRef,
+  updateHandHoverTargets,
+  updateStereoPoint,
+  videoRef,
+}: PrimaryCameraOptions) {
   const stopCamera = useCallback(() => {
     if (rafRef.current !== null) {
       cancelAnimationFrame(rafRef.current);
@@ -161,17 +225,39 @@ export function usePrimaryCamera({ backgroundPixelsRef, calculateBackgroundDiffe
     setSpatialPoint(null);
     setDebug(INITIAL_DEBUG);
     setStatus("idle");
-  },
-    [
-      backgroundPixelsRef, filteredDepthRef, handSpatialFiltersRef, hoveredObjectIdsByHandRef,
-      landmarkerRef, lastStereoPairKeyRef, objectGestureRef, primaryActiveDeviceIdRef,
-      primaryLatestFrameAtRef, primaryStereoTipRef, rafRef, recentWidthsRef, setBackgroundCaptured,
-      setDebug, setGrabFeedback, setHoveredObjectIdsByHand, setPrimaryActiveDeviceId,
-      setPrimaryCameraLabel, setPrimaryReportedFps, setSpatialHandPositions, setSpatialPoint,
-      setStatus, setStereoSpatialPoint, setTwoHandActive, setTwoHandStatus, spatialFilterRef,
-      stereoFilterRef, streamRef, twoHandGestureRef, twoHandStatusRef, videoRef,
-    ]
-  );
+  }, [
+    backgroundPixelsRef,
+    filteredDepthRef,
+    handSpatialFiltersRef,
+    hoveredObjectIdsByHandRef,
+    landmarkerRef,
+    lastStereoPairKeyRef,
+    objectGestureRef,
+    primaryActiveDeviceIdRef,
+    primaryLatestFrameAtRef,
+    primaryStereoTipRef,
+    rafRef,
+    recentWidthsRef,
+    setBackgroundCaptured,
+    setDebug,
+    setGrabFeedback,
+    setHoveredObjectIdsByHand,
+    setPrimaryActiveDeviceId,
+    setPrimaryCameraLabel,
+    setPrimaryReportedFps,
+    setSpatialHandPositions,
+    setSpatialPoint,
+    setStatus,
+    setStereoSpatialPoint,
+    setTwoHandActive,
+    setTwoHandStatus,
+    spatialFilterRef,
+    stereoFilterRef,
+    streamRef,
+    twoHandGestureRef,
+    twoHandStatusRef,
+    videoRef,
+  ]);
 
   const startCamera = useCallback(async () => {
     if (status === "starting" || status === "running") return;
@@ -181,8 +267,6 @@ export function usePrimaryCamera({ backgroundPixelsRef, calculateBackgroundDiffe
       setStatus("starting");
 
       const videoConstraints = {
-        width: { ideal: 640 },
-        height: { ideal: 480 },
         frameRate: { ideal: 30, max: 30 },
 
         deviceId: primaryCameraId
@@ -192,10 +276,6 @@ export function usePrimaryCamera({ backgroundPixelsRef, calculateBackgroundDiffe
         facingMode: primaryCameraId
           ? undefined
           : "user",
-
-        resizeMode: { ideal: "none" },
-      } satisfies MediaTrackConstraints & {
-        resizeMode: ConstrainDOMString;
       };
 
       const stream = await requestCameraStream({
@@ -206,7 +286,33 @@ export function usePrimaryCamera({ backgroundPixelsRef, calculateBackgroundDiffe
       // Inspect the actual camera stream.
       const videoTrack = stream.getVideoTracks()[0];
 
+      try {
+        const capabilities = videoTrack.getCapabilities();
+
+        const maxWidth = capabilities.width?.max;
+        const maxHeight = capabilities.height?.max;
+
+        if (maxWidth && maxHeight) {
+          await videoTrack.applyConstraints({
+            width: { ideal: maxWidth },
+            height: { ideal: maxHeight },
+            frameRate: { ideal: 30, max: 30 },
+          });
+        }
+      } catch (error) {
+        console.warn(
+          "[SpatialSketch] Maximum camera resolution unavailable. Using current stream:",
+          error
+        );
+      }
+
       const primarySettings = videoTrack.getSettings();
+
+      console.log("Actual camera resolution:", {
+        width: primarySettings.width,
+        height: primarySettings.height,
+        frameRate: primarySettings.frameRate,
+      });
 
       setPrimaryCameraLabel(
         videoTrack.label || "Primary camera"
@@ -298,7 +404,6 @@ export function usePrimaryCamera({ backgroundPixelsRef, calculateBackgroundDiffe
             canvas.width = video.videoWidth;
             canvas.height = video.videoHeight;
           }
-
 
           // Detect up to two hands.
           // Sort by palm position so the left/right ordering stays
@@ -419,7 +524,6 @@ export function usePrimaryCamera({ backgroundPixelsRef, calculateBackgroundDiffe
           // Updates both hands even if only one hand is detected.
           updateHandHoverTargets(handHoverTargets);
 
-
           const imageHand = detectedHands[0] ?? null;
 
           primaryHandLandmarksRef.current = imageHand;
@@ -516,8 +620,6 @@ export function usePrimaryCamera({ backgroundPixelsRef, calculateBackgroundDiffe
             lastHandPreviewUpdate = now;
           }
 
-
-
           const primaryTip = imageHand?.[8];
           primaryStereoTipRef.current = primaryTip
             ? {
@@ -537,12 +639,9 @@ export function usePrimaryCamera({ backgroundPixelsRef, calculateBackgroundDiffe
           const backgroundDifference =
             calculateBackgroundDifference(video);
 
-
           if (imageHand && canvas) {
-
             const twoHandGrabActive =
               twoHandGestureRef.current.active;
-
 
             const handHoverTargets =
               hoveredObjectIdsByHandRef.current;
@@ -583,7 +682,6 @@ export function usePrimaryCamera({ backgroundPixelsRef, calculateBackgroundDiffe
               );
             });
 
-
             const indexTip = imageHand[8];
 
             palmWidth = getPalmWidthPx(
@@ -614,16 +712,28 @@ export function usePrimaryCamera({ backgroundPixelsRef, calculateBackgroundDiffe
 
               const activeCalibration = calibrationRef.current;
 
-              if (activeCalibration) {
+              // Use the median of the latest seven readings.
+              // This suppresses individual landmark detection spikes.
+              const stableReadings = recentWidthsRef.current.slice(-7);
+
+              const stablePalmWidth = median(
+                stableReadings.map((item) => item.width)
+              );
+
+              const stablePalmLength = median(
+                stableReadings.map((item) => item.length)
+              );
+
+              if (activeCalibration && stableReadings.length >= 3) {
                 rawDepth = estimateDepthCm(
-                  palmWidth,
+                  stablePalmWidth,
                   activeCalibration,
-                  palmLength
+                  stablePalmLength
                 );
 
                 palmPoseConfidence = estimatePalmPoseConfidence(
-                  palmWidth,
-                  palmLength,
+                  stablePalmWidth,
+                  stablePalmLength,
                   activeCalibration
                 );
 
@@ -631,32 +741,68 @@ export function usePrimaryCamera({ backgroundPixelsRef, calculateBackgroundDiffe
                   rawDepth !== null &&
                   palmPoseConfidence >= 0.45
                 ) {
-                  // More confidence permits faster depth updates.
-                  // Poorly matched palm orientation produces less
-                  // influence on the filtered depth.
+                  const previousDepth = filteredDepthRef.current;
+
+                  // Reject sudden single-frame depth jumps.
+                  const maxStepCm = 3.0;
+
+                  const boundedDepth =
+                    previousDepth === null
+                      ? rawDepth
+                      : previousDepth +
+                      Math.max(
+                        -maxStepCm,
+                        Math.min(
+                          maxStepCm,
+                          rawDepth - previousDepth
+                        )
+                      );
+
+                  // Confidence-dependent smoothing.
                   const alpha =
-                    0.18 + 0.22 * palmPoseConfidence;
+                    0.12 + 0.18 * palmPoseConfidence;
 
                   filteredDepth =
-                    filteredDepthRef.current === null
-                      ? rawDepth
-                      : filteredDepthRef.current +
-                      alpha *
-                      (rawDepth - filteredDepthRef.current);
+                    previousDepth === null
+                      ? boundedDepth
+                      : previousDepth +
+                      alpha * (boundedDepth - previousDepth);
 
                   filteredDepthRef.current = filteredDepth;
                 } else {
-                  // Hold the last trustworthy depth instead of
-                  // converting a palm rotation into false Z motion.
                   filteredDepth = filteredDepthRef.current;
                 }
               }
             }
 
+            let depthForProjection = filteredDepth;
 
-            // Use calibrated palm depth as the camera-relative reference.
-            // Do not add hand-relative MediaPipe world Z directly to it.
-            const depthForProjection = filteredDepth;
+            if (
+              filteredDepth !== null &&
+              palmPoseConfidence !== null &&
+              palmPoseConfidence >= 0.60
+            ) {
+              const fingertipEstimate = estimateFingertipDepthCm(
+                filteredDepth,
+                detectedWorldHands[0] ?? undefined
+              );
+
+              if (fingertipEstimate) {
+                // Reduce the influence of MediaPipe world-Z noise.
+                const correction = Math.max(
+                  -6,
+                  Math.min(
+                    6,
+                    fingertipEstimate.offsetCm * 0.65
+                  )
+                );
+
+                depthForProjection = Math.max(
+                  10,
+                  filteredDepth + correction
+                );
+              }
+            }
 
             if (depthForProjection !== null) {
               const candidate = projectToCameraSpace({
@@ -668,13 +814,12 @@ export function usePrimaryCamera({ backgroundPixelsRef, calculateBackgroundDiffe
                 imageWidth: video.videoWidth,
                 imageHeight: video.videoHeight,
 
-                // Use measured focal length when available.
-                focalLengthPx: focalLengthPxRef.current,
+                focalLengthPx:
+                  activeIntrinsics?.fx ?? focalLengthPxRef.current,
 
-                // Fallback only when physical palm span is unavailable.
+                cameraIntrinsics: activeIntrinsics,
+
                 horizontalFovDeg,
-
-                // Match the mirrored camera preview.
                 mirrorX: true,
               });
 
@@ -697,7 +842,6 @@ export function usePrimaryCamera({ backgroundPixelsRef, calculateBackgroundDiffe
               spatialFilterRef.current.reset();
               setSpatialPoint(null);
             }
-
 
             if (now - lastUiUpdate >= 200) {
               setDebug({
@@ -755,16 +899,48 @@ export function usePrimaryCamera({ backgroundPixelsRef, calculateBackgroundDiffe
       setStatus("error");
     }
   }, [
-    calculateBackgroundDifference, calibrationRef, filteredDepthRef,
-    focalLengthPxRef, handSpatialFiltersRef, monocularCalibrationRef, handleSceneGesture, handleTwoHandGesture,
-    horizontalFovDeg, hoveredObjectIdsByHandRef, landmarkCanvasRef, landmarkerRef,
-    objectGestureRef, primaryActiveDeviceIdRef, primaryCameraId,
-    primaryHandLandmarksRef, primaryLatestFrameAtRef, primaryStereoTipRef, rafRef, recentWidthsRef,
-    refreshCameraDevices, sceneObjectsRef, setCameraAspectRatio,
-    setCameraImageWidth, setDebug, setError, setPrimaryActiveDeviceId, setPrimaryCameraLabel, setPrimaryReportedFps,
-    setSpatialHandPositions, setSpatialPoint, setStatus, spatialFilterRef, spatialInputModeRef, status,
-    stereoCalibrationRef, stopCamera, streamRef, twoHandGestureRef,
-    updateHandHoverTargets, updateStereoPoint, videoRef,
+    calculateBackgroundDifference,
+    calibrationRef,
+    filteredDepthRef,
+    focalLengthPxRef,
+    handSpatialFiltersRef,
+    monocularCalibrationRef,
+    handleSceneGesture,
+    handleTwoHandGesture,
+    horizontalFovDeg,
+    hoveredObjectIdsByHandRef,
+    landmarkCanvasRef,
+    landmarkerRef,
+    objectGestureRef,
+    primaryActiveDeviceIdRef,
+    primaryCameraId,
+    primaryHandLandmarksRef,
+    primaryLatestFrameAtRef,
+    primaryStereoTipRef,
+    rafRef,
+    recentWidthsRef,
+    refreshCameraDevices,
+    sceneObjectsRef,
+    setCameraAspectRatio,
+    setCameraImageWidth,
+    setDebug,
+    setError,
+    setPrimaryActiveDeviceId,
+    setPrimaryCameraLabel,
+    setPrimaryReportedFps,
+    setSpatialHandPositions,
+    setSpatialPoint,
+    setStatus,
+    spatialFilterRef,
+    spatialInputModeRef,
+    status,
+    stereoCalibrationRef,
+    stopCamera,
+    streamRef,
+    twoHandGestureRef,
+    updateHandHoverTargets,
+    updateStereoPoint,
+    videoRef,
   ]);
 
   return { startCamera, stopCamera };
