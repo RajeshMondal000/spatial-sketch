@@ -456,6 +456,54 @@ export function SceneManagerPanel({ sceneObjects, addSceneObject, modelFileInput
             </div>
           </div>
 
+          <div
+            style={{
+              marginTop: 9,
+              padding: 9,
+              background: "#0b1220",
+              border: "1px solid #35455c",
+              borderRadius: 7,
+              fontSize: 10,
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+              }}
+            >
+              <span style={{ color: "#91a1b6" }}>
+                Active rendering layer
+              </span>
+
+              <strong
+                style={{
+                  color:
+                    selectedSceneObject.personLayer === "front"
+                      ? "#c4b5fd"
+                      : "#7dd3fc",
+                }}
+              >
+                {selectedSceneObject.personLayer === "front"
+                  ? "FRONT PASS"
+                  : "BEHIND PASS"}
+              </strong>
+            </div>
+
+            <p
+              style={{
+                margin: "7px 0 0",
+                color: "#91a1b6",
+                lineHeight: 1.5,
+              }}
+            >
+              {selectedSceneObject.personLayer === "front"
+                ? "This object should be composited over the camera image and person."
+                : "This object should be removed where the person segmentation mask is present."}
+            </p>
+          </div>
+
           {/* Position */}
           <div style={{ marginBottom: 13 }}>
             <span className="eyebrow">POSITION · METRES</span>

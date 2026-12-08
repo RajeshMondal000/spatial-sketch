@@ -585,8 +585,13 @@ export default function SpatialAROverlay({
                 alpha: true,
                 antialias: false,
                 premultipliedAlpha: false,
+                preserveDrawingBuffer: true,
                 powerPreference: "low-power",
             });
+
+            renderer.autoClear = true;
+            renderer.setClearColor(0x000000, 0);
+            renderer.setClearAlpha(0);
         } catch (error) {
             console.error(
                 "Spatial AR WebGL initialization failed:",
@@ -1167,6 +1172,8 @@ export default function SpatialAROverlay({
                     targetContext.canvas.height
                 );
 
+                targetContext.globalCompositeOperation = "copy";
+
                 targetContext.drawImage(
                     renderer.domElement,
                     0,
@@ -1174,13 +1181,14 @@ export default function SpatialAROverlay({
                     targetContext.canvas.width,
                     targetContext.canvas.height
                 );
+
+                targetContext.globalCompositeOperation = "source-over";
             };
 
             // Render each layer into its own snapshot.
             renderLayer("behind", behindLayerContext);
             renderLayer("front", frontLayerContext);
 
-            // Compose the final transparent AR overlay.
             outputContext.setTransform(1, 0, 0, 1, 0, 0);
             outputContext.clearRect(
                 0,
@@ -1189,14 +1197,13 @@ export default function SpatialAROverlay({
                 outputCanvas.height
             );
 
-            // 1. Behind-person virtual objects.
+            // Behind-person objects.
             outputContext.globalCompositeOperation = "source-over";
             outputContext.drawImage(behindLayerCanvas, 0, 0);
 
-            // 2. Remove the virtual pixels covered by the person.
+            // Remove the behind-person objects wherever the person is detected.
             if (personOcclusionEnabled && segmentationMaskCanvas) {
-                outputContext.globalCompositeOperation =
-                    "destination-out";
+                outputContext.globalCompositeOperation = "destination-out";
 
                 outputContext.drawImage(
                     segmentationMaskCanvas,
@@ -1207,11 +1214,10 @@ export default function SpatialAROverlay({
                 );
             }
 
-            // 3. Front-person virtual objects.
+            // Front-person objects must be drawn after masking.
             outputContext.globalCompositeOperation = "source-over";
             outputContext.drawImage(frontLayerCanvas, 0, 0);
 
-            // Restore both groups for the next frame.
             behindPersonGroup.visible = true;
             frontPersonGroup.visible = true;
         };
