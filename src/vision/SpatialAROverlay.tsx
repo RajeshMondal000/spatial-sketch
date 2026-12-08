@@ -799,6 +799,17 @@ export default function SpatialAROverlay({
 
         scene.add(cameraSpace);
 
+        // Objects in this group are rendered first and masked by the person.
+        const behindPersonGroup = new THREE.Group();
+        behindPersonGroup.name = "BehindPersonObjects";
+
+        // Objects in this group are rendered after the person mask.
+        const frontPersonGroup = new THREE.Group();
+        frontPersonGroup.name = "FrontPersonObjects";
+
+        cameraSpace.add(behindPersonGroup);
+        cameraSpace.add(frontPersonGroup);
+
         const camera = new THREE.Camera();
 
         configureProjection(
@@ -819,7 +830,12 @@ export default function SpatialAROverlay({
                 selectedObjectId: null,
                 hoveredObjectIds: hoveredObjectIdsRef.current,
                 grabbedObjectId: null,
-                experimentalFeatures,
+                experimentalFeatures: {
+                    enabled: false,
+                    personOcclusion: false,
+                    depthPreview: false,
+                    depthOcclusion: false,
+                },
             })
         );
 
@@ -843,7 +859,7 @@ export default function SpatialAROverlay({
 
         marker.visible = false;
 
-        cameraSpace.add(marker);
+        frontPersonGroup.add(marker);
 
         const visuals = new Map<string, ObjectVisual>();
 
@@ -861,13 +877,19 @@ export default function SpatialAROverlay({
 
                     visuals.set(object.id, visual);
 
-                    cameraSpace.add(visual.root);
-
-                    // BoxHelper uses world-space vertices.
-                    // Keep it directly under the scene.
                     if (visual.outline) {
                         scene.add(visual.outline);
                     }
+                }
+
+                // Reparent the visual whenever its person-relative layer changes.
+                const targetGroup =
+                    object.personLayer === "front"
+                        ? frontPersonGroup
+                        : behindPersonGroup;
+
+                if (visual.root.parent !== targetGroup) {
+                    targetGroup.add(visual.root);
                 }
 
                 const selected =
@@ -974,7 +996,7 @@ export default function SpatialAROverlay({
             // Remove deleted objects and release their GPU resources.
             for (const [id, visual] of visuals) {
                 if (!currentIds.has(id)) {
-                    cameraSpace.remove(visual.root);
+                    visual.root.parent?.remove(visual.root);
 
                     if (visual.outline) {
                         scene.remove(visual.outline);
@@ -983,6 +1005,37 @@ export default function SpatialAROverlay({
                     disposeVisual(visual);
                     visuals.delete(id);
                 }
+            }
+        };
+
+        const updateOutlinePass = (
+            layer: "behind" | "front"
+        ) => {
+            for (const object of objectsRef.current) {
+                const visual = visuals.get(object.id);
+
+                if (!visual?.outline) continue;
+
+                const selected =
+                    object.id === selectedObjectIdRef.current;
+
+                const hovered =
+                    hoveredObjectIdsRef.current.includes(object.id);
+
+                const grabbed =
+                    object.id === grabbedObjectIdRef.current;
+
+                const isInteractive = selected || hovered || grabbed;
+
+                const objectLayer =
+                    object.personLayer === "front"
+                        ? "front"
+                        : "behind";
+
+                visual.outline.visible =
+                    object.visible &&
+                    isInteractive &&
+                    objectLayer === layer;
             }
         };
 
@@ -1069,16 +1122,15 @@ export default function SpatialAROverlay({
 
             syncSceneObjects();
 
-            renderer.render(scene, camera);
-
             const video = videoRef.current;
 
+            // Keep the segmentation mask updated independently of the
+            // virtual-object render passes.
             if (personOcclusionEnabled && video && segmentationActive) {
                 updateSegmentationMask(video, timestamp);
             }
 
-            // Compose the virtual scene and remove pixels occupied
-            // by the segmented person.
+            // Reset the output canvas for this frame.
             outputContext.setTransform(1, 0, 0, 1, 0, 0);
 
             outputContext.clearRect(
@@ -1087,6 +1139,21 @@ export default function SpatialAROverlay({
                 outputCanvas.width,
                 outputCanvas.height
             );
+
+            const renderLayer = (
+                layer: "behind" | "front"
+            ) => {
+                behindPersonGroup.visible = layer === "behind";
+                frontPersonGroup.visible = layer === "front";
+
+                updateOutlinePass(layer);
+
+                renderer.clear();
+                renderer.render(scene, camera);
+            };
+
+            // PASS 1: OBJECTS BEHIND THE PERSON
+            renderLayer("behind");
 
             outputContext.globalCompositeOperation = "source-over";
 
@@ -1098,9 +1165,12 @@ export default function SpatialAROverlay({
                 outputCanvas.height
             );
 
-            if (personOcclusionEnabled && segmentationMaskCanvas) {
-                outputContext.globalCompositeOperation =
-                    "destination-out";
+            // Remove virtual pixels covered by the detected person.
+            if (
+                personOcclusionEnabled &&
+                segmentationMaskCanvas
+            ) {
+                outputContext.globalCompositeOperation = "destination-out";
 
                 outputContext.drawImage(
                     segmentationMaskCanvas,
@@ -1109,10 +1179,24 @@ export default function SpatialAROverlay({
                     outputCanvas.width,
                     outputCanvas.height
                 );
-
-                outputContext.globalCompositeOperation =
-                    "source-over";
             }
+
+            // PASS 2: OBJECTS IN FRONT OF THE PERSON
+            renderLayer("front");
+
+            outputContext.globalCompositeOperation = "source-over";
+
+            outputContext.drawImage(
+                canvas,
+                0,
+                0,
+                outputCanvas.width,
+                outputCanvas.height
+            );
+
+            // Restore both groups for the next frame.
+            behindPersonGroup.visible = true;
+            frontPersonGroup.visible = true;
         };
 
         animationId = requestAnimationFrame(animate);
@@ -1125,7 +1209,7 @@ export default function SpatialAROverlay({
             observer.disconnect();
 
             for (const visual of visuals.values()) {
-                cameraSpace.remove(visual.root);
+                visual.root.parent?.remove(visual.root);
 
                 if (visual.outline) {
                     scene.remove(visual.outline);
@@ -1171,6 +1255,7 @@ export default function SpatialAROverlay({
         calibrationImageWidth,
         calibrationImageHeight,
         videoRef,
+        personOcclusionEnabled,
     ]);
 
     return (

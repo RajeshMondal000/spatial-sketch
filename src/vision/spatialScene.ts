@@ -15,6 +15,8 @@ export type SpatialObjectType =
     | SpatialPrimitiveType
     | "model";
 
+export type PersonLayer = "behind" | "front";
+
 export interface SpatialSceneObject {
     id: string;
     name: string;
@@ -36,7 +38,10 @@ export interface SpatialSceneObject {
     color: string;
     visible: boolean;
 
-    // Unrotated local dimensions in metres.
+    // Controls whether a virtual object appears behind or in front
+    // of the person segmentation layer.
+    personLayer?: PersonLayer;
+
     dimensions?: {
         x: number;
         y: number;
@@ -138,6 +143,7 @@ export function createSpatialSceneObject(
         color: PRIMITIVE_COLORS[type],
         dimensions: { ...PRIMITIVE_DIMENSIONS[type] },
         visible: true,
+        personLayer: "behind",
     };
 }
 
