@@ -1,37 +1,71 @@
 
 import { useRef, useState } from "react";
 import type { RefObject } from "react";
-import { createStereoCheckerboardSvg } from "../utils/stereoCheckerboard";
 
-interface MonocularCalibrationCaptureProps {
+import { createStereoCheckerboardSvg } from "../utils/stereoCheckerboard";
+import {
+    parseMonocularCalibration,
+    type MonocularCalibration,
+} from "../vision/monocularCalibration";
+
+interface Props {
     videoRef: RefObject<HTMLVideoElement | null>;
     cameraActive: boolean;
+    cameraDeviceId: string;
+    cameraLabel: string;
+    onCalibrationComplete: (
+        calibration: MonocularCalibration,
+        fileName: string
+    ) => void;
+}
+
+function blobToDataUrl(blob: Blob): Promise<string> {
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+
+        reader.onload = () =>
+            resolve(String(reader.result));
+
+        reader.onerror = () =>
+            reject(new Error("Unable to read captured image."));
+
+        reader.readAsDataURL(blob);
+    });
+}
+
+function captureJpeg(
+    canvas: HTMLCanvasElement
+): Promise<Blob> {
+    return new Promise((resolve, reject) => {
+        canvas.toBlob(
+            (blob) => {
+                if (blob) resolve(blob);
+                else reject(new Error("Image encoding failed."));
+            },
+            "image/jpeg",
+            0.94
+        );
+    });
 }
 
 export function MonocularCalibrationCapture({
     videoRef,
     cameraActive,
-}: MonocularCalibrationCaptureProps) {
-    const [captures, setCaptures] = useState(0);
+    cameraDeviceId,
+    cameraLabel,
+    onCalibrationComplete,
+}: Props) {
+    const [images, setImages] = useState<Blob[]>([]);
     const [columns, setColumns] = useState(9);
     const [rows, setRows] = useState(6);
     const [squareSizeMm, setSquareSizeMm] = useState(22);
+
+    const [busy, setBusy] = useState(false);
     const [message, setMessage] = useState(
-        "Start the camera before capturing calibration images."
+        "Start the camera and position the checkerboard."
     );
 
     const lastCaptureAt = useRef(0);
-
-    const downloadBlob = (blob: Blob, filename: string) => {
-        const url = URL.createObjectURL(blob);
-        const anchor = document.createElement("a");
-
-        anchor.href = url;
-        anchor.download = filename;
-        anchor.click();
-
-        URL.revokeObjectURL(url);
-    };
 
     const downloadCheckerboard = () => {
         const svg = createStereoCheckerboardSvg({
@@ -40,19 +74,26 @@ export function MonocularCalibrationCapture({
             squareSizeMm,
         });
 
-        downloadBlob(
-            new Blob([svg], {
-                type: "image/svg+xml;charset=utf-8",
-            }),
-            `spatial-sketch-checkerboard-${columns}x${rows}-${squareSizeMm}mm.svg`
-        );
+        const blob = new Blob([svg], {
+            type: "image/svg+xml;charset=utf-8",
+        });
+
+        const url = URL.createObjectURL(blob);
+        const anchor = document.createElement("a");
+
+        anchor.href = url;
+        anchor.download =
+            `spatial-sketch-checkerboard-${columns}x${rows}-${squareSizeMm}mm.svg`;
+
+        anchor.click();
+        URL.revokeObjectURL(url);
 
         setMessage(
-            "Checkerboard downloaded. Print it at 100% scale without fitting or resizing."
+            "Print at 100% scale without resizing."
         );
     };
 
-    const captureFrame = () => {
+    const captureFrame = async () => {
         const video = videoRef.current;
 
         if (
@@ -64,66 +105,145 @@ export function MonocularCalibrationCapture({
             return;
         }
 
-        if (
-            video.videoWidth < 320 ||
-            video.videoHeight < 240
-        ) {
-            setMessage("Camera resolution is too low.");
+        if (images.length >= 30) {
+            setMessage("Maximum of 30 images reached.");
             return;
         }
 
-        const now = performance.now();
-
-        if (now - lastCaptureAt.current < 1000) {
-            setMessage("Wait a moment before capturing another frame.");
+        if (performance.now() - lastCaptureAt.current < 1000) {
+            setMessage("Wait one second before the next capture.");
             return;
         }
 
-        const canvas = document.createElement("canvas");
-        canvas.width = video.videoWidth;
-        canvas.height = video.videoHeight;
+        try {
+            const canvas = document.createElement("canvas");
 
-        const context = canvas.getContext("2d");
+            // Preserve the actual camera frame resolution.
+            canvas.width = video.videoWidth;
+            canvas.height = video.videoHeight;
 
-        if (!context) {
-            setMessage("Unable to create the capture canvas.");
-            return;
-        }
+            const context = canvas.getContext("2d");
 
-        // Capture the unmirrored camera frame.
-        context.drawImage(
-            video,
-            0,
-            0,
-            canvas.width,
-            canvas.height
-        );
-
-        const nextNumber = captures + 1;
-        const filename =
-            `checker_${String(nextNumber).padStart(3, "0")}.png`;
-
-        canvas.toBlob((blob) => {
-            if (!blob) {
-                setMessage("Image capture failed.");
-                return;
+            if (!context) {
+                throw new Error("Unable to create capture canvas.");
             }
 
-            downloadBlob(blob, filename);
-            setCaptures(nextNumber);
+            // Raw, unmirrored frame. No crop or resize.
+            context.drawImage(
+                video,
+                0,
+                0,
+                canvas.width,
+                canvas.height
+            );
+
+            const blob = await captureJpeg(canvas);
+
+            setImages((previous) => [
+                ...previous,
+                blob,
+            ]);
+
             lastCaptureAt.current = performance.now();
 
             setMessage(
-                `${filename} captured at ${canvas.width} × ${canvas.height}.`
+                `Captured ${images.length + 1}/30 at ` +
+                `${canvas.width} × ${canvas.height}.`
             );
-        }, "image/png");
+        } catch (error) {
+            setMessage(
+                error instanceof Error
+                    ? error.message
+                    : "Image capture failed."
+            );
+        }
     };
 
-    const resetCounter = () => {
-        setCaptures(0);
-        setMessage(
-            "Capture counter reset. Keep previous images in a separate folder."
-        );
+    const calibrateCamera = async () => {
+        if (images.length < 20) {
+            setMessage("Capture at least 20 images first.");
+            return;
+        }
+
+        setBusy(true);
+        setMessage("Preparing images for OpenCV...");
+
+        try {
+            const encodedImages = await Promise.all(
+                images.map(async (blob, index) => ({
+                    name: `checker_${String(index + 1).padStart(3, "0")}.jpg`,
+                    data: await blobToDataUrl(blob),
+                }))
+            );
+
+            setMessage(
+                "Running OpenCV camera calibration. Please wait..."
+            );
+
+            const response = await fetch(
+                "/calibration-api/calibrate",
+                {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/json",
+                    },
+                    body: JSON.stringify({
+                        images: encodedImages,
+                        columns,
+                        rows,
+                        squareSizeMm,
+                    }),
+                }
+            );
+
+            const result = await response.json();
+
+            if (!response.ok || !result.ok) {
+                throw new Error(
+                    result.error || "Calibration failed."
+                );
+            }
+
+            const parsed = parseMonocularCalibration(
+                result.calibration
+            );
+
+            const enriched: MonocularCalibration = {
+                ...parsed,
+                cameraDeviceId: cameraDeviceId || undefined,
+                cameraLabel: cameraLabel || undefined,
+                importedAt: new Date().toISOString(),
+            };
+
+            onCalibrationComplete(
+                enriched,
+                "camera_intrinsics.json"
+            );
+
+            setImages([]);
+
+            setMessage(
+                `Calibration successful! ` +
+                `${parsed.acceptedImages.length} accepted images. ` +
+                `RMS error: ${parsed.rmsReprojectionErrorPx.toFixed(4)} px. ` +
+                `Saved camera_intrinsics.json.`
+            );
+        } catch (error) {
+            setMessage(
+                error instanceof Error
+                    ? error.message
+                    : "Calibration failed."
+            );
+        } finally {
+            setBusy(false);
+        }
+    };
+
+    const resetCaptures = () => {
+        if (busy) return;
+
+        setImages([]);
+        setMessage("Captured images cleared.");
     };
 
     return (
@@ -137,13 +257,14 @@ export function MonocularCalibrationCapture({
                     <h3>Checkerboard Camera Calibration</h3>
 
                     <p>
-                        Capture multiple views of a printed checkerboard
-                        using the active laptop camera.
+                        Capture 20–30 images and automatically
+                        calculate the camera intrinsics.
                     </p>
                 </div>
 
-                <span className={`detection-pill ${captures >= 15 ? "active" : ""}`}>
-                    {captures} CAPTURED
+                <span className={`detection-pill ${images.length >= 20 ? "active" : ""
+                    }`}>
+                    {images.length}/30 CAPTURED
                 </span>
             </div>
 
@@ -154,6 +275,7 @@ export function MonocularCalibrationCapture({
                     min={3}
                     max={20}
                     value={columns}
+                    disabled={busy || images.length > 0}
                     onChange={(event) =>
                         setColumns(Number(event.target.value))
                     }
@@ -167,6 +289,7 @@ export function MonocularCalibrationCapture({
                     min={3}
                     max={20}
                     value={rows}
+                    disabled={busy || images.length > 0}
                     onChange={(event) =>
                         setRows(Number(event.target.value))
                     }
@@ -181,6 +304,7 @@ export function MonocularCalibrationCapture({
                     max={100}
                     step={0.5}
                     value={squareSizeMm}
+                    disabled={busy || images.length > 0}
                     onChange={(event) =>
                         setSquareSizeMm(Number(event.target.value))
                     }
@@ -190,9 +314,9 @@ export function MonocularCalibrationCapture({
             <div className="technical-note">
                 <strong>Print configuration</strong>
                 <p>
-                    Use {columns} × {rows} inner corners, with
-                    {` ${squareSizeMm} mm `} squares. Print at 100% scale.
-                    Measure the printed squares with a ruler.
+                    {columns} × {rows} inner corners,
+                    {` ${squareSizeMm} mm `} squares.
+                    Print at 100% scale.
                 </p>
             </div>
 
@@ -201,11 +325,7 @@ export function MonocularCalibrationCapture({
                     type="button"
                     className="secondary-button"
                     onClick={downloadCheckerboard}
-                    disabled={
-                        columns < 3 ||
-                        rows < 3 ||
-                        squareSizeMm <= 0
-                    }
+                    disabled={busy}
                 >
                     Download checkerboard
                 </button>
@@ -213,31 +333,64 @@ export function MonocularCalibrationCapture({
                 <button
                     type="button"
                     className="primary-button"
-                    onClick={captureFrame}
-                    disabled={!cameraActive}
+                    onClick={() => void captureFrame()}
+                    disabled={
+                        !cameraActive ||
+                        busy ||
+                        images.length >= 30
+                    }
                 >
-                    Capture checkerboard image
+                    Capture image ({images.length}/30)
                 </button>
 
                 <button
                     type="button"
                     className="secondary-button"
-                    onClick={resetCounter}
+                    onClick={resetCaptures}
+                    disabled={busy || images.length === 0}
                 >
-                    Reset counter
+                    Clear images
                 </button>
             </div>
 
             <div className="calibration-result">
-                <div>
-                    <span className="eyebrow">CAPTURE STATUS</span>
-                    <p>{message}</p>
-                    <p>
-                        Recommended: 20–30 images with different
-                        board positions and orientations.
-                    </p>
+                <span className="eyebrow">
+                    CALIBRATION PROGRESS
+                </span>
+
+                <div className="metrics-grid">
+                    <div>
+                        <strong className="metric-value">
+                            {images.length}
+                        </strong>
+                        <small>Captured</small>
+                    </div>
+
+                    <div>
+                        <strong className="metric-value">
+                            {images.length >= 20 ? "READY" : "WAITING"}
+                        </strong>
+                        <small>Calibration status</small>
+                    </div>
                 </div>
+
+                <p>{message}</p>
             </div>
+
+            <button
+                type="button"
+                className="primary-button"
+                onClick={() => void calibrateCamera()}
+                disabled={busy || images.length < 20}
+                style={{
+                    width: "100%",
+                    marginTop: 12,
+                }}
+            >
+                {busy
+                    ? "Calibrating camera..."
+                    : "Calibrate Camera"}
+            </button>
         </section>
     );
 }

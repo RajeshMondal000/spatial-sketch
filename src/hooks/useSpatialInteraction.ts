@@ -317,19 +317,6 @@ export function useSpatialInteraction({ focalLengthPxRef, gestureDepthModeRef, h
     ): boolean => {
       const gesture = twoHandGestureRef.current;
 
-      const interpolateAngleDegrees = (
-        current: number,
-        target: number,
-        alpha: number
-      ) => {
-        const difference =
-          THREE.MathUtils.euclideanModulo(
-            target - current + 180,
-            360
-          ) - 180;
-
-        return current + alpha * difference;
-      };
 
       const reportStatus = (message: string) => {
         if (twoHandStatusRef.current !== message) {
@@ -978,7 +965,49 @@ export function useSpatialInteraction({ focalLengthPxRef, gestureDepthModeRef, h
       const positionAlpha = getSmoothingAlpha(0.055);
       const scaleAlpha = getSmoothingAlpha(0.10);
       const rotationAlpha = getSmoothingAlpha(0.09);
-      const horizontalRotationAlpha = getSmoothingAlpha(0.12);
+
+
+      // Interpolate complete 3D orientation instead of
+      // independently interpolating Euler X/Y/Z angles.
+
+      const currentRotationQuaternion =
+        new THREE.Quaternion().setFromEuler(
+          new THREE.Euler(
+            THREE.MathUtils.degToRad(selectedObject.rotation.x),
+            THREE.MathUtils.degToRad(selectedObject.rotation.y),
+            THREE.MathUtils.degToRad(selectedObject.rotation.z),
+            "XYZ"
+          )
+        );
+
+      const targetRotationQuaternion =
+        new THREE.Quaternion().setFromEuler(
+          new THREE.Euler(
+            THREE.MathUtils.degToRad(rotationTarget.x),
+            THREE.MathUtils.degToRad(rotationTarget.y),
+            THREE.MathUtils.degToRad(rotationTarget.z),
+            "XYZ"
+          )
+        );
+
+      // Shortest-path quaternion interpolation.
+      currentRotationQuaternion.slerp(
+        targetRotationQuaternion,
+        rotationAlpha
+      );
+
+      const smoothedEuler = new THREE.Euler()
+        .setFromQuaternion(
+          currentRotationQuaternion,
+          "XYZ"
+        );
+
+      const smoothedRotation = {
+        x: THREE.MathUtils.radToDeg(smoothedEuler.x),
+        y: THREE.MathUtils.radToDeg(smoothedEuler.y),
+        z: THREE.MathUtils.radToDeg(smoothedEuler.z),
+      };
+
 
       const updatedObjects = sceneObjectsRef.current.map(
         (object) => {
@@ -1008,25 +1037,7 @@ export function useSpatialInteraction({ focalLengthPxRef, gestureDepthModeRef, h
               scaleAlpha *
               (targetScale - object.scale),
 
-            rotation: {
-              x: interpolateAngleDegrees(
-                object.rotation.x,
-                rotationTarget.x,
-                rotationAlpha
-              ),
-
-              y: interpolateAngleDegrees(
-                object.rotation.y,
-                rotationTarget.y,
-                horizontalRotationAlpha
-              ),
-
-              z: interpolateAngleDegrees(
-                object.rotation.z,
-                rotationTarget.z,
-                rotationAlpha
-              ),
-            },
+            rotation: smoothedRotation,
           };
         }
       );

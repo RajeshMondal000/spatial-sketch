@@ -351,13 +351,84 @@ class OneEuroScalar {
     }
 }
 
+
 /**
- * Independently filters the X, Y and Z camera-space coordinates.
+ * Independently stabilizes palm-derived depth for each hand.
+ * Uses a seven-sample median, bounded depth changes and
+ * confidence-dependent smoothing.
  */
 export class OneEuroFilter3D {
-    private readonly xFilter = new OneEuroScalar();
-    private readonly yFilter = new OneEuroScalar();
-    private readonly zFilter = new OneEuroScalar();
+    private readonly xFilter = new OneEuroScalar(1.35, 0.18);
+    private readonly yFilter = new OneEuroScalar(1.35, 0.18);
+
+    // Stronger smoothing on Z to reduce depth oscillation.
+    private readonly zFilter = new OneEuroScalar(0.90, 0.12);
+
+    private depthSamples: number[] = [];
+    private filteredDepthCm: number | null = null;
+
+    filterDepth(
+        rawDepthCm: number,
+        confidence: number
+    ): number | null {
+        if (
+            !Number.isFinite(rawDepthCm) ||
+            rawDepthCm <= 0 ||
+            !Number.isFinite(confidence) ||
+            confidence < 0.45
+        ) {
+            return this.filteredDepthCm;
+        }
+
+        this.depthSamples.push(rawDepthCm);
+
+        if (this.depthSamples.length > 7) {
+            this.depthSamples.shift();
+        }
+
+        // Wait for a few valid readings before accepting depth.
+        if (this.depthSamples.length < 3) {
+            return this.filteredDepthCm;
+        }
+
+        const sorted = [...this.depthSamples].sort(
+            (a, b) => a - b
+        );
+
+        const middle = Math.floor(sorted.length / 2);
+
+        const stableDepth =
+            sorted.length % 2 === 0
+                ? (sorted[middle - 1] + sorted[middle]) / 2
+                : sorted[middle];
+
+        if (this.filteredDepthCm === null) {
+            this.filteredDepthCm = stableDepth;
+            return stableDepth;
+        }
+
+        // Limit sudden depth changes.
+        const maxStepCm = 3.0;
+
+        const boundedDepth =
+            this.filteredDepthCm +
+            Math.max(
+                -maxStepCm,
+                Math.min(
+                    maxStepCm,
+                    stableDepth - this.filteredDepthCm
+                )
+            );
+
+        // Better confidence permits faster tracking.
+        const alpha =
+            0.12 + 0.18 * Math.min(1, confidence);
+
+        this.filteredDepthCm +=
+            alpha * (boundedDepth - this.filteredDepthCm);
+
+        return this.filteredDepthCm;
+    }
 
     update(
         point: SpatialPoint,
@@ -374,5 +445,8 @@ export class OneEuroFilter3D {
         this.xFilter.reset();
         this.yFilter.reset();
         this.zFilter.reset();
+
+        this.depthSamples = [];
+        this.filteredDepthCm = null;
     }
 }

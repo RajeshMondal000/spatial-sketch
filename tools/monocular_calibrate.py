@@ -1,4 +1,3 @@
-
 import argparse
 import json
 from pathlib import Path
@@ -186,14 +185,21 @@ def main():
     object_template[:, :2] = (
         np.mgrid[0:args.columns, 0:args.rows]
         .T.reshape(-1, 2)
-        * args.square_mm
+        - args.square_mm
     )
 
     accepted = []
     rejected = []
     image_size = None
 
-    for path in sorted(folder.glob("checker_*.png")):
+    for path in sorted(folder.glob("checker_*")):
+        if path.suffix.lower() not in {
+            ".png",
+            ".jpg",
+            ".jpeg",
+        }:
+            continue
+
         image = cv2.imread(str(path))
 
         if image is None:

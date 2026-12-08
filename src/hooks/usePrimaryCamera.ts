@@ -541,7 +541,8 @@ export function usePrimaryCamera({
                 horizontalFovDeg,
                 handSpatialFiltersRef.current[index],
                 now,
-                activeIntrinsics
+                activeIntrinsics,
+                detectedWorldHands[index]
               )
             );
 

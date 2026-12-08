@@ -9,6 +9,7 @@ import {
 import {
   OneEuroFilter3D,
   projectToCameraSpace,
+  estimateFingertipDepthCm,
   type SpatialPoint,
 } from "../vision/spatialMapping";
 import type { CameraIntrinsics } from "../vision/cameraGeometry";
@@ -152,6 +153,7 @@ export function drawHand(
 }
 
 
+
 export function estimateTrackedHandPoint(
   hand: NormalizedLandmark[],
   imageWidth: number,
@@ -161,7 +163,8 @@ export function estimateTrackedHandPoint(
   horizontalFovDeg: number,
   filter: OneEuroFilter3D,
   timestamp: number,
-  cameraIntrinsics?: CameraIntrinsics | null
+  cameraIntrinsics?: CameraIntrinsics | null,
+  worldLandmarks?: WorldHandLandmark[] | null
 ): SpatialPoint | null {
   if (!calibration || hand.length < 21) {
     return null;
@@ -172,6 +175,7 @@ export function estimateTrackedHandPoint(
     imageWidth,
     imageHeight
   );
+
   const palmLength = getPalmLengthPx(
     hand,
     imageWidth,
@@ -182,36 +186,87 @@ export function estimateTrackedHandPoint(
     return null;
   }
 
-  const depthCm = estimateDepthCm(
+  const rawDepthCm = estimateDepthCm(
     palmWidth,
     calibration,
     palmLength
   );
+
   const poseConfidence = estimatePalmPoseConfidence(
     palmWidth,
     palmLength,
     calibration
   );
 
-  if (depthCm === null || poseConfidence < 0.45) {
+  if (
+    rawDepthCm === null ||
+    poseConfidence < 0.45
+  ) {
     return null;
   }
 
+  // Each hand has its own seven-sample depth history.
+  const stablePalmDepth = filter.filterDepth(
+    rawDepthCm,
+    poseConfidence
+  );
+
+  if (stablePalmDepth === null) {
+    return null;
+  }
+
+  let fingertipDepth = stablePalmDepth;
+
+  // Correct palm depth using the index fingertip's
+  // displacement relative to the palm.
+  if (
+    poseConfidence >= 0.60 &&
+    worldLandmarks
+  ) {
+    const tipEstimate = estimateFingertipDepthCm(
+      stablePalmDepth,
+      worldLandmarks
+    );
+
+    if (tipEstimate) {
+      const correction = Math.max(
+        -6,
+        Math.min(
+          6,
+          tipEstimate.offsetCm * 0.65
+        )
+      );
+
+      fingertipDepth = Math.max(
+        10,
+        stablePalmDepth + correction
+      );
+    }
+  }
+
   const tip = hand[8];
+
   const candidate = projectToCameraSpace({
     normalizedX: tip.x,
     normalizedY: tip.y,
-    depthCm,
+
+    depthCm: fingertipDepth,
+
     imageWidth,
     imageHeight,
+
     focalLengthPx,
     horizontalFovDeg,
+
     mirrorX: true,
     cameraIntrinsics,
   });
 
-  return candidate ? filter.update(candidate, timestamp) : null;
+  return candidate
+    ? filter.update(candidate, timestamp)
+    : null;
 }
+
 
 
 /**

@@ -1435,18 +1435,18 @@ function App() {
           }}
         >
           <div style={{
-    height: 54,
-    minHeight: 54,
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "space-between",
-    padding: "0 16px",
+            height: 54,
+            minHeight: 54,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            padding: "0 16px",
 
-    background: "transparent",
-    borderBottom: "1px solid rgba(148, 163, 184, 0.22)",
+            background: "transparent",
+            borderBottom: "1px solid rgba(148, 163, 184, 0.22)",
 
-    backdropFilter: "none",
-}}>
+            backdropFilter: "none",
+          }}>
             <div>
               <div style={{ fontSize: 13, fontWeight: 800, color: "#f8fafc", textShadow: "0 1px 2px rgba(0, 0, 0, 0.9)" }}>Studio Settings</div>
               <div style={{ color: "#dbeafe", fontSize: 10, marginTop: 3, textShadow: "0 1px 2px rgba(0, 0, 0, 0.9)" }}>Cameras · Calibration · Tracking</div>
@@ -1779,6 +1779,9 @@ function App() {
             <MonocularCalibrationCapture
               videoRef={videoRef}
               cameraActive={status === "running"}
+              cameraDeviceId={primaryActiveDeviceId}
+              cameraLabel={primaryCameraLabel}
+              onCalibrationComplete={handleMonocularCalibrationImport}
             />
 
             <MonocularCalibrationManager
