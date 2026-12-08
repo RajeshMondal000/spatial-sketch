@@ -25,17 +25,146 @@ interface ExperimentalDepthPreviewProps {
     enabled: boolean;
 }
 
+interface DepthMetrics {
+    variation: number;
+    spatialDetail: number;
+    frameConsistency: number | null;
+    quality: "Low variation" | "Moderate variation" | "Strong variation";
+}
+
+// Normalize depth values using the 5th and 95th percentiles.
+function normalizeDepthMap(
+    data: Uint8Array,
+    width: number,
+    height: number,
+    channels: number
+): Float32Array {
+    const pixelCount = width * height;
+    const values = new Uint8Array(pixelCount);
+
+    for (let i = 0; i < pixelCount; i++) {
+        values[i] = data[i * channels];
+    }
+
+    const sorted = Array.from(values).sort((a, b) => a - b);
+
+    const low = sorted[Math.floor(pixelCount * 0.05)] ?? 0;
+    const high = sorted[Math.floor(pixelCount * 0.95)] ?? 255;
+    const range = Math.max(high - low, 1);
+
+    const normalized = new Float32Array(pixelCount);
+
+    for (let i = 0; i < pixelCount; i++) {
+        normalized[i] = Math.max(
+            0,
+            Math.min(1, (values[i] - low) / range)
+        );
+    }
+
+    return normalized;
+}
+
+// Calculate basic image-space depth characteristics.
+function calculateDepthMetrics(
+    current: Float32Array,
+    previous: Float32Array | null,
+    width: number,
+    height: number
+): DepthMetrics {
+    const count = current.length;
+
+    let sum = 0;
+
+    for (let i = 0; i < count; i++) {
+        sum += current[i];
+    }
+
+    const mean = sum / count;
+
+    let variance = 0;
+
+    for (let i = 0; i < count; i++) {
+        const difference = current[i] - mean;
+        variance += difference * difference;
+    }
+
+    const standardDeviation = Math.sqrt(variance / count);
+    const variation = Math.min(100, standardDeviation * 250);
+
+    let gradientSum = 0;
+    let gradientCount = 0;
+
+    for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+            const index = y * width + x;
+
+            if (x + 1 < width) {
+                gradientSum += Math.abs(
+                    current[index] - current[index + 1]
+                );
+                gradientCount++;
+            }
+
+            if (y + 1 < height) {
+                gradientSum += Math.abs(
+                    current[index] - current[index + width]
+                );
+                gradientCount++;
+            }
+        }
+    }
+
+    const averageGradient =
+        gradientCount > 0 ? gradientSum / gradientCount : 0;
+
+    const spatialDetail = Math.min(
+        100,
+        averageGradient * 500
+    );
+
+    let frameConsistency: number | null = null;
+
+    if (previous && previous.length === current.length) {
+        let differenceSum = 0;
+
+        for (let i = 0; i < count; i++) {
+            differenceSum += Math.abs(current[i] - previous[i]);
+        }
+
+        const averageDifference = differenceSum / count;
+
+        frameConsistency = Math.max(
+            0,
+            Math.min(100, (1 - averageDifference) * 100)
+        );
+    }
+
+    let quality: DepthMetrics["quality"] = "Low variation";
+
+    if (variation >= 18) {
+        quality = "Strong variation";
+    } else if (variation >= 8) {
+        quality = "Moderate variation";
+    }
+
+    return {
+        variation,
+        spatialDetail,
+        frameConsistency,
+        quality,
+    };
+}
+
 export function ExperimentalDepthPreview({
     videoRef,
     enabled,
 }: ExperimentalDepthPreviewProps) {
     const previewRef = useRef<HTMLCanvasElement>(null);
-    const inputRef = useRef<HTMLCanvasElement | null>(null);
 
     const [status, setStatus] = useState<DepthStatus>("disabled");
     const [backend, setBackend] = useState("Not initialized");
     const [latency, setLatency] = useState<number | null>(null);
-    const [inferenceFps, setInferenceFps] = useState(0);
+    const [metrics, setMetrics] = useState<DepthMetrics | null>(null);
     const [error, setError] = useState("");
 
     useEffect(() => {
@@ -43,7 +172,7 @@ export function ExperimentalDepthPreview({
             setStatus("disabled");
             setBackend("Not initialized");
             setLatency(null);
-            setInferenceFps(0);
+            setMetrics(null);
             setError("");
             return;
         }
@@ -55,14 +184,20 @@ export function ExperimentalDepthPreview({
         let lastVideoTime = -1;
         let inFlight = false;
 
+        let previousRawDepth: Float32Array | null = null;
+        let smoothedDepth: Float32Array | null = null;
+
+        let previousWidth = 0;
+        let previousHeight = 0;
+
         const inputCanvas = document.createElement("canvas");
         inputCanvas.width = 320;
         inputCanvas.height = 240;
-        inputRef.current = inputCanvas;
 
-        const inputContext = inputCanvas.getContext("2d", {
-            willReadFrequently: false,
-        });
+        const inputContext = inputCanvas.getContext("2d");
+
+        // Higher alpha responds faster; lower alpha produces more smoothing.
+        const smoothingAlpha = 0.45;
 
         const initialize = async () => {
             setStatus("loading");
@@ -93,7 +228,7 @@ export function ExperimentalDepthPreview({
                         loadedBackend = "webgpu";
                     } catch (gpuError) {
                         console.warn(
-                            "[SpatialSketch] WebGPU depth initialization failed. Falling back to WASM.",
+                            "[SpatialSketch] WebGPU initialization failed. Falling back to WASM.",
                             gpuError
                         );
                     }
@@ -107,9 +242,7 @@ export function ExperimentalDepthPreview({
                 if (!active) return;
 
                 setBackend(
-                    loadedBackend === "webgpu"
-                        ? "WebGPU"
-                        : "WASM · CPU"
+                    loadedBackend === "webgpu" ? "WebGPU" : "WASM · CPU"
                 );
 
                 setStatus("ready");
@@ -123,19 +256,14 @@ export function ExperimentalDepthPreview({
                 setStatus("error");
 
                 console.error(
-                    "[SpatialSketch] Depth estimation initialization failed:",
+                    "[SpatialSketch] Depth initialization failed:",
                     cause
                 );
             }
         };
 
         const processFrame = async (timestamp: number) => {
-            if (
-                !active ||
-                !estimator ||
-                !inputContext ||
-                inFlight
-            ) {
+            if (!active || !estimator || !inputContext || inFlight) {
                 return;
             }
 
@@ -159,12 +287,12 @@ export function ExperimentalDepthPreview({
             const startedAt = performance.now();
 
             try {
-                const aspectRatio = video.videoWidth / video.videoHeight;
-
                 const inputWidth = 320;
                 const inputHeight = Math.max(
                     1,
-                    Math.round(inputWidth / aspectRatio)
+                    Math.round(
+                        inputWidth * video.videoHeight / video.videoWidth
+                    )
                 );
 
                 if (
@@ -189,22 +317,71 @@ export function ExperimentalDepthPreview({
 
                 const { data, width, height, channels } = result.depth;
 
+                if (
+                    !data ||
+                    width <= 0 ||
+                    height <= 0 ||
+                    channels <= 0 ||
+                    data.length < width * height * channels
+                ) {
+                    throw new Error("The depth model returned an invalid depth map.");
+                }
+
+                const currentDepth = normalizeDepthMap(
+                    data,
+                    width,
+                    height,
+                    channels
+                );
+
+                // Reset temporal history if the output resolution changes.
+                if (
+                    width !== previousWidth ||
+                    height !== previousHeight ||
+                    !smoothedDepth
+                ) {
+                    smoothedDepth = new Float32Array(currentDepth);
+                    previousRawDepth = null;
+                    previousWidth = width;
+                    previousHeight = height;
+                } else {
+                    // Exponential moving average across consecutive depth maps.
+                    for (let i = 0; i < currentDepth.length; i++) {
+                        smoothedDepth[i] =
+                            smoothingAlpha * currentDepth[i] +
+                            (1 - smoothingAlpha) * smoothedDepth[i];
+                    }
+                }
+
+                const depthMetrics = calculateDepthMetrics(
+                    currentDepth,
+                    previousRawDepth,
+                    width,
+                    height
+                );
+
+                previousRawDepth = new Float32Array(currentDepth);
+
                 const preview = previewRef.current;
                 const previewContext = preview?.getContext("2d");
 
                 if (!preview || !previewContext) return;
 
-                preview.width = width;
-                preview.height = height;
+                if (
+                    preview.width !== width ||
+                    preview.height !== height
+                ) {
+                    preview.width = width;
+                    preview.height = height;
+                }
 
                 const imageData = previewContext.createImageData(
                     width,
                     height
                 );
 
-                for (let i = 0; i < width * height; i++) {
-                    const value = data[i * channels];
-
+                for (let i = 0; i < smoothedDepth.length; i++) {
+                    const value = Math.round(smoothedDepth[i] * 255);
                     const pixel = i * 4;
 
                     imageData.data[pixel] = value;
@@ -215,12 +392,11 @@ export function ExperimentalDepthPreview({
 
                 previewContext.putImageData(imageData, 0, 0);
 
-                const elapsed = performance.now() - startedAt;
-
-                setLatency(Math.round(elapsed));
-                setInferenceFps(
-                    Number((1000 / Math.max(elapsed, 1)).toFixed(1))
+                setLatency(
+                    Math.round(performance.now() - startedAt)
                 );
+
+                setMetrics(depthMetrics);
                 setStatus("processing");
             } catch (cause) {
                 if (active) {
@@ -231,9 +407,7 @@ export function ExperimentalDepthPreview({
 
                     setStatus("error");
                     setError(
-                        cause instanceof Error
-                            ? cause.message
-                            : String(cause)
+                        cause instanceof Error ? cause.message : String(cause)
                     );
                 }
             } finally {
@@ -245,7 +419,6 @@ export function ExperimentalDepthPreview({
             if (!active) return;
 
             animationId = requestAnimationFrame(loop);
-
             void processFrame(timestamp);
         };
 
@@ -258,8 +431,10 @@ export function ExperimentalDepthPreview({
         return () => {
             active = false;
             cancelAnimationFrame(animationId);
+
             estimator = null;
-            inputRef.current = null;
+            smoothedDepth = null;
+            previousRawDepth = null;
         };
     }, [enabled, videoRef]);
 
@@ -345,7 +520,7 @@ export function ExperimentalDepthPreview({
             >
                 <div>
                     <small style={{ color: "#8498b2", fontSize: 9 }}>
-                        Inference backend
+                        Backend
                     </small>
                     <strong style={{ display: "block", fontSize: 11 }}>
                         {backend}
@@ -363,26 +538,51 @@ export function ExperimentalDepthPreview({
 
                 <div>
                     <small style={{ color: "#8498b2", fontSize: 9 }}>
-                        Estimated inference rate
+                        Depth variation
                     </small>
                     <strong style={{ display: "block", fontSize: 11 }}>
-                        {inferenceFps > 0 ? `${inferenceFps} FPS` : "—"}
+                        {metrics
+                            ? `${metrics.variation.toFixed(1)} / 100`
+                            : "—"}
                     </strong>
                 </div>
 
                 <div>
                     <small style={{ color: "#8498b2", fontSize: 9 }}>
-                        Input resolution
+                        Spatial detail
                     </small>
                     <strong style={{ display: "block", fontSize: 11 }}>
-                        320 px wide
+                        {metrics
+                            ? `${metrics.spatialDetail.toFixed(1)} / 100`
+                            : "—"}
+                    </strong>
+                </div>
+
+                <div>
+                    <small style={{ color: "#8498b2", fontSize: 9 }}>
+                        Frame consistency
+                    </small>
+                    <strong style={{ display: "block", fontSize: 11 }}>
+                        {metrics?.frameConsistency !== null &&
+                            metrics?.frameConsistency !== undefined
+                            ? `${metrics.frameConsistency.toFixed(1)}%`
+                            : "—"}
+                    </strong>
+                </div>
+
+                <div>
+                    <small style={{ color: "#8498b2", fontSize: 9 }}>
+                        Depth-map assessment
+                    </small>
+                    <strong style={{ display: "block", fontSize: 11 }}>
+                        {metrics?.quality ?? "—"}
                     </strong>
                 </div>
             </div>
 
             {status === "loading" && (
                 <p style={{ color: "#fbbf24", fontSize: 9, lineHeight: 1.6 }}>
-                    Downloading and initializing the depth model. The first
+                    Downloading and initializing the depth model. Initial
                     initialization may take some time.
                 </p>
             )}
@@ -408,9 +608,10 @@ export function ExperimentalDepthPreview({
                     marginBottom: 0,
                 }}
             >
-                Grayscale visualization: brighter and darker regions represent
-                relative depth estimates, not physical distances. This preview
-                does not affect virtual object rendering.
+                Temporal smoothing reduces flickering between estimates.
+                Variation, spatial detail, and frame consistency are
+                image-space diagnostics, not measures of physical depth
+                accuracy. This preview does not affect virtual object rendering.
             </p>
         </div>
     );
