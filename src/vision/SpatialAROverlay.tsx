@@ -19,6 +19,10 @@ import type {
     DepthFrame,
     PersonDepthEstimate,
 } from "./depthEstimation";
+import {
+    scaleCameraIntrinsics,
+    type CameraIntrinsics,
+} from "./cameraGeometry";
 interface SpatialAROverlayProps {
     videoRef: RefObject<HTMLVideoElement | null>;
 
@@ -180,7 +184,7 @@ const DISTORTION_FRAGMENT_SHADER = `
 
 function getIntrinsics(
     props: SpatialAROverlayProps
-) {
+): CameraIntrinsics {
     const fallbackFx =
         props.focalLengthPx ??
         props.imageWidth /
@@ -205,17 +209,20 @@ function getIntrinsics(
     const referenceHeight =
         props.calibrationImageHeight ?? props.imageHeight;
 
-    const sx = props.imageWidth / referenceWidth;
-    const sy = props.imageHeight / referenceHeight;
-
-    return {
-        fx: matrix[0][0] * sx,
-        fy: matrix[1][1] * sy,
-        skew: (matrix[0][1] ?? 0) * sx,
-        cx: matrix[0][2] * sx,
-        cy: matrix[1][2] * sy,
-        distortion: props.cameraDistortion ?? [0, 0, 0, 0, 0],
-    };
+    return scaleCameraIntrinsics(
+        {
+            fx: matrix[0][0],
+            fy: matrix[1][1],
+            skew: matrix[0][1] ?? 0,
+            cx: matrix[0][2],
+            cy: matrix[1][2],
+            distortion: props.cameraDistortion ?? [0, 0, 0, 0, 0],
+        },
+        referenceWidth,
+        referenceHeight,
+        props.imageWidth,
+        props.imageHeight
+    );
 }
 
 function configureProjection(
@@ -227,7 +234,7 @@ function configureProjection(
     const near = 0.02;
     const far = 10;
 
-    const { fx, fy, skew, cx, cy } = intrinsics;
+    const { fx, fy, skew = 0, cx, cy } = intrinsics;
 
     camera.matrixAutoUpdate = false;
     camera.matrix.identity();
@@ -902,7 +909,7 @@ export default function SpatialAROverlay({
             },
         });
 
-        const coefficients = cameraIntrinsics.distortion;
+        const coefficients = cameraIntrinsics.distortion ?? [];
 
         const hasDistortion = coefficients.some(
             (value) => Number.isFinite(value) && Math.abs(value) > 1e-8
@@ -916,7 +923,7 @@ export default function SpatialAROverlay({
         );
 
         distortionMaterial.uniforms.uSkew.value =
-            cameraIntrinsics.skew;
+            cameraIntrinsics.skew ?? 0;
 
 
         const updateDistortionIntrinsics = () => {
@@ -931,7 +938,7 @@ export default function SpatialAROverlay({
             );
 
             distortionMaterial.uniforms.uSkew.value =
-                cameraIntrinsics.skew * scaleX;
+                (cameraIntrinsics.skew ?? 0) * scaleX;
 
             distortionMaterial.uniforms.uResolution.value.set(
                 outputCanvas.width,

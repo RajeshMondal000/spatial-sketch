@@ -9,6 +9,44 @@ export interface CameraIntrinsics {
 }
 
 /**
+ * Scale camera intrinsics from calibration resolution
+ * to the active camera resolution.
+ *
+ * Distortion coefficients remain unchanged because
+ * they are dimensionless.
+ */
+export function scaleCameraIntrinsics(
+    intrinsics: CameraIntrinsics,
+    sourceWidth: number,
+    sourceHeight: number,
+    targetWidth: number,
+    targetHeight: number
+): CameraIntrinsics {
+    if (
+        sourceWidth <= 0 ||
+        sourceHeight <= 0 ||
+        targetWidth <= 0 ||
+        targetHeight <= 0
+    ) {
+        throw new Error("Invalid camera resolution.");
+    }
+
+    const sx = targetWidth / sourceWidth;
+    const sy = targetHeight / sourceHeight;
+
+    return {
+        fx: intrinsics.fx * sx,
+        fy: intrinsics.fy * sy,
+        cx: intrinsics.cx * sx,
+        cy: intrinsics.cy * sy,
+        skew: (intrinsics.skew ?? 0) * sx,
+        distortion: intrinsics.distortion
+            ? [...intrinsics.distortion]
+            : undefined,
+    };
+}
+
+/**
  * Converts a distorted image pixel into an undistorted pixel.
  * Uses iterative inversion of the OpenCV Brown-Conrady model.
  */

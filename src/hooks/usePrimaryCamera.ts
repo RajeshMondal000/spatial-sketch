@@ -15,7 +15,11 @@ import type { SpatialHandPosition } from "../vision/SpatialPreview";
 import type { TwoHandGestureState } from "./useSpatialInteraction";
 
 import type { MonocularCalibration } from "../vision/monocularCalibration";
-import type { CameraIntrinsics } from "../vision/cameraGeometry";
+
+import {
+  scaleCameraIntrinsics,
+  type CameraIntrinsics,
+} from "../vision/cameraGeometry";
 
 type PrimaryCameraOptions = {
   backgroundPixelsRef: MutableRefObject<Uint8ClampedArray | null>;
@@ -337,13 +341,17 @@ export function usePrimaryCamera({ backgroundPixelsRef, calculateBackgroundDiffe
               video.videoWidth / video.videoHeight
             ) < 0.015;
 
-          const activeIntrinsics: CameraIntrinsics | null =
-            stereoCalibrationRef.current
+          const stereo = stereoCalibrationRef.current;
+
+          const rawIntrinsics: CameraIntrinsics | null =
+            stereo
               ? {
-                fx: stereoCalibrationRef.current.camera1.matrix[0][0],
-                fy: stereoCalibrationRef.current.camera1.matrix[1][1],
-                cx: stereoCalibrationRef.current.camera1.matrix[0][2],
-                cy: stereoCalibrationRef.current.camera1.matrix[1][2],
+                fx: stereo.camera1.matrix[0][0],
+                fy: stereo.camera1.matrix[1][1],
+                cx: stereo.camera1.matrix[0][2],
+                cy: stereo.camera1.matrix[1][2],
+                skew: stereo.camera1.matrix[0][1] ?? 0,
+                distortion: stereo.camera1.distortion,
               }
               : monocularMatches
                 ? {
@@ -351,12 +359,36 @@ export function usePrimaryCamera({ backgroundPixelsRef, calculateBackgroundDiffe
                   fy: monocular.focalLengthPx.fy,
                   cx: monocular.principalPointPx.cx,
                   cy: monocular.principalPointPx.cy,
+                  skew: monocular.cameraMatrix[0][1] ?? 0,
                   distortion: monocular.distortionCoefficients,
                 }
                 : null;
 
+          const calibrationWidth =
+            stereo?.imageWidth ??
+            (monocularMatches
+              ? monocular.imageWidth
+              : video.videoWidth);
+
+          const calibrationHeight =
+            stereo?.imageHeight ??
+            (monocularMatches
+              ? monocular.imageHeight
+              : video.videoHeight);
+
+          const activeIntrinsics: CameraIntrinsics | null =
+            rawIntrinsics
+              ? scaleCameraIntrinsics(
+                rawIntrinsics,
+                calibrationWidth,
+                calibrationHeight,
+                video.videoWidth,
+                video.videoHeight
+              )
+              : null;
+
           const cameraMatrix =
-            stereoCalibrationRef.current?.camera1.matrix ?? null;
+            stereo?.camera1.matrix ?? null;
 
           const handHoverTargets: [string | null, string | null] = [
             null,
