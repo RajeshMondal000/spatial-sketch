@@ -353,6 +353,96 @@ function syncPreviewHandMarkers(
     }
 }
 
+function createPersonReference() {
+    const person = new THREE.Group();
+    person.name = "PersonReference";
+
+    const bodyMaterial = new THREE.MeshStandardMaterial({
+        color: 0x38bdf8,
+        roughness: 0.7,
+        metalness: 0.05,
+        transparent: true,
+        opacity: 0.82,
+    });
+
+    const jointMaterial = new THREE.MeshStandardMaterial({
+        color: 0x7dd3fc,
+        roughness: 0.55,
+    });
+
+    const torso = new THREE.Mesh(
+        new THREE.CapsuleGeometry(0.105, 0.28, 5, 12),
+        bodyMaterial
+    );
+    torso.position.y = 0.38;
+    person.add(torso);
+
+    const head = new THREE.Mesh(
+        new THREE.SphereGeometry(0.085, 20, 16),
+        jointMaterial
+    );
+    head.position.y = 0.68;
+    person.add(head);
+
+    const makeLimb = (
+        start: THREE.Vector3,
+        end: THREE.Vector3,
+        radius: number
+    ) => {
+        const direction = new THREE.Vector3().subVectors(end, start);
+        const length = direction.length();
+
+        const limb = new THREE.Mesh(
+            new THREE.CylinderGeometry(radius, radius, length, 12),
+            bodyMaterial
+        );
+
+        limb.position.copy(start).add(end).multiplyScalar(0.5);
+        limb.quaternion.setFromUnitVectors(
+            new THREE.Vector3(0, 1, 0),
+            direction.normalize()
+        );
+
+        person.add(limb);
+    };
+
+    // Arms.
+    makeLimb(
+        new THREE.Vector3(-0.11, 0.49, 0),
+        new THREE.Vector3(-0.25, 0.22, 0),
+        0.035
+    );
+
+    makeLimb(
+        new THREE.Vector3(0.11, 0.49, 0),
+        new THREE.Vector3(0.25, 0.22, 0),
+        0.035
+    );
+
+    // Legs.
+    makeLimb(
+        new THREE.Vector3(-0.055, 0.22, 0),
+        new THREE.Vector3(-0.07, -0.18, 0),
+        0.045
+    );
+
+    makeLimb(
+        new THREE.Vector3(0.055, 0.22, 0),
+        new THREE.Vector3(0.07, -0.18, 0),
+        0.045
+    );
+
+    // Foot markers.
+    const footGeometry = new THREE.BoxGeometry(0.09, 0.035, 0.15);
+
+    for (const x of [-0.07, 0.07]) {
+        const foot = new THREE.Mesh(footGeometry, jointMaterial);
+        foot.position.set(x, -0.19, 0.035);
+        person.add(foot);
+    }
+
+    return person;
+}
 
 export default function SpatialPreview({
     point,
@@ -526,8 +616,20 @@ export default function SpatialPreview({
             new THREE.MeshBasicMaterial({ color: 0xfacc15 })
         );
 
+
         cameraMarker.position.set(0, 0, 0);
         scene.add(cameraMarker);
+
+        // Approximate representation of the person in front of Camera 1.
+        const personReference = createPersonReference();
+
+        personReference.position.set(
+            0,
+            -0.35,
+            workspaceCenterZ
+        );
+
+        scene.add(personReference);
 
         // XYZ axes.
         const axes = new THREE.AxesHelper(0.5);
@@ -689,6 +791,25 @@ export default function SpatialPreview({
                     runtime,
                     handPointsInputRef.current
                 );
+
+                // Use tracked hand depth as an approximate person-distance cue.
+                const trackedHands = handPointsInputRef.current;
+
+                if (trackedHands.length > 0) {
+                    const averageDepth =
+                        trackedHands.reduce(
+                            (sum, hand) => sum + hand.point.z,
+                            0
+                        ) / trackedHands.length;
+
+                    personReference.position.z = THREE.MathUtils.clamp(
+                        averageDepth,
+                        nearDepth,
+                        maxDepth
+                    );
+                } else {
+                    personReference.position.z = workspaceCenterZ;
+                }
             }
 
             controls.update();
@@ -721,6 +842,20 @@ export default function SpatialPreview({
             objectsRef.current?.handMarkers.clear();
 
             controls.dispose();
+
+            personReference.traverse((child) => {
+                if (child instanceof THREE.Mesh) {
+                    child.geometry.dispose();
+
+                    const materials = Array.isArray(child.material)
+                        ? child.material
+                        : [child.material];
+
+                    materials.forEach((material) => material.dispose());
+                }
+            });
+
+            scene.remove(personReference);
 
             renderer.dispose();
 
