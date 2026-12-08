@@ -32,7 +32,6 @@ interface DepthMetrics {
     quality: "Low variation" | "Moderate variation" | "Strong variation";
 }
 
-// Normalize depth values using the 5th and 95th percentiles.
 function normalizeDepthMap(
     data: Uint8Array,
     width: number,
@@ -64,7 +63,6 @@ function normalizeDepthMap(
     return normalized;
 }
 
-// Calculate basic image-space depth characteristics.
 function calculateDepthMetrics(
     current: Float32Array,
     previous: Float32Array | null,
@@ -131,11 +129,9 @@ function calculateDepthMetrics(
             differenceSum += Math.abs(current[i] - previous[i]);
         }
 
-        const averageDifference = differenceSum / count;
-
         frameConsistency = Math.max(
             0,
-            Math.min(100, (1 - averageDifference) * 100)
+            Math.min(100, (1 - differenceSum / count) * 100)
         );
     }
 
@@ -155,30 +151,213 @@ function calculateDepthMetrics(
     };
 }
 
+/**
+ * Builds a binary foreground mask.
+ *
+ * Hysteresis:
+ * - New foreground pixels must cross threshold + margin.
+ * - Existing foreground pixels remain foreground until they
+ *   fall below threshold - margin.
+ *
+ * This reduces rapid mask switching near the threshold.
+ */
+function createDepthMask(
+    depth: Float32Array,
+    previousMask: Uint8Array | null,
+    threshold: number,
+    brightMeansNear: boolean
+): Uint8Array {
+    const mask = new Uint8Array(depth.length);
+    const hysteresisMargin = 0.035;
+
+    for (let i = 0; i < depth.length; i++) {
+        const value = brightMeansNear
+            ? depth[i]
+            : 1 - depth[i];
+
+        const wasForeground = previousMask?.[i] === 1;
+
+        const enterThreshold = Math.min(
+            1,
+            threshold + hysteresisMargin
+        );
+
+        const exitThreshold = Math.max(
+            0,
+            threshold - hysteresisMargin
+        );
+
+        const isForeground = wasForeground
+            ? value >= exitThreshold
+            : value >= enterThreshold;
+
+        mask[i] = isForeground ? 1 : 0;
+    }
+
+    return mask;
+}
+
+/**
+ * Removes isolated mask pixels using a 3x3 majority filter.
+ *
+ * A pixel remains foreground when at least five of its
+ * neighboring pixels are also foreground.
+ */
+function cleanDepthMask(
+    source: Uint8Array,
+    width: number,
+    height: number
+): Uint8Array {
+    const result = new Uint8Array(source.length);
+
+    for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+            let foregroundCount = 0;
+            let neighborCount = 0;
+
+            for (let dy = -1; dy <= 1; dy++) {
+                for (let dx = -1; dx <= 1; dx++) {
+                    const nx = x + dx;
+                    const ny = y + dy;
+
+                    if (
+                        nx < 0 ||
+                        nx >= width ||
+                        ny < 0 ||
+                        ny >= height
+                    ) {
+                        continue;
+                    }
+
+                    neighborCount++;
+
+                    if (source[ny * width + nx] === 1) {
+                        foregroundCount++;
+                    }
+                }
+            }
+
+            result[y * width + x] =
+                foregroundCount >= Math.ceil(neighborCount * 0.55)
+                    ? 1
+                    : 0;
+        }
+    }
+
+    return result;
+}
+
+function drawDepthMap(
+    canvas: HTMLCanvasElement,
+    depth: Float32Array,
+    width: number,
+    height: number
+) {
+    const context = canvas.getContext("2d");
+
+    if (!context) return;
+
+    if (canvas.width !== width || canvas.height !== height) {
+        canvas.width = width;
+        canvas.height = height;
+    }
+
+    const imageData = context.createImageData(width, height);
+
+    for (let i = 0; i < depth.length; i++) {
+        const value = Math.round(depth[i] * 255);
+        const pixel = i * 4;
+
+        imageData.data[pixel] = value;
+        imageData.data[pixel + 1] = value;
+        imageData.data[pixel + 2] = value;
+        imageData.data[pixel + 3] = 255;
+    }
+
+    context.putImageData(imageData, 0, 0);
+}
+
+function drawForegroundMask(
+    canvas: HTMLCanvasElement,
+    mask: Uint8Array,
+    width: number,
+    height: number
+) {
+    const context = canvas.getContext("2d");
+
+    if (!context) return;
+
+    if (canvas.width !== width || canvas.height !== height) {
+        canvas.width = width;
+        canvas.height = height;
+    }
+
+    const imageData = context.createImageData(width, height);
+
+    for (let i = 0; i < mask.length; i++) {
+        const value = mask[i] === 1 ? 255 : 0;
+        const pixel = i * 4;
+
+        imageData.data[pixel] = value;
+        imageData.data[pixel + 1] = value;
+        imageData.data[pixel + 2] = value;
+        imageData.data[pixel + 3] = 255;
+    }
+
+    context.putImageData(imageData, 0, 0);
+}
+
 export function ExperimentalDepthPreview({
     videoRef,
     enabled,
 }: ExperimentalDepthPreviewProps) {
-    const previewRef = useRef<HTMLCanvasElement>(null);
+    const depthCanvasRef = useRef<HTMLCanvasElement>(null);
+    const maskCanvasRef = useRef<HTMLCanvasElement>(null);
+
+    const thresholdRef = useRef(0.62);
+    const directionRef = useRef(true);
+
+    const [threshold, setThreshold] = useState(0.62);
+    const [brightMeansNear, setBrightMeansNear] = useState(true);
 
     const [status, setStatus] = useState<DepthStatus>("disabled");
     const [backend, setBackend] = useState("Not initialized");
     const [latency, setLatency] = useState<number | null>(null);
     const [metrics, setMetrics] = useState<DepthMetrics | null>(null);
+    const [foregroundPercentage, setForegroundPercentage] =
+        useState<number | null>(null);
     const [error, setError] = useState("");
 
     useEffect(() => {
+        thresholdRef.current = threshold;
+        directionRef.current = brightMeansNear;
+    }, [threshold, brightMeansNear]);
+
+    useEffect(() => {
         if (!enabled) {
-            setStatus("disabled");
-            setBackend("Not initialized");
-            setLatency(null);
-            setMetrics(null);
-            setError("");
+            const depthCanvas = depthCanvasRef.current;
+            const maskCanvas = maskCanvasRef.current;
+
+            depthCanvas?.getContext("2d")?.clearRect(
+                0,
+                0,
+                depthCanvas.width,
+                depthCanvas.height
+            );
+
+            maskCanvas?.getContext("2d")?.clearRect(
+                0,
+                0,
+                maskCanvas.width,
+                maskCanvas.height
+            );
+
             return;
         }
 
         let active = true;
         let estimator: DepthEstimator | null = null;
+
         let animationId = 0;
         let lastInferenceAt = 0;
         let lastVideoTime = -1;
@@ -186,6 +365,7 @@ export function ExperimentalDepthPreview({
 
         let previousRawDepth: Float32Array | null = null;
         let smoothedDepth: Float32Array | null = null;
+        let previousMask: Uint8Array | null = null;
 
         let previousWidth = 0;
         let previousHeight = 0;
@@ -196,7 +376,6 @@ export function ExperimentalDepthPreview({
 
         const inputContext = inputCanvas.getContext("2d");
 
-        // Higher alpha responds faster; lower alpha produces more smoothing.
         const smoothingAlpha = 0.45;
 
         const initialize = async () => {
@@ -288,6 +467,7 @@ export function ExperimentalDepthPreview({
 
             try {
                 const inputWidth = 320;
+
                 const inputHeight = Math.max(
                     1,
                     Math.round(
@@ -324,7 +504,9 @@ export function ExperimentalDepthPreview({
                     channels <= 0 ||
                     data.length < width * height * channels
                 ) {
-                    throw new Error("The depth model returned an invalid depth map.");
+                    throw new Error(
+                        "The depth model returned an invalid depth map."
+                    );
                 }
 
                 const currentDepth = normalizeDepthMap(
@@ -334,7 +516,7 @@ export function ExperimentalDepthPreview({
                     channels
                 );
 
-                // Reset temporal history if the output resolution changes.
+                // Reset temporal state if model output dimensions change.
                 if (
                     width !== previousWidth ||
                     height !== previousHeight ||
@@ -342,10 +524,12 @@ export function ExperimentalDepthPreview({
                 ) {
                     smoothedDepth = new Float32Array(currentDepth);
                     previousRawDepth = null;
+                    previousMask = null;
+
                     previousWidth = width;
                     previousHeight = height;
                 } else {
-                    // Exponential moving average across consecutive depth maps.
+                    // Smooth the depth estimate across consecutive frames.
                     for (let i = 0; i < currentDepth.length; i++) {
                         smoothedDepth[i] =
                             smoothingAlpha * currentDepth[i] +
@@ -362,50 +546,70 @@ export function ExperimentalDepthPreview({
 
                 previousRawDepth = new Float32Array(currentDepth);
 
-                const preview = previewRef.current;
-                const previewContext = preview?.getContext("2d");
+                // Build the foreground/background mask.
+                const rawMask = createDepthMask(
+                    smoothedDepth,
+                    previousMask,
+                    thresholdRef.current,
+                    directionRef.current
+                );
 
-                if (!preview || !previewContext) return;
-
-                if (
-                    preview.width !== width ||
-                    preview.height !== height
-                ) {
-                    preview.width = width;
-                    preview.height = height;
-                }
-
-                const imageData = previewContext.createImageData(
+                const cleanedMask = cleanDepthMask(
+                    rawMask,
                     width,
                     height
                 );
 
-                for (let i = 0; i < smoothedDepth.length; i++) {
-                    const value = Math.round(smoothedDepth[i] * 255);
-                    const pixel = i * 4;
+                previousMask = cleanedMask;
 
-                    imageData.data[pixel] = value;
-                    imageData.data[pixel + 1] = value;
-                    imageData.data[pixel + 2] = value;
-                    imageData.data[pixel + 3] = 255;
+                // Measure the percentage classified as foreground.
+                let foregroundPixels = 0;
+
+                for (let i = 0; i < cleanedMask.length; i++) {
+                    foregroundPixels += cleanedMask[i];
                 }
 
-                previewContext.putImageData(imageData, 0, 0);
+                const foregroundRatio =
+                    (foregroundPixels / cleanedMask.length) * 100;
+
+                // Update both diagnostic canvases.
+                const depthCanvas = depthCanvasRef.current;
+                const maskCanvas = maskCanvasRef.current;
+
+                if (depthCanvas) {
+                    drawDepthMap(
+                        depthCanvas,
+                        smoothedDepth,
+                        width,
+                        height
+                    );
+                }
+
+                if (maskCanvas) {
+                    drawForegroundMask(
+                        maskCanvas,
+                        cleanedMask,
+                        width,
+                        height
+                    );
+                }
 
                 setLatency(
                     Math.round(performance.now() - startedAt)
                 );
 
                 setMetrics(depthMetrics);
+                setForegroundPercentage(foregroundRatio);
                 setStatus("processing");
             } catch (cause) {
                 if (active) {
                     console.warn(
-                        "[SpatialSketch] Depth inference failed:",
+                        "[SpatialSketch] Depth-mask processing failed:",
                         cause
                     );
 
                     setStatus("error");
+
                     setError(
                         cause instanceof Error ? cause.message : String(cause)
                     );
@@ -430,13 +634,24 @@ export function ExperimentalDepthPreview({
 
         return () => {
             active = false;
+
             cancelAnimationFrame(animationId);
 
             estimator = null;
             smoothedDepth = null;
             previousRawDepth = null;
+            previousMask = null;
         };
     }, [enabled, videoRef]);
+
+    const displayedStatus = enabled ? status : "disabled";
+    const displayedBackend = enabled ? backend : "Not initialized";
+    const displayedLatency = enabled ? latency : null;
+    const displayedMetrics = enabled ? metrics : null;
+    const displayedForegroundPercentage = enabled
+        ? foregroundPercentage
+        : null;
+    const displayedError = enabled ? error : "";
 
     const statusLabel: Record<DepthStatus, string> = {
         disabled: "DISABLED",
@@ -447,11 +662,11 @@ export function ExperimentalDepthPreview({
     };
 
     const statusColor =
-        status === "error"
+        displayedStatus === "error"
             ? "#f87171"
-            : status === "processing"
+            : displayedStatus === "processing"
                 ? "#4ade80"
-                : status === "loading"
+                : displayedStatus === "loading"
                     ? "#fbbf24"
                     : "#94a3b8";
 
@@ -474,7 +689,7 @@ export function ExperimentalDepthPreview({
                 }}
             >
                 <strong style={{ fontSize: 11 }}>
-                    Live depth estimation
+                    Depth estimation and segmentation
                 </strong>
 
                 <span
@@ -484,38 +699,179 @@ export function ExperimentalDepthPreview({
                         fontWeight: 800,
                     }}
                 >
-                    {statusLabel[status]}
+                    {statusLabel[displayedStatus]}
                 </span>
             </div>
 
-            <div
-                style={{
-                    marginTop: 10,
-                    width: "100%",
-                    aspectRatio: "4 / 3",
-                    overflow: "hidden",
-                    borderRadius: 7,
-                    background: "#020617",
-                    border: "1px solid #293a50",
-                }}
-            >
-                <canvas
-                    ref={previewRef}
-                    style={{
-                        display: "block",
-                        width: "100%",
-                        height: "100%",
-                        objectFit: "contain",
-                    }}
-                />
-            </div>
-
+            {/* Depth and mask previews */}
             <div
                 style={{
                     display: "grid",
                     gridTemplateColumns: "1fr 1fr",
                     gap: 8,
-                    marginTop: 10,
+                    marginTop: 12,
+                }}
+            >
+                <div style={{ minWidth: 0 }}>
+                    <div
+                        style={{
+                            fontSize: 9,
+                            color: "#aabbd0",
+                            fontWeight: 800,
+                            marginBottom: 6,
+                        }}
+                    >
+                        DEPTH MAP
+                    </div>
+
+                    <div
+                        style={{
+                            width: "100%",
+                            aspectRatio: "4 / 3",
+                            overflow: "hidden",
+                            borderRadius: 7,
+                            background: "#020617",
+                            border: "1px solid #293a50",
+                        }}
+                    >
+                        <canvas
+                            ref={depthCanvasRef}
+                            style={{
+                                display: "block",
+                                width: "100%",
+                                height: "100%",
+                            }}
+                        />
+                    </div>
+                </div>
+
+                <div style={{ minWidth: 0 }}>
+                    <div
+                        style={{
+                            fontSize: 9,
+                            color: "#aabbd0",
+                            fontWeight: 800,
+                            marginBottom: 6,
+                        }}
+                    >
+                        FOREGROUND MASK
+                    </div>
+
+                    <div
+                        style={{
+                            width: "100%",
+                            aspectRatio: "4 / 3",
+                            overflow: "hidden",
+                            borderRadius: 7,
+                            background: "#020617",
+                            border: "1px solid #293a50",
+                        }}
+                    >
+                        <canvas
+                            ref={maskCanvasRef}
+                            style={{
+                                display: "block",
+                                width: "100%",
+                                height: "100%",
+                            }}
+                        />
+                    </div>
+                </div>
+            </div>
+
+            {/* Threshold control */}
+            <div
+                style={{
+                    marginTop: 14,
+                    padding: 10,
+                    background: "#111d30",
+                    borderRadius: 8,
+                    border: "1px solid #293a50",
+                }}
+            >
+                <div
+                    style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        gap: 8,
+                    }}
+                >
+                    <strong style={{ fontSize: 10 }}>
+                        Foreground threshold
+                    </strong>
+
+                    <strong
+                        style={{
+                            color: "#c4b5fd",
+                            fontSize: 11,
+                        }}
+                    >
+                        {threshold.toFixed(2)}
+                    </strong>
+                </div>
+
+                <input
+                    type="range"
+                    min="0.30"
+                    max="0.90"
+                    step="0.01"
+                    value={threshold}
+                    onChange={(event) =>
+                        setThreshold(Number(event.target.value))
+                    }
+                    disabled={!enabled || status === "error"}
+                    style={{
+                        width: "100%",
+                        marginTop: 10,
+                        accentColor: "#a78bfa",
+                    }}
+                />
+
+                <div
+                    style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        color: "#8498b2",
+                        fontSize: 9,
+                    }}
+                >
+                    <span>More foreground</span>
+                    <span>Less foreground</span>
+                </div>
+
+                <label
+                    style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 8,
+                        marginTop: 12,
+                        fontSize: 10,
+                        color: "#cbd5e1",
+                        cursor: "pointer",
+                    }}
+                >
+                    <input
+                        type="checkbox"
+                        checked={brightMeansNear}
+                        onChange={(event) =>
+                            setBrightMeansNear(event.target.checked)
+                        }
+                        disabled={!enabled || status === "error"}
+                        style={{ accentColor: "#a78bfa" }}
+                    />
+
+                    Brighter depth values represent nearer objects
+                </label>
+            </div>
+
+            {/* Diagnostics */}
+            <div
+                style={{
+                    display: "grid",
+                    gridTemplateColumns: "1fr 1fr",
+                    gap: 10,
+                    marginTop: 12,
                 }}
             >
                 <div>
@@ -523,7 +879,7 @@ export function ExperimentalDepthPreview({
                         Backend
                     </small>
                     <strong style={{ display: "block", fontSize: 11 }}>
-                        {backend}
+                        {displayedBackend}
                     </strong>
                 </div>
 
@@ -532,7 +888,20 @@ export function ExperimentalDepthPreview({
                         Inference latency
                     </small>
                     <strong style={{ display: "block", fontSize: 11 }}>
-                        {latency !== null ? `${latency} ms` : "—"}
+                        {displayedLatency !== null
+                            ? `${displayedLatency} ms`
+                            : "—"}
+                    </strong>
+                </div>
+
+                <div>
+                    <small style={{ color: "#8498b2", fontSize: 9 }}>
+                        Foreground coverage
+                    </small>
+                    <strong style={{ display: "block", fontSize: 11 }}>
+                        {displayedForegroundPercentage !== null
+                            ? `${displayedForegroundPercentage.toFixed(1)}%`
+                            : "—"}
                     </strong>
                 </div>
 
@@ -541,8 +910,8 @@ export function ExperimentalDepthPreview({
                         Depth variation
                     </small>
                     <strong style={{ display: "block", fontSize: 11 }}>
-                        {metrics
-                            ? `${metrics.variation.toFixed(1)} / 100`
+                        {displayedMetrics
+                            ? `${displayedMetrics.variation.toFixed(1)} / 100`
                             : "—"}
                     </strong>
                 </div>
@@ -552,8 +921,8 @@ export function ExperimentalDepthPreview({
                         Spatial detail
                     </small>
                     <strong style={{ display: "block", fontSize: 11 }}>
-                        {metrics
-                            ? `${metrics.spatialDetail.toFixed(1)} / 100`
+                        {displayedMetrics
+                            ? `${displayedMetrics.spatialDetail.toFixed(1)} / 100`
                             : "—"}
                     </strong>
                 </div>
@@ -563,31 +932,22 @@ export function ExperimentalDepthPreview({
                         Frame consistency
                     </small>
                     <strong style={{ display: "block", fontSize: 11 }}>
-                        {metrics?.frameConsistency !== null &&
-                            metrics?.frameConsistency !== undefined
-                            ? `${metrics.frameConsistency.toFixed(1)}%`
+                        {displayedMetrics?.frameConsistency !== null &&
+                            displayedMetrics?.frameConsistency !== undefined
+                            ? `${displayedMetrics.frameConsistency.toFixed(1)}%`
                             : "—"}
-                    </strong>
-                </div>
-
-                <div>
-                    <small style={{ color: "#8498b2", fontSize: 9 }}>
-                        Depth-map assessment
-                    </small>
-                    <strong style={{ display: "block", fontSize: 11 }}>
-                        {metrics?.quality ?? "—"}
                     </strong>
                 </div>
             </div>
 
-            {status === "loading" && (
+            {displayedStatus === "loading" && (
                 <p style={{ color: "#fbbf24", fontSize: 9, lineHeight: 1.6 }}>
-                    Downloading and initializing the depth model. Initial
-                    initialization may take some time.
+                    Initializing the depth model. The first initialization may
+                    take some time.
                 </p>
             )}
 
-            {status === "error" && (
+            {displayedStatus === "error" && (
                 <p
                     style={{
                         color: "#fca5a5",
@@ -596,7 +956,7 @@ export function ExperimentalDepthPreview({
                         overflowWrap: "anywhere",
                     }}
                 >
-                    {error}
+                    {displayedError}
                 </p>
             )}
 
@@ -608,10 +968,10 @@ export function ExperimentalDepthPreview({
                     marginBottom: 0,
                 }}
             >
-                Temporal smoothing reduces flickering between estimates.
-                Variation, spatial detail, and frame consistency are
-                image-space diagnostics, not measures of physical depth
-                accuracy. This preview does not affect virtual object rendering.
+                White indicates estimated foreground; black indicates
+                estimated background. This is a relative-depth mask, not
+                metric distance or a validated physical segmentation.
+                It does not modify the AR renderer.
             </p>
         </div>
     );
