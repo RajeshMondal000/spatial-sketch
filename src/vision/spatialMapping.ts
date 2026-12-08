@@ -1,6 +1,10 @@
 
 import type { DepthCalibration } from "./depthCalibration";
 
+import {
+    undistortNormalizedPoint,
+    type CameraIntrinsics,
+} from "./cameraGeometry";
 export interface SpatialPoint {
     x: number;
     y: number;
@@ -24,6 +28,7 @@ export interface ProjectionOptions {
     depthCm: number;
     imageWidth: number;
     imageHeight: number;
+    cameraIntrinsics?: CameraIntrinsics | null;
 
     // Preferred: focal length estimated from physical palm measurement.
     focalLengthPx?: number | null;
@@ -156,6 +161,7 @@ export function projectToCameraSpace(
         focalLengthPx,
         horizontalFovDeg = 65,
         mirrorX = true,
+        cameraIntrinsics,
     } = options;
 
     if (
@@ -189,15 +195,24 @@ export function projectToCameraSpace(
         fx = imageWidth / (2 * Math.tan(fovRadians / 2));
     }
 
-    // Assume square pixels.
-    const fy = fx;
+    const intrinsics = cameraIntrinsics;
 
-    // Principal point: image centre.
-    const cx = imageWidth / 2;
-    const cy = imageHeight / 2;
+    const fy = intrinsics?.fy ?? fx;
+    const cx = intrinsics?.cx ?? imageWidth / 2;
+    const cy = intrinsics?.cy ?? imageHeight / 2;
 
-    const u = normalizedX * imageWidth;
-    const v = normalizedY * imageHeight;
+    const corrected = intrinsics
+        ? undistortNormalizedPoint(
+            normalizedX,
+            normalizedY,
+            imageWidth,
+            imageHeight,
+            intrinsics
+        )
+        : { x: normalizedX, y: normalizedY };
+
+    const u = corrected.x * imageWidth;
+    const v = corrected.y * imageHeight;
 
     const depthMeters = depthCm / 100;
 

@@ -14,6 +14,9 @@ import type { SpatialSceneObject } from "../vision/spatialScene";
 import type { SpatialHandPosition } from "../vision/SpatialPreview";
 import type { TwoHandGestureState } from "./useSpatialInteraction";
 
+import type { MonocularCalibration } from "../vision/monocularCalibration";
+import type { CameraIntrinsics } from "../vision/cameraGeometry";
+
 type PrimaryCameraOptions = {
   backgroundPixelsRef: MutableRefObject<Uint8ClampedArray | null>;
   calculateBackgroundDifference: (video: HTMLVideoElement) => number | null;
@@ -21,6 +24,7 @@ type PrimaryCameraOptions = {
   filteredDepthRef: MutableRefObject<number | null>;
   focalLengthPxRef: MutableRefObject<number | null>;
   handSpatialFiltersRef: MutableRefObject<OneEuroFilter3D[]>;
+  monocularCalibrationRef: MutableRefObject<MonocularCalibration | null>;
   handleSceneGesture: (point: SpatialPoint | null, landmarks: NormalizedLandmark[] | null, timestamp: number, handIndex?: 0 | 1) => void;
   handleTwoHandGesture: (first: NormalizedLandmark[] | null, second: NormalizedLandmark[] | null, timestamp: number, firstWorld: WorldHandLandmark[] | null, secondWorld: WorldHandLandmark[] | null) => boolean;
   horizontalFovDeg: number;
@@ -68,7 +72,7 @@ type PrimaryCameraOptions = {
 };
 
 /** Owns primary camera streaming, inference, gesture dispatch and cleanup. */
-export function usePrimaryCamera({ backgroundPixelsRef, calculateBackgroundDifference, calibrationRef, filteredDepthRef, focalLengthPxRef, handSpatialFiltersRef, handleSceneGesture, handleTwoHandGesture, horizontalFovDeg, hoveredObjectIdsByHandRef, landmarkCanvasRef, lastStereoPairKeyRef, landmarkerRef, objectGestureRef, primaryActiveDeviceIdRef, primaryCameraId, primaryHandLandmarksRef, primaryLatestFrameAtRef, primaryStereoTipRef, rafRef, recentWidthsRef, refreshCameraDevices, sceneObjectsRef, setBackgroundCaptured, setCameraAspectRatio, setCameraImageWidth, setDebug, setError, setGrabFeedback, setHoveredObjectIdsByHand, setPrimaryActiveDeviceId, setPrimaryCameraLabel, setPrimaryReportedFps, setSpatialHandPositions, setSpatialPoint, setStatus, setStereoSpatialPoint, setTwoHandActive, setTwoHandStatus, spatialFilterRef, spatialInputModeRef, status, stereoCalibrationRef, stereoFilterRef, streamRef, twoHandGestureRef, twoHandStatusRef, updateHandHoverTargets, updateStereoPoint, videoRef }: PrimaryCameraOptions) {
+export function usePrimaryCamera({ backgroundPixelsRef, calculateBackgroundDifference, calibrationRef, filteredDepthRef, focalLengthPxRef, handSpatialFiltersRef, monocularCalibrationRef, handleSceneGesture, handleTwoHandGesture, horizontalFovDeg, hoveredObjectIdsByHandRef, landmarkCanvasRef, lastStereoPairKeyRef, landmarkerRef, objectGestureRef, primaryActiveDeviceIdRef, primaryCameraId, primaryHandLandmarksRef, primaryLatestFrameAtRef, primaryStereoTipRef, rafRef, recentWidthsRef, refreshCameraDevices, sceneObjectsRef, setBackgroundCaptured, setCameraAspectRatio, setCameraImageWidth, setDebug, setError, setGrabFeedback, setHoveredObjectIdsByHand, setPrimaryActiveDeviceId, setPrimaryCameraLabel, setPrimaryReportedFps, setSpatialHandPositions, setSpatialPoint, setStatus, setStereoSpatialPoint, setTwoHandActive, setTwoHandStatus, spatialFilterRef, spatialInputModeRef, status, stereoCalibrationRef, stereoFilterRef, streamRef, twoHandGestureRef, twoHandStatusRef, updateHandHoverTargets, updateStereoPoint, videoRef }: PrimaryCameraOptions) {
   const stopCamera = useCallback(() => {
     if (rafRef.current !== null) {
       cancelAnimationFrame(rafRef.current);
@@ -320,6 +324,37 @@ export function usePrimaryCamera({ backgroundPixelsRef, calculateBackgroundDiffe
           // INDEPENDENT TWO-HAND OBJECT PROXIMITY
           // --------------------------------------------------
 
+          const monocular = monocularCalibrationRef.current;
+
+          const monocularMatches =
+            monocular !== null &&
+            (
+              !monocular.cameraDeviceId ||
+              monocular.cameraDeviceId === primaryActiveDeviceIdRef.current
+            ) &&
+            Math.abs(
+              monocular.imageWidth / monocular.imageHeight -
+              video.videoWidth / video.videoHeight
+            ) < 0.015;
+
+          const activeIntrinsics: CameraIntrinsics | null =
+            stereoCalibrationRef.current
+              ? {
+                fx: stereoCalibrationRef.current.camera1.matrix[0][0],
+                fy: stereoCalibrationRef.current.camera1.matrix[1][1],
+                cx: stereoCalibrationRef.current.camera1.matrix[0][2],
+                cy: stereoCalibrationRef.current.camera1.matrix[1][2],
+              }
+              : monocularMatches
+                ? {
+                  fx: monocular.focalLengthPx.fx,
+                  fy: monocular.focalLengthPx.fy,
+                  cx: monocular.principalPointPx.cx,
+                  cy: monocular.principalPointPx.cy,
+                  distortion: monocular.distortionCoefficients,
+                }
+                : null;
+
           const cameraMatrix =
             stereoCalibrationRef.current?.camera1.matrix ?? null;
 
@@ -342,6 +377,7 @@ export function usePrimaryCamera({ backgroundPixelsRef, calculateBackgroundDiffe
               horizontalFovDeg,
 
               cameraMatrix,
+              cameraIntrinsics: activeIntrinsics,
             });
 
             handHoverTargets[index] =
@@ -365,10 +401,11 @@ export function usePrimaryCamera({ backgroundPixelsRef, calculateBackgroundDiffe
                 video.videoWidth,
                 video.videoHeight,
                 calibrationRef.current,
-                focalLengthPxRef.current,
+                activeIntrinsics?.fx ?? focalLengthPxRef.current,
                 horizontalFovDeg,
                 handSpatialFiltersRef.current[index],
-                now
+                now,
+                activeIntrinsics
               )
             );
 
@@ -687,7 +724,7 @@ export function usePrimaryCamera({ backgroundPixelsRef, calculateBackgroundDiffe
     }
   }, [
     calculateBackgroundDifference, calibrationRef, filteredDepthRef,
-    focalLengthPxRef, handSpatialFiltersRef, handleSceneGesture, handleTwoHandGesture,
+    focalLengthPxRef, handSpatialFiltersRef, monocularCalibrationRef, handleSceneGesture, handleTwoHandGesture,
     horizontalFovDeg, hoveredObjectIdsByHandRef, landmarkCanvasRef, landmarkerRef,
     objectGestureRef, primaryActiveDeviceIdRef, primaryCameraId,
     primaryHandLandmarksRef, primaryLatestFrameAtRef, primaryStereoTipRef, rafRef, recentWidthsRef,

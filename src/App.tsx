@@ -164,6 +164,13 @@ function App() {
   const [monocularCalibrationFileName, setMonocularCalibrationFileName] =
     useState("camera_intrinsics.json");
 
+  const monocularCalibrationRef =
+    useRef<MonocularCalibration | null>(monocularCalibration);
+
+  useEffect(() => {
+    monocularCalibrationRef.current = monocularCalibration;
+  }, [monocularCalibration]);
+
   // Device IDs of the currently active cameras.
   const primaryActiveDeviceIdRef = useRef("");
 
@@ -891,7 +898,7 @@ function App() {
     setPrimaryReportedFps, setSpatialHandPositions, setSpatialPoint, setStatus,
     setStereoSpatialPoint, setTwoHandActive, setTwoHandStatus, spatialFilterRef,
     spatialInputModeRef, status, stereoCalibrationRef, stereoFilterRef, streamRef,
-    twoHandGestureRef, twoHandStatusRef, updateHandHoverTargets, updateStereoPoint, videoRef,
+    twoHandGestureRef, twoHandStatusRef, updateHandHoverTargets, updateStereoPoint, videoRef, monocularCalibrationRef,
   });
 
   const updateSampleDistance = (

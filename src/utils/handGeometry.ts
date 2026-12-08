@@ -11,7 +11,7 @@ import {
   projectToCameraSpace,
   type SpatialPoint,
 } from "../vision/spatialMapping";
-
+import type { CameraIntrinsics } from "../vision/cameraGeometry";
 export interface WorldHandLandmark {
   x: number;
   y: number;
@@ -160,7 +160,8 @@ export function estimateTrackedHandPoint(
   focalLengthPx: number | null,
   horizontalFovDeg: number,
   filter: OneEuroFilter3D,
-  timestamp: number
+  timestamp: number,
+  cameraIntrinsics?: CameraIntrinsics | null
 ): SpatialPoint | null {
   if (!calibration || hand.length < 21) {
     return null;
@@ -206,6 +207,7 @@ export function estimateTrackedHandPoint(
     focalLengthPx,
     horizontalFovDeg,
     mirrorX: true,
+    cameraIntrinsics,
   });
 
   return candidate ? filter.update(candidate, timestamp) : null;

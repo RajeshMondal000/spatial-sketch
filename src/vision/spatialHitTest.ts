@@ -1,4 +1,8 @@
 import type { SpatialSceneObject } from "./spatialScene";
+import {
+    undistortNormalizedPoint,
+    type CameraIntrinsics,
+} from "./cameraGeometry";
 
 export interface SpatialScreenHit {
     object: SpatialSceneObject;
@@ -28,6 +32,7 @@ interface SpatialHitTestOptions {
     horizontalFovDeg: number;
 
     cameraMatrix?: number[][] | null;
+    cameraIntrinsics?: CameraIntrinsics | null;
 }
 
 /**
@@ -49,6 +54,7 @@ export function findSpatialObjectAtImagePoint({
     focalLengthPx,
     horizontalFovDeg,
     cameraMatrix,
+    cameraIntrinsics,
 }: SpatialHitTestOptions): SpatialScreenHit | null {
     if (
         imageWidth <= 0 ||
@@ -67,16 +73,24 @@ export function findSpatialObjectAtImagePoint({
         ));
 
     const fx =
-        cameraMatrix?.[0]?.[0] ?? fallbackFocal;
+        cameraIntrinsics?.fx ??
+        cameraMatrix?.[0]?.[0] ??
+        fallbackFocal;
 
     const fy =
-        cameraMatrix?.[1]?.[1] ?? fx;
+        cameraIntrinsics?.fy ??
+        cameraMatrix?.[1]?.[1] ??
+        fx;
 
     const cx =
-        cameraMatrix?.[0]?.[2] ?? imageWidth / 2;
+        cameraIntrinsics?.cx ??
+        cameraMatrix?.[0]?.[2] ??
+        imageWidth / 2;
 
     const cy =
-        cameraMatrix?.[1]?.[2] ?? imageHeight / 2;
+        cameraIntrinsics?.cy ??
+        cameraMatrix?.[1]?.[2] ??
+        imageHeight / 2;
 
     if (
         !Number.isFinite(fx) ||
@@ -88,11 +102,21 @@ export function findSpatialObjectAtImagePoint({
     }
 
     // Camera preview is horizontally mirrored.
+    const corrected = cameraIntrinsics
+        ? undistortNormalizedPoint(
+            normalizedX,
+            normalizedY,
+            imageWidth,
+            imageHeight,
+            cameraIntrinsics
+        )
+        : { x: normalizedX, y: normalizedY };
+
     const pointerX =
-        (1 - normalizedX) * imageWidth;
+        (1 - corrected.x) * imageWidth;
 
     const pointerY =
-        normalizedY * imageHeight;
+        corrected.y * imageHeight;
 
     let bestHit: SpatialScreenHit | null = null;
 
