@@ -42,6 +42,7 @@ interface SpatialAROverlayProps {
     experimentalFeatures: ExperimentalFeatures;
     depthFrameRef: MutableRefObject<DepthFrame | null>;
     personDepthRef: MutableRefObject<PersonDepthEstimate | null>;
+    cameraDistortion?: number[] | null;
 
 }
 
@@ -67,6 +68,116 @@ interface ObjectVisual {
     outline?: THREE.BoxHelper;
 }
 
+
+const DISTORTION_VERTEX_SHADER = `
+    varying vec2 vUv;
+
+    void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix *
+                      modelViewMatrix *
+                      vec4(position, 1.0);
+    }
+`;
+
+const DISTORTION_FRAGMENT_SHADER = `
+    uniform sampler2D uSource;
+    uniform vec2 uResolution;
+
+    // fx, fy, cx, cy in image pixels.
+    uniform vec4 uIntrinsics;
+    uniform float uSkew;
+
+    // k1, k2, p1, p2.
+    uniform vec4 uDistortion;
+    uniform float uK3;
+
+    uniform bool uApplyDistortion;
+
+    varying vec2 vUv;
+
+    void main() {
+        if (!uApplyDistortion) {
+            gl_FragColor = texture2D(uSource, vUv);
+            return;
+        }
+
+        float fx = uIntrinsics.x;
+        float fy = uIntrinsics.y;
+        float cx = uIntrinsics.z;
+        float cy = uIntrinsics.w;
+
+        float u = gl_FragCoord.x;
+        float v = uResolution.y - gl_FragCoord.y;
+
+        // Output pixel is in the distorted camera image.
+        float yd = (v - cy) / fy;
+        float xd = (u - cx - uSkew * yd) / fx;
+
+        float x = xd;
+        float y = yd;
+
+        float k1 = uDistortion.x;
+        float k2 = uDistortion.y;
+        float p1 = uDistortion.z;
+        float p2 = uDistortion.w;
+        float k3 = uK3;
+
+        // Invert radial and tangential distortion.
+        // Eight iterations are sufficient for moderate
+        // webcam lens distortion.
+        for (int i = 0; i < 8; i++) {
+            float r2 = x * x + y * y;
+            float r4 = r2 * r2;
+            float r6 = r4 * r2;
+
+            float radial =
+                1.0 +
+                k1 * r2 +
+                k2 * r4 +
+                k3 * r6;
+
+            float deltaX =
+                2.0 * p1 * x * y +
+                p2 * (r2 + 2.0 * x * x);
+
+            float deltaY =
+                p1 * (r2 + 2.0 * y * y) +
+                2.0 * p2 * x * y;
+
+            if (abs(radial) < 0.000001) {
+                break;
+            }
+
+            x = (xd - deltaX) / radial;
+            y = (yd - deltaY) / radial;
+        }
+
+        // Map the undistorted source point back to pixels.
+        float sourceU = fx * x + uSkew * y + cx;
+        float sourceV = fy * y + cy;
+
+        vec2 sourceUv = vec2(
+            sourceU / uResolution.x,
+            1.0 - sourceV / uResolution.y
+        );
+
+        // Pixels outside the source image remain transparent.
+        if (
+            sourceUv.x < 0.0 ||
+            sourceUv.x > 1.0 ||
+            sourceUv.y < 0.0 ||
+            sourceUv.y > 1.0
+        ) {
+            gl_FragColor = vec4(0.0);
+            return;
+        }
+
+        gl_FragColor = texture2D(uSource, sourceUv);
+    }
+`;
+
+
 function getIntrinsics(
     props: SpatialAROverlayProps
 ) {
@@ -84,6 +195,7 @@ function getIntrinsics(
             skew: 0,
             cx: props.imageWidth / 2,
             cy: props.imageHeight / 2,
+            distortion: [0, 0, 0, 0, 0],
         };
     }
 
@@ -102,6 +214,7 @@ function getIntrinsics(
         skew: (matrix[0][1] ?? 0) * sx,
         cx: matrix[0][2] * sx,
         cy: matrix[1][2] * sy,
+        distortion: props.cameraDistortion ?? [0, 0, 0, 0, 0],
     };
 }
 
@@ -580,6 +693,7 @@ export default function SpatialAROverlay({
     experimentalFeatures,
     depthFrameRef,
     personDepthRef,
+    cameraDistortion = null,
 }: SpatialAROverlayProps) {
     const hostRef = useRef<HTMLDivElement>(null);
 
@@ -695,6 +809,128 @@ export default function SpatialAROverlay({
         renderer.setPixelRatio(
             Math.min(window.devicePixelRatio || 1, 1.5)
         );
+
+
+        const distortionTarget = new THREE.WebGLRenderTarget(
+            1,
+            1,
+            {
+                format: THREE.RGBAFormat,
+                type: THREE.UnsignedByteType,
+                minFilter: THREE.LinearFilter,
+                magFilter: THREE.LinearFilter,
+                depthBuffer: true,
+                stencilBuffer: false,
+            }
+        );
+
+        distortionTarget.texture.generateMipmaps = false;
+
+        const distortionScene = new THREE.Scene();
+
+        const distortionCamera = new THREE.OrthographicCamera(
+            -1, 1, 1, -1, 0, 1
+        );
+
+        const distortionMaterial = new THREE.ShaderMaterial({
+            vertexShader: DISTORTION_VERTEX_SHADER,
+            fragmentShader: DISTORTION_FRAGMENT_SHADER,
+
+            uniforms: {
+                uSource: {
+                    value: distortionTarget.texture,
+                },
+
+                uResolution: {
+                    value: new THREE.Vector2(imageWidth, imageHeight),
+                },
+
+                uIntrinsics: {
+                    value: new THREE.Vector4(
+                        imageWidth,
+                        imageWidth,
+                        imageWidth / 2,
+                        imageHeight / 2
+                    ),
+                },
+
+                uSkew: { value: 0 },
+
+                uDistortion: {
+                    value: new THREE.Vector4(0, 0, 0, 0),
+                },
+
+                uK3: { value: 0 },
+                uApplyDistortion: { value: false },
+            },
+
+            transparent: true,
+            depthTest: false,
+            depthWrite: false,
+            toneMapped: false,
+        });
+
+        const distortionQuad = new THREE.Mesh(
+            new THREE.PlaneGeometry(2, 2),
+            distortionMaterial
+        );
+
+        distortionScene.add(distortionQuad);
+
+        const cameraIntrinsics = getIntrinsics({
+            point: null,
+            enabled: true,
+            videoRef,
+            imageWidth,
+            imageHeight,
+            depthFrameRef,
+            personDepthRef,
+            focalLengthPx,
+            cameraMatrix,
+            calibrationImageWidth,
+            calibrationImageHeight,
+            cameraDistortion,
+            objects: [],
+            selectedObjectId: null,
+            hoveredObjectIds: [],
+            grabbedObjectId: null,
+            experimentalFeatures: {
+                enabled: false,
+                personOcclusion: false,
+                depthPreview: false,
+                depthOcclusion: false,
+            },
+        });
+
+        const coefficients = cameraIntrinsics.distortion;
+
+        const hasDistortion = coefficients.some(
+            (value) => Number.isFinite(value) && Math.abs(value) > 1e-8
+        );
+
+        distortionMaterial.uniforms.uIntrinsics.value.set(
+            cameraIntrinsics.fx,
+            cameraIntrinsics.fy,
+            cameraIntrinsics.cx,
+            cameraIntrinsics.cy
+        );
+
+        distortionMaterial.uniforms.uSkew.value =
+            cameraIntrinsics.skew;
+
+        distortionMaterial.uniforms.uDistortion.value.set(
+            coefficients[0] ?? 0,
+            coefficients[1] ?? 0,
+            coefficients[2] ?? 0,
+            coefficients[3] ?? 0
+        );
+
+        distortionMaterial.uniforms.uK3.value =
+            coefficients[4] ?? 0;
+
+        distortionMaterial.uniforms.uApplyDistortion.value =
+            hasDistortion;
+
 
         const initializeSegmentation = async () => {
             try {
@@ -1257,6 +1493,16 @@ export default function SpatialAROverlay({
             frontLayerCanvas.width = outputCanvas.width;
             frontLayerCanvas.height = outputCanvas.height;
 
+            distortionTarget.setSize(
+                outputCanvas.width,
+                outputCanvas.height
+            );
+
+            distortionMaterial.uniforms.uResolution.value.set(
+                outputCanvas.width,
+                outputCanvas.height
+            );
+
             Object.assign(canvas.style, {
                 left: `${left}px`,
                 top: `${top}px`,
@@ -1307,6 +1553,7 @@ export default function SpatialAROverlay({
                 updateSegmentationMask(video, timestamp);
             }
 
+
             const renderLayer = (
                 layer: "behind" | "front",
                 targetContext: CanvasRenderingContext2D
@@ -1316,11 +1563,27 @@ export default function SpatialAROverlay({
 
                 updateOutlinePass(layer);
 
-                renderer.setRenderTarget(null);
+                // Pass 1: Render the 3D scene into a GPU texture.
+                renderer.setRenderTarget(distortionTarget);
                 renderer.clear(true, true, true);
                 renderer.render(scene, camera);
 
+                // Pass 2: Apply lens distortion on the GPU.
+                renderer.setRenderTarget(null);
+                renderer.clear(true, true, true);
+
+                distortionMaterial.uniforms.uSource.value =
+                    distortionTarget.texture;
+
+                renderer.render(
+                    distortionScene,
+                    distortionCamera
+                );
+
+                // Copy the final GPU result into the existing
+                // compositing canvas. No CPU pixel-by-pixel warping.
                 targetContext.setTransform(1, 0, 0, 1, 0, 0);
+
                 targetContext.clearRect(
                     0,
                     0,
@@ -1340,6 +1603,7 @@ export default function SpatialAROverlay({
 
                 targetContext.globalCompositeOperation = "source-over";
             };
+
 
             // Render each layer into its own snapshot.
             renderLayer("behind", behindLayerContext);
@@ -1402,6 +1666,12 @@ export default function SpatialAROverlay({
             marker.geometry.dispose();
             marker.material.dispose();
 
+            distortionTarget.dispose();
+
+            distortionMaterial.dispose();
+
+            distortionQuad.geometry.dispose();
+
             renderer.dispose();
 
             segmenter?.close();
@@ -1443,6 +1713,7 @@ export default function SpatialAROverlay({
         personOcclusionEnabled,
         depthFrameRef,
         personDepthRef,
+        cameraDistortion,
     ]);
 
     return (

@@ -62,6 +62,15 @@ export function PrimaryCameraWorkspace({ cameraImageWidth, cameraAspectRatio, st
         ? monocularCalibration.cameraMatrix
         : null;
 
+
+  const activeCameraDistortion =
+    stereoCalibration
+      ? stereoCalibration.camera1.distortion
+      : monocularCalibrationMatches
+        ? monocularCalibration.distortionCoefficients
+        : null;
+
+
   const activeCalibrationWidth =
     stereoCalibration?.imageWidth ??
     (monocularCalibrationMatches
@@ -319,6 +328,7 @@ export function PrimaryCameraWorkspace({ cameraImageWidth, cameraAspectRatio, st
           )}
           focalLengthPx={activeFocalLengthPx}
           cameraMatrix={activeCameraMatrix}
+          cameraDistortion={activeCameraDistortion}
           calibrationImageWidth={activeCalibrationWidth}
           calibrationImageHeight={activeCalibrationHeight}
           objects={sceneObjects}
