@@ -14,7 +14,11 @@ import type { SpatialPoint } from "./spatialMapping";
 import type { SpatialSceneObject } from "./spatialScene";
 
 import type { ExperimentalFeatures } from "../config/experimentalFeatures";
-
+import type { MutableRefObject } from "react";
+import type {
+    DepthFrame,
+    PersonDepthEstimate,
+} from "./depthEstimation";
 interface SpatialAROverlayProps {
     videoRef: RefObject<HTMLVideoElement | null>;
 
@@ -36,6 +40,8 @@ interface SpatialAROverlayProps {
     grabbedObjectId: string | null;
 
     experimentalFeatures: ExperimentalFeatures;
+    depthFrameRef: MutableRefObject<DepthFrame | null>;
+    personDepthRef: MutableRefObject<PersonDepthEstimate | null>;
 
 }
 
@@ -477,6 +483,86 @@ function disposeVisual(visual: ObjectVisual) {
 }
 
 
+function estimatePersonRelativeDepth(
+    confidence: Float32Array,
+    maskWidth: number,
+    maskHeight: number,
+    depthFrame: DepthFrame
+): PersonDepthEstimate | null {
+    const values: number[] = [];
+
+    const {
+        data,
+        width,
+        height,
+        nearIsHigh,
+    } = depthFrame;
+
+    // Ignore extreme image borders and focus on the main torso region.
+    const xStart = Math.floor(maskWidth * 0.15);
+    const xEnd = Math.ceil(maskWidth * 0.85);
+    const yStart = Math.floor(maskHeight * 0.10);
+    const yEnd = Math.ceil(maskHeight * 0.90);
+
+    for (let y = yStart; y < yEnd; y += 2) {
+        for (let x = xStart; x < xEnd; x += 2) {
+            const maskIndex = y * maskWidth + x;
+
+            if (confidence[maskIndex] < 0.65) {
+                continue;
+            }
+
+            const depthX = Math.min(
+                width - 1,
+                Math.floor((x / maskWidth) * width)
+            );
+
+            const depthY = Math.min(
+                height - 1,
+                Math.floor((y / maskHeight) * height)
+            );
+
+            const depthValue =
+                data[depthY * width + depthX];
+
+            if (
+                Number.isFinite(depthValue) &&
+                depthValue >= 0 &&
+                depthValue <= 1
+            ) {
+                values.push(depthValue);
+            }
+        }
+    }
+
+    // Reject estimates based on too few person pixels.
+    if (values.length < 80) {
+        return null;
+    }
+
+    values.sort((a, b) => a - b);
+
+    const median = values[Math.floor(values.length / 2)];
+
+    // Normalize direction so 0 = near and 1 = far.
+    const relativeDepth = nearIsHigh
+        ? 1 - median
+        : median;
+
+    const confidenceScore = Math.min(
+        1,
+        values.length / 1500
+    );
+
+    return {
+        relativeDepth,
+        sampleCount: values.length,
+        confidence: confidenceScore,
+        timestamp: performance.now(),
+    };
+}
+
+
 export default function SpatialAROverlay({
     videoRef,
     point,
@@ -492,6 +578,8 @@ export default function SpatialAROverlay({
     hoveredObjectIds,
     grabbedObjectId,
     experimentalFeatures,
+    depthFrameRef,
+    personDepthRef,
 }: SpatialAROverlayProps) {
     const hostRef = useRef<HTMLDivElement>(null);
 
@@ -510,6 +598,9 @@ export default function SpatialAROverlay({
     const hoveredObjectIdsRef = useRef(hoveredObjectIds);
     const grabbedObjectIdRef = useRef(grabbedObjectId);
     const pointRef = useRef(point);
+
+    const smoothedPersonDepthRef =
+        useRef<number | null>(null);
 
     useEffect(() => {
         objectsRef.current = objects;
@@ -689,6 +780,39 @@ export default function SpatialAROverlay({
 
                         const confidence = mask.getAsFloat32Array();
 
+                        const depthFrame = depthFrameRef.current;
+
+                        if (
+                            depthFrame &&
+                            performance.now() - depthFrame.timestamp < 2500
+                        ) {
+                            const estimate = estimatePersonRelativeDepth(
+                                confidence,
+                                mask.width,
+                                mask.height,
+                                depthFrame
+                            );
+
+                            if (estimate) {
+                                const previous = smoothedPersonDepthRef.current;
+
+                                const alpha = 0.25;
+
+                                const smoothed =
+                                    previous === null
+                                        ? estimate.relativeDepth
+                                        : alpha * estimate.relativeDepth +
+                                        (1 - alpha) * previous;
+
+                                smoothedPersonDepthRef.current = smoothed;
+
+                                personDepthRef.current = {
+                                    ...estimate,
+                                    relativeDepth: smoothed,
+                                };
+                            }
+                        }
+
                         if (
                             !segmentationMaskCanvas ||
                             segmentationMaskCanvas.width !== maskWidth ||
@@ -837,6 +961,8 @@ export default function SpatialAROverlay({
                 videoRef,
                 imageWidth,
                 imageHeight,
+                depthFrameRef,
+                personDepthRef,
                 focalLengthPx,
                 cameraMatrix,
                 calibrationImageWidth,
@@ -850,6 +976,7 @@ export default function SpatialAROverlay({
                     personOcclusion: false,
                     depthPreview: false,
                     depthOcclusion: false,
+
                 },
             })
         );
@@ -899,22 +1026,28 @@ export default function SpatialAROverlay({
 
                 // Automatically classify the object relative to the tracked person depth.
                 if (object.personLayerMode !== "manual") {
-                    const trackedPersonPoint = pointRef.current;
+                    const estimate = personDepthRef.current;
 
-                    if (
-                        trackedPersonPoint &&
-                        Number.isFinite(trackedPersonPoint.z) &&
-                        trackedPersonPoint.z > 0
-                    ) {
-                        const personDepth = trackedPersonPoint.z;
+                    const isFresh =
+                        estimate !== null &&
+                        performance.now() - estimate.timestamp < 2500;
+
+                    if (isFresh && estimate.confidence >= 0.25) {
+                        // Relative-depth to workspace-depth approximation.
+                        // This is NOT a metric calibration.
+                        const nearDepth = 0.20;
+                        const farDepth = 3.00;
+
+                        const estimatedPersonDepth =
+                            nearDepth +
+                            estimate.relativeDepth * (farDepth - nearDepth);
+
                         const objectDepth = object.position.z;
+                        const hysteresis = 0.06;
 
-                        // Hysteresis prevents rapid switching when depths are close.
-                        const depthMargin = 0.06;
-
-                        if (objectDepth < personDepth - depthMargin) {
+                        if (objectDepth < estimatedPersonDepth - hysteresis) {
                             object.personLayer = "front";
-                        } else if (objectDepth > personDepth + depthMargin) {
+                        } else if (objectDepth > estimatedPersonDepth + hysteresis) {
                             object.personLayer = "behind";
                         }
                     }
@@ -1308,6 +1441,8 @@ export default function SpatialAROverlay({
         calibrationImageHeight,
         videoRef,
         personOcclusionEnabled,
+        depthFrameRef,
+        personDepthRef,
     ]);
 
     return (

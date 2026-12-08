@@ -4,7 +4,7 @@ import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import type { SpatialPoint } from "../vision/spatialMapping";
 import type { SpatialSceneObject } from "./spatialScene";
-
+import type { PersonDepthEstimate } from "./depthEstimation";
 import {
     clone as cloneSkeleton,
 } from "three/addons/utils/SkeletonUtils.js";
@@ -33,6 +33,10 @@ interface SpatialPreviewProps {
     grabbedObjectId: string | null;
 
     handPoints: SpatialHandPosition[];
+
+    personDepthRef: React.MutableRefObject<
+        PersonDepthEstimate | null
+    >;
 }
 
 interface PreviewObjects {
@@ -457,6 +461,7 @@ export default function SpatialPreview({
     hoveredObjectIds,
     grabbedObjectId,
     handPoints,
+    personDepthRef,
 }: SpatialPreviewProps) {
     const mountRef = useRef<HTMLDivElement>(null);
     const objectsRef = useRef<PreviewObjects | null>(null);
@@ -481,6 +486,7 @@ export default function SpatialPreview({
         hoveredObjectIds,
         grabbedObjectId,
         handPoints,
+        personDepthRef,
     ]);
 
     // Create the Three.js scene.
@@ -792,21 +798,15 @@ export default function SpatialPreview({
                     handPointsInputRef.current
                 );
 
-                // Use tracked hand depth as an approximate person-distance cue.
-                const trackedHands = handPointsInputRef.current;
+                const estimate = personDepthRef.current;
 
-                if (trackedHands.length > 0) {
-                    const averageDepth =
-                        trackedHands.reduce(
-                            (sum, hand) => sum + hand.point.z,
-                            0
-                        ) / trackedHands.length;
-
-                    personReference.position.z = THREE.MathUtils.clamp(
-                        averageDepth,
-                        nearDepth,
-                        maxDepth
-                    );
+                if (
+                    estimate &&
+                    performance.now() - estimate.timestamp < 2500 &&
+                    estimate.confidence >= 0.25
+                ) {
+                    personReference.position.z =
+                        0.20 + estimate.relativeDepth * (maxDepth - 0.20);
                 } else {
                     personReference.position.z = workspaceCenterZ;
                 }
@@ -897,6 +897,7 @@ export default function SpatialPreview({
         focalLengthPx,
         imageWidth,
         imageAspectRatio,
+        personDepthRef,
     ]);
 
     // Update the marker without rebuilding the scene.

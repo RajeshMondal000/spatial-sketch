@@ -1,7 +1,7 @@
 
 import { useEffect, useRef, useState } from "react";
-import type { RefObject } from "react";
-
+import type { MutableRefObject, RefObject } from "react";
+import type { DepthFrame } from "../vision/depthEstimation";
 type DepthEstimator = (
     image: HTMLCanvasElement
 ) => Promise<{
@@ -23,6 +23,7 @@ type DepthStatus =
 interface ExperimentalDepthPreviewProps {
     videoRef: RefObject<HTMLVideoElement | null>;
     enabled: boolean;
+    depthFrameRef: MutableRefObject<DepthFrame | null>;
 }
 
 interface DepthMetrics {
@@ -310,6 +311,7 @@ function drawForegroundMask(
 export function ExperimentalDepthPreview({
     videoRef,
     enabled,
+    depthFrameRef,
 }: ExperimentalDepthPreviewProps) {
     const depthCanvasRef = useRef<HTMLCanvasElement>(null);
     const maskCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -337,6 +339,7 @@ export function ExperimentalDepthPreview({
         if (!enabled) {
             const depthCanvas = depthCanvasRef.current;
             const maskCanvas = maskCanvasRef.current;
+            depthFrameRef.current = null;
 
             depthCanvas?.getContext("2d")?.clearRect(
                 0,
@@ -559,6 +562,16 @@ export function ExperimentalDepthPreview({
                     width,
                     height
                 );
+                // Publish the smoothed depth map for the AR renderer.
+                // Copy the array so the next inference cannot mutate a frame
+                // currently being consumed by another component.
+                depthFrameRef.current = {
+                    data: new Float32Array(smoothedDepth),
+                    width,
+                    height,
+                    nearIsHigh: directionRef.current,
+                    timestamp: performance.now(),
+                };
 
                 previousMask = cleanedMask;
 
@@ -641,8 +654,9 @@ export function ExperimentalDepthPreview({
             smoothedDepth = null;
             previousRawDepth = null;
             previousMask = null;
+            depthFrameRef.current = null;
         };
-    }, [enabled, videoRef]);
+    }, [enabled, videoRef, depthFrameRef]);
 
     const displayedStatus = enabled ? status : "disabled";
     const displayedBackend = enabled ? backend : "Not initialized";

@@ -118,8 +118,8 @@ function getInitialPosition(index: number) {
 export function createSpatialSceneObject(
     type: SpatialPrimitiveType,
     index = 0,
-    personLayer: "behind",
-    personLayerMode: "auto",
+    personLayer: PersonLayer = "behind",
+    personLayerMode: PersonLayerMode = "auto",
 ): SpatialSceneObject {
 
     const PRIMITIVE_DIMENSIONS: Record<
@@ -146,7 +146,8 @@ export function createSpatialSceneObject(
         color: PRIMITIVE_COLORS[type],
         dimensions: { ...PRIMITIVE_DIMENSIONS[type] },
         visible: true,
-        personLayer: "behind",
+        personLayer,
+        personLayerMode,
     };
 }
 
@@ -161,8 +162,8 @@ export function createSpatialModelObject(
     fileName: string,
     sourceScene: THREE.Object3D,
     index = 0,
-    personLayer: "behind",
-    personLayerMode: "auto",
+    personLayer: PersonLayer = "behind",
+    personLayerMode: PersonLayerMode = "auto",
 ): SpatialSceneObject {
     const model = cloneSkeleton(sourceScene);
 
@@ -233,6 +234,8 @@ export function createSpatialModelObject(
         modelScene: normalizedScene,
         dimensions: normalizedDimensions,
         modelFileName: fileName,
+        personLayer,
+        personLayerMode,
     };
 }
 

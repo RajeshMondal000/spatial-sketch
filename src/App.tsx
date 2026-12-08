@@ -42,6 +42,11 @@ import {
   type StereoCaptureFolder,
 } from "./vision/stereoCapture";
 
+import type {
+  DepthFrame,
+  PersonDepthEstimate,
+} from "./vision/depthEstimation";
+
 import { createHandLandmarker, type InferenceDelegate } from "./vision/handLandmarker";
 import "./App.css";
 
@@ -101,9 +106,16 @@ import { DualCameraPanel } from "./components/DualCameraPanel";
 
 function App() {
   const videoRef = useRef<HTMLVideoElement>(null);
+
+  const depthFrameRef = useRef<DepthFrame | null>(null);
+
+  const personDepthRef =
+    useRef<PersonDepthEstimate | null>(null);
   const landmarkCanvasRef = useRef<HTMLCanvasElement>(null);
   // Secondary camera: DroidCam virtual webcam.
   const secondaryVideoRef = useRef<HTMLVideoElement>(null);
+
+
 
   const secondaryLandmarkCanvasRef =
     useRef<HTMLCanvasElement>(null);
@@ -1312,7 +1324,8 @@ function App() {
           background: "#03070d",
         }}
       >
-        <PrimaryCameraWorkspace cameraImageWidth={cameraImageWidth} cameraAspectRatio={cameraAspectRatio} status={status} debug={debug} grabbedObjectInfo={grabbedObjectInfo} hoveredSceneObjects={hoveredSceneObjects} startCamera={startCamera} stopCamera={stopCamera} settingsOpen={settingsOpen} setSettingsOpen={setSettingsOpen} videoRef={videoRef} landmarkCanvasRef={landmarkCanvasRef} activeSpatialPoint={activeSpatialPoint} calibratedFocalLengthPx={calibratedFocalLengthPx} stereoCalibration={stereoCalibration} sceneObjects={sceneObjects} selectedSceneObject={selectedSceneObject} hoveredObjectIds={hoveredObjectIds} error={error} experimentalFeatures={experimentalFeatures} />
+        <PrimaryCameraWorkspace cameraImageWidth={cameraImageWidth} cameraAspectRatio={cameraAspectRatio} status={status} debug={debug} grabbedObjectInfo={grabbedObjectInfo} hoveredSceneObjects={hoveredSceneObjects} startCamera={startCamera} stopCamera={stopCamera} settingsOpen={settingsOpen} setSettingsOpen={setSettingsOpen} videoRef={videoRef} landmarkCanvasRef={landmarkCanvasRef} activeSpatialPoint={activeSpatialPoint} calibratedFocalLengthPx={calibratedFocalLengthPx} stereoCalibration={stereoCalibration} sceneObjects={sceneObjects} selectedSceneObject={selectedSceneObject} hoveredObjectIds={hoveredObjectIds} error={error} experimentalFeatures={experimentalFeatures} depthFrameRef={depthFrameRef}
+          personDepthRef={personDepthRef} />
 
         {/* Optional Camera 2 preview. Its stream and inference keep running when hidden. */}
         <FloatingWindow
@@ -1433,6 +1446,7 @@ function App() {
               hoveredObjectIds={hoveredObjectIds}
               grabbedObjectId={grabbedObjectInfo?.objectId ?? null}
               handPoints={spatialHandPositions}
+              personDepthRef={personDepthRef}
             />
           </div>
         </FloatingWindow>
@@ -1656,6 +1670,7 @@ function App() {
 
                   <ExperimentalDepthPreview
                     videoRef={videoRef}
+                    depthFrameRef={depthFrameRef}
                     enabled={
                       experimentalFeatures.enabled &&
                       experimentalFeatures.depthPreview &&

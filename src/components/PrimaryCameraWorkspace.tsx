@@ -18,6 +18,13 @@ type PrimaryCameraWorkspaceProps = {
   settingsOpen: boolean;
   setSettingsOpen: import("react").Dispatch<import("react").SetStateAction<boolean>>;
   videoRef: import("react").RefObject<HTMLVideoElement | null>;
+  depthFrameRef: import("react").MutableRefObject<
+    import("../vision/depthEstimation").DepthFrame | null
+  >;
+
+  personDepthRef: import("react").MutableRefObject<
+    import("../vision/depthEstimation").PersonDepthEstimate | null
+  >;
   landmarkCanvasRef: import("react").RefObject<HTMLCanvasElement | null>;
   activeSpatialPoint: SpatialPoint | null;
   calibratedFocalLengthPx: number | null;
@@ -29,7 +36,7 @@ type PrimaryCameraWorkspaceProps = {
   error: string;
 };
 
-export function PrimaryCameraWorkspace({ cameraImageWidth, cameraAspectRatio, status, debug, grabbedObjectInfo, hoveredSceneObjects, startCamera, stopCamera, settingsOpen, setSettingsOpen, videoRef, landmarkCanvasRef, activeSpatialPoint, calibratedFocalLengthPx, stereoCalibration, sceneObjects, selectedSceneObject, hoveredObjectIds, experimentalFeatures, error }: PrimaryCameraWorkspaceProps) {
+export function PrimaryCameraWorkspace({ cameraImageWidth, cameraAspectRatio, status, debug, grabbedObjectInfo, hoveredSceneObjects, startCamera, stopCamera, settingsOpen, setSettingsOpen, videoRef, depthFrameRef, personDepthRef, landmarkCanvasRef, activeSpatialPoint, calibratedFocalLengthPx, stereoCalibration, sceneObjects, selectedSceneObject, hoveredObjectIds, experimentalFeatures, error }: PrimaryCameraWorkspaceProps) {
   return (
     <section
       className="camera-panel primary-camera-panel"
@@ -256,6 +263,8 @@ export function PrimaryCameraWorkspace({ cameraImageWidth, cameraAspectRatio, st
         <SpatialAROverlay
           videoRef={videoRef}
           experimentalFeatures={experimentalFeatures}
+          depthFrameRef={depthFrameRef}
+          personDepthRef={personDepthRef}
           point={activeSpatialPoint}
           enabled={status === "running"}
           imageWidth={cameraImageWidth}
