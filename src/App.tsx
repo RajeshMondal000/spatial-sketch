@@ -1401,22 +1401,12 @@ function App() {
         </FloatingWindow>
 
         {/* Settings drawer: all calibration and diagnostics stay here, hidden by default. */}
-        {settingsOpen && (
-          <div
-            onClick={() => setSettingsOpen(false)}
-            style={{
-              position: "absolute",
-              inset: 0,
-              zIndex: 90,
-              background: "rgba(2, 6, 12, 0.34)",
-              backdropFilter: "blur(2px)",
-            }}
-          />
-        )}
+
 
         <aside
           aria-hidden={!settingsOpen}
           onClick={(event) => event.stopPropagation()}
+
           style={{
             position: "absolute",
             top: 0,
@@ -1427,19 +1417,39 @@ function App() {
             display: "flex",
             flexDirection: "column",
             minHeight: 0,
-            background: "#0c1422",
-            borderLeft: "1px solid #2a3b52",
-            boxShadow: settingsOpen ? "-20px 0 55px rgba(0,0,0,0.38)" : "none",
-            transform: settingsOpen ? "translateX(0)" : "translateX(102%)",
+
+            // Fully transparent drawer.
+            background: "transparent",
+            borderLeft: "1px solid rgba(148, 163, 184, 0.18)",
+
+            // No opaque shadow over the camera.
+            boxShadow: "none",
+
+            transform: settingsOpen
+              ? "translateX(0)"
+              : "translateX(102%)",
+
             transition: "transform 220ms ease",
             pointerEvents: settingsOpen ? "auto" : "none",
             boxSizing: "border-box",
           }}
         >
-          <div style={{ height: 54, minHeight: 54, display: "flex", alignItems: "center", justifyContent: "space-between", padding: "0 16px", borderBottom: "1px solid #26364b", background: "#101c2c" }}>
+          <div style={{
+    height: 54,
+    minHeight: 54,
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    padding: "0 16px",
+
+    background: "transparent",
+    borderBottom: "1px solid rgba(148, 163, 184, 0.22)",
+
+    backdropFilter: "none",
+}}>
             <div>
-              <div style={{ fontSize: 13, fontWeight: 800 }}>Studio Settings</div>
-              <div style={{ color: "#8498b2", fontSize: 10, marginTop: 3 }}>Cameras · Calibration · Tracking</div>
+              <div style={{ fontSize: 13, fontWeight: 800, color: "#f8fafc", textShadow: "0 1px 2px rgba(0, 0, 0, 0.9)" }}>Studio Settings</div>
+              <div style={{ color: "#dbeafe", fontSize: 10, marginTop: 3, textShadow: "0 1px 2px rgba(0, 0, 0, 0.9)" }}>Cameras · Calibration · Tracking</div>
             </div>
             <button
               type="button"
@@ -1500,164 +1510,12 @@ function App() {
               secondaryDelegate={secondaryDelegate} />
 
 
-            <section className="calibration-panel stereo-calibration-panel">
-              <div className="calibration-heading">
-                <div>
-                  <span className="eyebrow">STAGE 02C / STEREO CALIBRATION</span>
-
-                  <h3>Capture Stereo Calibration Pairs</h3>
-
-                  <p>
-                    Capture the same stationary checkerboard position
-                    through both cameras. Images are saved locally as
-                    unmirrored PNG files.
-                  </p>
-                </div>
-
-                <span className={`detection-pill ${stereoFolderName ? "active" : ""
-                  }`}>
-                  {stereoFolderName ? "FOLDER READY" : "NOT CONFIGURED"}
-                </span>
-              </div>
-
-              <div className="stereo-board-settings">
-                <div className="calibration-field">
-                  <label htmlFor="board-columns">
-                    Inner corner columns
-                  </label>
-
-                  <input
-                    id="board-columns"
-                    type="number"
-                    min="3"
-                    max="20"
-                    value={stereoBoardColumns}
-                    disabled={stereoPairCount > 0}
-                    onChange={(event) =>
-                      setStereoBoardColumns(
-                        Math.max(3, Math.min(20, Number(event.target.value) || 9))
-                      )
-                    }
-                  />
-                </div>
-
-                <div className="calibration-field">
-                  <label htmlFor="board-rows">
-                    Inner corner rows
-                  </label>
-
-                  <input
-                    id="board-rows"
-                    type="number"
-                    min="3"
-                    max="20"
-                    value={stereoBoardRows}
-                    disabled={stereoPairCount > 0}
-                    onChange={(event) =>
-                      setStereoBoardRows(
-                        Math.max(3, Math.min(20, Number(event.target.value) || 6))
-                      )
-                    }
-                  />
-                </div>
-
-                <div className="calibration-field">
-                  <label htmlFor="board-square-size">
-                    Square size (mm)
-                  </label>
-
-                  <input
-                    id="board-square-size"
-                    type="number"
-                    min="5"
-                    max="100"
-                    step="0.5"
-                    value={stereoSquareSizeMm}
-                    disabled={stereoPairCount > 0}
-                    onChange={(event) =>
-                      setStereoSquareSizeMm(
-                        Math.max(5, Math.min(100, Number(event.target.value) || 25))
-                      )
-                    }
-                  />
-                </div>
-              </div>
-
-              <div className="stereo-capture-actions">
-                <button
-                  type="button"
-                  className="secondary-button"
-                  onClick={downloadStereoCheckerboard}
-                >
-                  Download checkerboard
-                </button>
-
-                <button
-                  type="button"
-                  className="secondary-button"
-                  onClick={() => void selectStereoCaptureFolder()}
-                >
-                  Choose output folder
-                </button>
-              </div>
-
-              <div className="stereo-pair-status">
-                <div>
-                  <span className="eyebrow">CAPTURED IMAGE PAIRS</span>
-                  <strong className="metric-value">
-                    {stereoPairCount}
-                  </strong>
-                  <small className="calibration-status-message">
-                    Recommended: 15–25 diverse pairs
-                  </small>
-                </div>
-
-                <button
-                  type="button"
-                  className="primary-button"
-                  onClick={() => void captureStereoCalibrationPair()}
-                  disabled={
-                    stereoCaptureBusy ||
-                    status !== "running" ||
-                    secondaryStatus !== "running" ||
-                    !stereoFolderName
-                  }
-                >
-                  {stereoCaptureBusy
-                    ? "Saving pair..."
-                    : "Capture stereo pair"}
-                </button>
-              </div>
-
-              <div className="technical-note">
-                <strong>Capture instructions</strong>
-
-                <p>
-                  Hold the checkerboard stationary and make sure all
-                  internal corners are clearly visible in both camera
-                  feeds. Capture one pair, then move and rotate the
-                  board before capturing another. Use different depths,
-                  tilts and positions across the workspace.
-                </p>
-              </div>
-
-              <p className="calibration-status-message">
-                {stereoFolderName
-                  ? `Saving to: ${stereoFolderName}`
-                  : "Choose an empty output folder first."}
-              </p>
-
-              <p className="calibration-status-message">
-                {stereoCaptureMessage}
-              </p>
-            </section>
-
-
-            {/* STAGE 02D: LIVE STEREO RECONSTRUCTION */}
-
-            <StereoRuntimePanel stereoCalibration={stereoCalibration} stereoCalibrationFileInputRef={stereoCalibrationFileInputRef} handleStereoCalibrationFile={handleStereoCalibrationFile} stereoCalibrationFileName={stereoCalibrationFileName} stereoCalibrationError={stereoCalibrationError} spatialInputMode={spatialInputMode} setSpatialInputMode={setSpatialInputMode} stereoFilterRef={stereoFilterRef} spatialFilterRef={spatialFilterRef} lastStereoPairKeyRef={lastStereoPairKeyRef} setStereoSpatialPoint={setStereoSpatialPoint} stereoSpatialPoint={stereoSpatialPoint} stereoDiagnostics={stereoDiagnostics} />
-
-
+            <div className="settings-group-heading">
+              <span className="eyebrow">
+                MONOCULAR TRACKING
+              </span>
+              <h3>Single Camera Configuration</h3>
+            </div>
 
             <div className="diagnostics-panel">
               <div className="panel-heading">
@@ -2250,13 +2108,183 @@ function App() {
               </button>
             </section>
 
+            <div className="settings-group-heading">
+              <span className="eyebrow">
+                STEREO VISION
+              </span>
+              <h3>Dual Camera Configuration</h3>
+              <p>
+                Stereo calibration and dual-camera reconstruction settings.
+              </p>
+            </div>
 
+            <section className="calibration-panel stereo-calibration-panel">
+              <div className="calibration-heading">
+                <div>
+                  <span className="eyebrow">STAGE 02C / STEREO CALIBRATION</span>
 
+                  <h3>Capture Stereo Calibration Pairs</h3>
 
+                  <p>
+                    Capture the same stationary checkerboard position
+                    through both cameras. Images are saved locally as
+                    unmirrored PNG files.
+                  </p>
+                </div>
 
+                <span className={`detection-pill ${stereoFolderName ? "active" : ""
+                  }`}>
+                  {stereoFolderName ? "FOLDER READY" : "NOT CONFIGURED"}
+                </span>
+              </div>
 
+              <div className="stereo-board-settings">
+                <div className="calibration-field">
+                  <label htmlFor="board-columns">
+                    Inner corner columns
+                  </label>
 
+                  <input
+                    id="board-columns"
+                    type="number"
+                    min="3"
+                    max="20"
+                    value={stereoBoardColumns}
+                    disabled={stereoPairCount > 0}
+                    onChange={(event) =>
+                      setStereoBoardColumns(
+                        Math.max(3, Math.min(20, Number(event.target.value) || 9))
+                      )
+                    }
+                  />
+                </div>
 
+                <div className="calibration-field">
+                  <label htmlFor="board-rows">
+                    Inner corner rows
+                  </label>
+
+                  <input
+                    id="board-rows"
+                    type="number"
+                    min="3"
+                    max="20"
+                    value={stereoBoardRows}
+                    disabled={stereoPairCount > 0}
+                    onChange={(event) =>
+                      setStereoBoardRows(
+                        Math.max(3, Math.min(20, Number(event.target.value) || 6))
+                      )
+                    }
+                  />
+                </div>
+
+                <div className="calibration-field">
+                  <label htmlFor="board-square-size">
+                    Square size (mm)
+                  </label>
+
+                  <input
+                    id="board-square-size"
+                    type="number"
+                    min="5"
+                    max="100"
+                    step="0.5"
+                    value={stereoSquareSizeMm}
+                    disabled={stereoPairCount > 0}
+                    onChange={(event) =>
+                      setStereoSquareSizeMm(
+                        Math.max(5, Math.min(100, Number(event.target.value) || 25))
+                      )
+                    }
+                  />
+                </div>
+              </div>
+
+              <div className="stereo-capture-actions">
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={downloadStereoCheckerboard}
+                >
+                  Download checkerboard
+                </button>
+
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={() => void selectStereoCaptureFolder()}
+                >
+                  Choose output folder
+                </button>
+              </div>
+
+              <div className="stereo-pair-status">
+                <div>
+                  <span className="eyebrow">CAPTURED IMAGE PAIRS</span>
+                  <strong className="metric-value">
+                    {stereoPairCount}
+                  </strong>
+                  <small className="calibration-status-message">
+                    Recommended: 15–25 diverse pairs
+                  </small>
+                </div>
+
+                <button
+                  type="button"
+                  className="primary-button"
+                  onClick={() => void captureStereoCalibrationPair()}
+                  disabled={
+                    stereoCaptureBusy ||
+                    status !== "running" ||
+                    secondaryStatus !== "running" ||
+                    !stereoFolderName
+                  }
+                >
+                  {stereoCaptureBusy
+                    ? "Saving pair..."
+                    : "Capture stereo pair"}
+                </button>
+              </div>
+
+              <div className="technical-note">
+                <strong>Capture instructions</strong>
+
+                <p>
+                  Hold the checkerboard stationary and make sure all
+                  internal corners are clearly visible in both camera
+                  feeds. Capture one pair, then move and rotate the
+                  board before capturing another. Use different depths,
+                  tilts and positions across the workspace.
+                </p>
+              </div>
+
+              <p className="calibration-status-message">
+                {stereoFolderName
+                  ? `Saving to: ${stereoFolderName}`
+                  : "Choose an empty output folder first."}
+              </p>
+
+              <p className="calibration-status-message">
+                {stereoCaptureMessage}
+              </p>
+            </section>
+
+            <StereoRuntimePanel
+              stereoCalibration={stereoCalibration}
+              stereoCalibrationFileInputRef={stereoCalibrationFileInputRef}
+              handleStereoCalibrationFile={handleStereoCalibrationFile}
+              stereoCalibrationFileName={stereoCalibrationFileName}
+              stereoCalibrationError={stereoCalibrationError}
+              spatialInputMode={spatialInputMode}
+              setSpatialInputMode={setSpatialInputMode}
+              stereoFilterRef={stereoFilterRef}
+              spatialFilterRef={spatialFilterRef}
+              lastStereoPairKeyRef={lastStereoPairKeyRef}
+              setStereoSpatialPoint={setStereoSpatialPoint}
+              stereoSpatialPoint={stereoSpatialPoint}
+              stereoDiagnostics={stereoDiagnostics}
+            />
           </div>
         </aside>
       </section>

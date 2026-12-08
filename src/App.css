@@ -2475,3 +2475,102 @@ body {
   min-width: 0;
   min-height: 0;
 }
+
+
+/* Transparent floating settings drawer */
+
+.studio-settings-column {
+  background: transparent !important;
+  backdrop-filter: none !important;
+  color: #f1f5f9;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+}
+
+/* Keep the camera visible while adding enough contrast for settings text. */
+.studio-settings-column>section,
+.studio-settings-column>.diagnostics-panel {
+  background: rgba(8, 15, 28, 0.46) !important;
+  border-color: rgba(148, 163, 184, 0.34) !important;
+  box-shadow: none !important;
+}
+
+/* Use brighter text against the live camera and translucent cards. */
+.studio-settings-column h3,
+.studio-settings-column h4,
+.studio-settings-column strong {
+  color: #f8fafc;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+}
+
+.studio-settings-column p,
+.studio-settings-column small,
+.studio-settings-column label,
+.studio-settings-column .metric-label,
+.studio-settings-column .metric-description,
+.studio-settings-column .calibration-hint,
+.studio-settings-column .calibration-status-message,
+.studio-settings-column .sample-measurement span {
+  color: #dbeafe !important;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+}
+
+.studio-settings-column .eyebrow {
+  color: #67d7ff;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+}
+
+/* Inner settings blocks stay translucent but darker than their panels. */
+.studio-settings-column .metric-card,
+.studio-settings-column .pipeline-card,
+.studio-settings-column .calibration-card,
+.studio-settings-column .calibration-result,
+.studio-settings-column .camera-device-card,
+.studio-settings-column .stereo-pair-status,
+.studio-settings-column .stereo-calibration-file,
+.studio-settings-column .stereo-live-status,
+.studio-settings-column .camera-layout-settings,
+.studio-settings-column .spatial-coordinate-readout>div {
+  background: rgba(4, 10, 20, 0.68) !important;
+  border-color: rgba(148, 163, 184, 0.3);
+}
+
+.studio-settings-column .technical-note {
+  background: rgba(16, 18, 22, 0.72) !important;
+}
+
+.studio-settings-column .scene-manager-panel [style*="background"]:not(button):not(span),
+.studio-settings-column .calibration-panel [style*="background"]:not(input):not(canvas) {
+  background: rgba(4, 10, 20, 0.68) !important;
+}
+
+/* Preserve readable controls. */
+.studio-settings-column input,
+.studio-settings-column select,
+.studio-settings-column textarea {
+  color: #f8fafc;
+  background-color: rgba(3, 8, 18, 0.86) !important;
+  text-shadow: none;
+}
+
+/* Keep the settings header visually separate without hiding footage. */
+.studio-settings-column .calibration-heading {
+  background: transparent;
+}
+
+.settings-group-heading {
+  padding: 12px 4px;
+  margin: 12px 0 14px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.22);
+}
+
+.settings-group-heading h3 {
+  margin: 5px 0;
+  font-size: 16px;
+  color: #e2e8f0;
+}
+
+.settings-group-heading p {
+  margin: 5px 0 0;
+  font-size: 11px;
+  color: #94a3b8;
+}
