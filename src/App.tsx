@@ -57,7 +57,7 @@ import {
   saveExperimentalFeatures,
   type ExperimentalFeatures,
 } from "./config/experimentalFeatures";
-
+import { PersonLayerSettings } from "./components/PersonLayerSettings";
 
 import {
 
@@ -1513,234 +1513,42 @@ function App() {
               boxSizing: "border-box",
             }}
           >
-            <section
-              className="calibration-panel"
-              style={{
-                marginBottom: 14,
-                border: "1px solid rgba(168, 85, 247, 0.35)",
-                background: "linear-gradient(145deg, #17152b, #101827)",
-              }}
-            >
-              <div className="calibration-heading">
-                <div>
-                  <span className="eyebrow" style={{ color: "#c4b5fd" }}>
-                    ADVANCED / OPT-IN
-                  </span>
-                  <h3>Experimental Features</h3>
-                  <p>
-                    Optional features that are still being tested. They may have
-                    performance limitations or inconsistent results.
-                  </p>
-                </div>
-                <span className="detection-pill">EXPERIMENTAL</span>
-              </div>
-
-              <label
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 12,
-                  padding: 12,
-                  marginTop: 12,
-                  background: "#111d30",
-                  border: "1px solid #35445d",
-                  borderRadius: 9,
-                }}
-              >
-                <span>
-                  <strong style={{ display: "block", fontSize: 12 }}>
-                    Enable experimental features
-                  </strong>
-                  <small style={{ color: "#91a1b6", fontSize: 10 }}>
-                    Master switch for all experimental functionality
-                  </small>
-                </span>
-
-                <input
-                  type="checkbox"
-                  checked={experimentalFeatures.enabled}
-                  onChange={(event) =>
-                    updateExperimentalFeature({
-                      enabled: event.target.checked,
-                    })
-                  }
-                  style={{ width: 18, height: 18, accentColor: "#a78bfa" }}
-                />
-              </label>
-
-              <div style={{ opacity: experimentalFeatures.enabled ? 1 : 0.48 }}>
-                <label
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 12,
-                    padding: 12,
-                    marginTop: 9,
-                    background: "#111d30",
-                    border: "1px solid #293a50",
-                    borderRadius: 9,
-                  }}
-                >
-                  <span>
-                    <strong style={{ display: "block", fontSize: 11 }}>
-                      Person-aware occlusion
-                    </strong>
-                    <small style={{ color: "#91a1b6", fontSize: 9 }}>
-                      Hide virtual objects behind detected people
-                    </small>
-                    <small style={{ display: "block", color: "#c4b5fd", fontSize: 9, marginTop: 4 }}>
-                      Experimental · May affect performance
-                    </small>
-                  </span>
-
-                  <input
-                    type="checkbox"
-                    checked={experimentalFeatures.personOcclusion}
-                    disabled={!experimentalFeatures.enabled}
-                    onChange={(event) =>
-                      updateExperimentalFeature({
-                        personOcclusion: event.target.checked,
-                      })
-                    }
-                    style={{ width: 18, height: 18, accentColor: "#a78bfa" }}
-                  />
-                </label>
-
-                <div
-                  style={{
-                    padding: 12,
-                    marginTop: 9,
-                    background: "#111d30",
-                    border: "1px solid #293a50",
-                    borderRadius: 9,
-                    opacity: 0.65,
-                  }}
-                >
-
-                  <label
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      gap: 12,
-                      padding: 12,
-                      marginTop: 9,
-                      background: "#111d30",
-                      border: "1px solid #293a50",
-                      borderRadius: 9,
-                    }}
-                  >
-                    <span>
-                      <strong style={{ display: "block", fontSize: 11 }}>
-                        Depth estimation preview
-                      </strong>
-                      <small style={{ color: "#91a1b6", fontSize: 9 }}>
-                        Generate a live relative-depth map from the camera
-                      </small>
-                      <small
-                        style={{
-                          display: "block",
-                          color: "#c4b5fd",
-                          fontSize: 9,
-                          marginTop: 4,
-                        }}
-                      >
-                        Experimental · Requires model download
-                      </small>
-                    </span>
-
-                    <input
-                      type="checkbox"
-                      checked={experimentalFeatures.depthPreview}
-                      disabled={!experimentalFeatures.enabled}
-                      onChange={(event) =>
-                        updateExperimentalFeature({
-                          depthPreview: event.target.checked,
-                        })
-                      }
-                      style={{
-                        width: 18,
-                        height: 18,
-                        accentColor: "#a78bfa",
-                      }}
-                    />
-                  </label>
-
-                  <ExperimentalDepthPreview
-                    videoRef={videoRef}
-                    depthFrameRef={depthFrameRef}
-                    enabled={
-                      experimentalFeatures.enabled &&
-                      experimentalFeatures.depthPreview &&
-                      status === "running"
-                    }
-                  />
-
-                  <div
-                    style={{
-                      padding: 12,
-                      marginTop: 9,
-                      background: "#111d30",
-                      border: "1px solid #293a50",
-                      borderRadius: 9,
-                      opacity: 0.65,
-                    }}
-                  >
-                    <div
-                      style={{
-                        display: "flex",
-                        justifyContent: "space-between",
-                        gap: 8,
-                      }}
-                    >
-                      <strong style={{ fontSize: 11 }}>
-                        Depth-aware occlusion
-                      </strong>
-                      <span className="detection-pill">COMING SOON</span>
-                    </div>
-
-                    <small
-                      style={{
-                        display: "block",
-                        color: "#91a1b6",
-                        fontSize: 9,
-                        marginTop: 5,
-                      }}
-                    >
-                      Use depth estimates to hide virtual objects behind real-world
-                      surfaces. This will be implemented after depth-map validation.
-                    </small>
-                  </div>
-
-                  <small style={{ display: "block", color: "#91a1b6", fontSize: 9, marginTop: 5 }}>
-                    Estimate real-world scene depth to hide virtual objects behind
-                    desks, chairs, walls, and other surfaces.
-                  </small>
-                </div>
-              </div>
-
-              <button
-                type="button"
-                className="secondary-button"
-                onClick={() =>
-                  setExperimentalFeatures({ ...DEFAULT_EXPERIMENTAL_FEATURES })
-                }
-                style={{ width: "100%", marginTop: 12, fontSize: 10 }}
-              >
-                Reset experimental preferences
-              </button>
-            </section>
 
 
-            {/* =====================================================
-    STAGE 3B: 3D SCENE MANAGER
-   ===================================================== */}
 
-            <SceneManagerPanel sceneObjects={sceneObjects} addSceneObject={addSceneObject} modelFileInputRef={modelFileInputRef} handleModelImport={handleModelImport} modelImportBusy={modelImportBusy} modelImportMessage={modelImportMessage} clearSceneObjects={clearSceneObjects} selectedSceneObject={selectedSceneObject} selectedSceneObjectIdRef={selectedSceneObjectIdRef} setSelectedSceneObjectId={setSelectedSceneObjectId} updateSceneObject={updateSceneObject} spatialPoint={spatialPoint} setInteractionMessage={setInteractionMessage} duplicateSceneObject={duplicateSceneObject} deleteSelectedSceneObject={deleteSelectedSceneObject} interactionMessage={interactionMessage} gestureDepthMode={gestureDepthMode} setGestureDepthMode={setGestureDepthMode} objectGestureRef={objectGestureRefs} twoHandActive={twoHandActive} twoHandStatus={twoHandStatus} />
+            {/* STAGE 3B: 3D SCENE MANAGER */}
 
-            <DualCameraPanel refreshCameraDevices={refreshCameraDevices} status={status} primaryCameraId={primaryCameraId} setPrimaryCameraId={setPrimaryCameraId} cameraDevices={cameraDevices} primaryCameraLabel={primaryCameraLabel} primaryReportedFps={primaryReportedFps} secondaryStatus={secondaryStatus} secondaryCameraId={secondaryCameraId} setSecondaryCameraId={setSecondaryCameraId} secondaryPreviewMirrored={secondaryPreviewMirrored} setSecondaryPreviewMirrored={setSecondaryPreviewMirrored} secondaryCameraLabel={secondaryCameraLabel} startSecondaryCamera={startSecondaryCamera} primaryActiveDeviceId={primaryActiveDeviceId} stopSecondaryCamera={stopSecondaryCamera} secondaryMetrics={secondaryMetrics} secondaryHandDetected={secondaryHandDetected} secondaryDelegate={secondaryDelegate} />
+            <SceneManagerPanel sceneObjects={sceneObjects} addSceneObject={addSceneObject}
+              modelFileInputRef={modelFileInputRef}
+              handleModelImport={handleModelImport}
+              modelImportBusy={modelImportBusy}
+              modelImportMessage={modelImportMessage}
+              clearSceneObjects={clearSceneObjects}
+              selectedSceneObject={selectedSceneObject}
+              selectedSceneObjectIdRef={selectedSceneObjectIdRef}
+              setSelectedSceneObjectId={setSelectedSceneObjectId}
+              updateSceneObject={updateSceneObject}
+              spatialPoint={spatialPoint} setInteractionMessage={setInteractionMessage}
+              duplicateSceneObject={duplicateSceneObject}
+              deleteSelectedSceneObject={deleteSelectedSceneObject} interactionMessage={interactionMessage}
+              gestureDepthMode={gestureDepthMode}
+              setGestureDepthMode={setGestureDepthMode} objectGestureRef={objectGestureRefs}
+              twoHandActive={twoHandActive} twoHandStatus={twoHandStatus} />
+
+            <DualCameraPanel refreshCameraDevices={refreshCameraDevices}
+              status={status} primaryCameraId={primaryCameraId} setPrimaryCameraId={setPrimaryCameraId}
+              cameraDevices={cameraDevices}
+              primaryCameraLabel={primaryCameraLabel} primaryReportedFps={primaryReportedFps}
+              secondaryStatus={secondaryStatus} secondaryCameraId={secondaryCameraId}
+              setSecondaryCameraId={setSecondaryCameraId}
+              secondaryPreviewMirrored={secondaryPreviewMirrored}
+              setSecondaryPreviewMirrored={setSecondaryPreviewMirrored}
+              secondaryCameraLabel={secondaryCameraLabel}
+              startSecondaryCamera={startSecondaryCamera}
+              primaryActiveDeviceId={primaryActiveDeviceId}
+              stopSecondaryCamera={stopSecondaryCamera} secondaryMetrics={secondaryMetrics}
+              secondaryHandDetected={secondaryHandDetected}
+              secondaryDelegate={secondaryDelegate} />
 
 
             <section className="calibration-panel stereo-calibration-panel">
@@ -2353,6 +2161,251 @@ function App() {
                   </div>
                 )}
             </section>
+
+            <section
+              className="calibration-panel"
+              style={{
+                marginBottom: 14,
+                border: "1px solid rgba(168, 85, 247, 0.35)",
+                background: "linear-gradient(145deg, #17152b, #101827)",
+              }}
+            >
+              <div className="calibration-heading">
+                <div>
+                  <span className="eyebrow" style={{ color: "#c4b5fd" }}>
+                    ADVANCED / OPT-IN
+                  </span>
+                  <h3>Experimental Features</h3>
+                  <p>
+                    Optional features that are still being tested. They may have
+                    performance limitations or inconsistent results.
+                  </p>
+                </div>
+                <span className="detection-pill">EXPERIMENTAL</span>
+              </div>
+
+              <label
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 12,
+                  padding: 12,
+                  marginTop: 12,
+                  background: "#111d30",
+                  border: "1px solid #35445d",
+                  borderRadius: 9,
+                }}
+              >
+                <span>
+                  <strong style={{ display: "block", fontSize: 12 }}>
+                    Enable experimental features
+                  </strong>
+                  <small style={{ color: "#91a1b6", fontSize: 10 }}>
+                    Master switch for all experimental functionality
+                  </small>
+                </span>
+
+                <input
+                  type="checkbox"
+                  checked={experimentalFeatures.enabled}
+                  onChange={(event) =>
+                    updateExperimentalFeature({
+                      enabled: event.target.checked,
+                    })
+                  }
+                  style={{ width: 18, height: 18, accentColor: "#a78bfa" }}
+                />
+              </label>
+
+              <div style={{ opacity: experimentalFeatures.enabled ? 1 : 0.48 }}>
+                <label
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 12,
+                    padding: 12,
+                    marginTop: 9,
+                    background: "#111d30",
+                    border: "1px solid #293a50",
+                    borderRadius: 9,
+                  }}
+                >
+                  <span>
+                    <strong style={{ display: "block", fontSize: 11 }}>
+                      Person-aware occlusion
+                    </strong>
+                    <small style={{ color: "#91a1b6", fontSize: 9 }}>
+                      Hide virtual objects behind detected people
+                    </small>
+                    <small style={{ display: "block", color: "#c4b5fd", fontSize: 9, marginTop: 4 }}>
+                      Experimental · May affect performance
+                    </small>
+                  </span>
+
+                  <input
+                    type="checkbox"
+                    checked={experimentalFeatures.personOcclusion}
+                    disabled={!experimentalFeatures.enabled}
+                    onChange={(event) =>
+                      updateExperimentalFeature({
+                        personOcclusion: event.target.checked,
+                      })
+                    }
+                    style={{ width: 18, height: 18, accentColor: "#a78bfa" }}
+                  />
+                </label>
+
+                <div
+                  style={{
+                    padding: 12,
+                    marginTop: 9,
+                    background: "#111d30",
+                    border: "1px solid #293a50",
+                    borderRadius: 9,
+                    opacity: 0.65,
+                  }}
+                >
+
+                  <label
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 12,
+                      padding: 12,
+                      marginTop: 9,
+                      background: "#111d30",
+                      border: "1px solid #293a50",
+                      borderRadius: 9,
+                    }}
+                  >
+                    <span>
+                      <strong style={{ display: "block", fontSize: 11 }}>
+                        Depth estimation preview
+                      </strong>
+                      <small style={{ color: "#91a1b6", fontSize: 9 }}>
+                        Generate a live relative-depth map from the camera
+                      </small>
+                      <small
+                        style={{
+                          display: "block",
+                          color: "#c4b5fd",
+                          fontSize: 9,
+                          marginTop: 4,
+                        }}
+                      >
+                        Experimental · Requires model download
+                      </small>
+                    </span>
+
+                    <input
+                      type="checkbox"
+                      checked={experimentalFeatures.depthPreview}
+                      disabled={!experimentalFeatures.enabled}
+                      onChange={(event) =>
+                        updateExperimentalFeature({
+                          depthPreview: event.target.checked,
+                        })
+                      }
+                      style={{
+                        width: 18,
+                        height: 18,
+                        accentColor: "#a78bfa",
+                      }}
+                    />
+                  </label>
+
+                  <ExperimentalDepthPreview
+                    videoRef={videoRef}
+                    depthFrameRef={depthFrameRef}
+                    enabled={
+                      experimentalFeatures.enabled &&
+                      experimentalFeatures.depthPreview &&
+                      status === "running"
+                    }
+                  />
+
+                  <div
+                    style={{
+                      padding: 12,
+                      marginTop: 9,
+                      background: "#111d30",
+                      border: "1px solid #293a50",
+                      borderRadius: 9,
+                      opacity: 0.65,
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        gap: 8,
+                      }}
+                    >
+                      <strong style={{ fontSize: 11 }}>
+                        Depth-aware occlusion
+                      </strong>
+                      <span className="detection-pill">COMING SOON</span>
+                    </div>
+
+                    <small
+                      style={{
+                        display: "block",
+                        color: "#91a1b6",
+                        fontSize: 9,
+                        marginTop: 5,
+                      }}
+                    >
+                      Use depth estimates to hide virtual objects behind real-world
+                      surfaces. This will be implemented after depth-map validation.
+                    </small>
+                  </div>
+
+                  <small style={{ display: "block", color: "#91a1b6", fontSize: 9, marginTop: 5 }}>
+                    Estimate real-world scene depth to hide virtual objects behind
+                    desks, chairs, walls, and other surfaces.
+                  </small>
+                </div>
+              </div>
+
+              <div
+                style={{
+                  marginTop: 12,
+                  paddingTop: 12,
+                  borderTop: "1px solid #35455c",
+                  opacity: experimentalFeatures.enabled ? 1 : 0.45,
+                  pointerEvents: experimentalFeatures.enabled
+                    ? "auto"
+                    : "none",
+                }}
+              >
+                <PersonLayerSettings
+                  selectedSceneObject={selectedSceneObject}
+                  updateSceneObject={updateSceneObject}
+                />
+              </div>
+
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={() =>
+                  setExperimentalFeatures({ ...DEFAULT_EXPERIMENTAL_FEATURES })
+                }
+                style={{ width: "100%", marginTop: 12, fontSize: 10 }}
+              >
+                Reset experimental preferences
+              </button>
+            </section>
+
+
+
+
+
+
+
+
           </div>
         </aside>
       </section>

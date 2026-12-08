@@ -1,4 +1,3 @@
-
 import type { SpatialSceneObject } from "./spatialScene";
 
 export interface SpatialScreenHit {
@@ -118,45 +117,32 @@ export function findSpatialObjectAtImagePoint({
             cy -
             fy * object.position.y / z;
 
-        let radiusMeters: number;
+        const dimensions = object.dimensions ?? {
+            x: 0.12,
+            y: 0.12,
+            z: 0.12,
+        };
 
-        switch (object.type) {
-            case "model":
-                radiusMeters = 0.12;
-                break;
+        // Use the object's actual dimensions rather than a fixed
+        // radius for every primitive.
+        const radiusMeters =
+            0.5 *
+            Math.hypot(
+                dimensions.x,
+                dimensions.y,
+                dimensions.z
+            ) *
+            object.scale;
 
-            case "sphere":
-                radiusMeters = 0.065;
-                break;
-
-            case "torus":
-                radiusMeters = 0.07;
-                break;
-
-            case "cylinder":
-                radiusMeters = 0.09;
-                break;
-
-            case "cone":
-                radiusMeters = 0.085;
-                break;
-
-            default:
-                radiusMeters = 0.105;
-                break;
-        }
-
-        radiusMeters *= object.scale;
-
-        // Project the approximate bounding radius into pixels.
+        // Project the conservative bounding radius into image pixels.
         const radiusX = Math.max(
-            28,
-            fx * radiusMeters / z + 18
+            8,
+            (fx * radiusMeters) / z + 5
         );
 
         const radiusY = Math.max(
-            28,
-            fy * radiusMeters / z + 18
+            8,
+            (fy * radiusMeters) / z + 5
         );
 
         const normalizedDistance = Math.hypot(
@@ -181,8 +167,7 @@ export function findSpatialObjectAtImagePoint({
         }
     }
 
-    // A little margin makes grabbing less frustrating.
-    return bestHit && bestHit.score <= 1.15
+    return bestHit && bestHit.score <= 1.0
         ? bestHit
         : null;
 }

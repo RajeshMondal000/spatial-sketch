@@ -350,10 +350,10 @@ export function useSpatialInteraction({ focalLengthPxRef, gestureDepthModeRef, h
         return {
           pinchRatio: pinchDistance / palmWidth,
 
-          // Landmark 9 is the centre of the palm.
+          // Use the index fingertip as the spatial reference.
           center: {
-            x: hand[9].x,
-            y: hand[9].y,
+            x: hand[8].x,
+            y: hand[8].y,
           },
         };
       };
@@ -673,43 +673,11 @@ export function useSpatialInteraction({ focalLengthPxRef, gestureDepthModeRef, h
           return true;
         }
 
-        const matrix =
-          stereoCalibrationRef.current?.camera1.matrix;
-
-        const fx =
-          matrix?.[0]?.[0] ??
-          focalLengthPxRef.current ??
-          width / (
-            2 * Math.tan(
-              horizontalFovDeg * Math.PI / 360
-            )
-          );
-
-        const fy = matrix?.[1]?.[1] ?? fx;
-
-        const cx = matrix?.[0]?.[2] ?? width / 2;
-        const cy = matrix?.[1]?.[2] ?? height / 2;
-
-        // Project the midpoint of both hands onto the
-        // selected object's existing depth plane.
-        const midpointOnPlane = {
-          x: (
-            (1 - centerX) * width -
-            (width - cx)
-          ) * selected.position.z / fx,
-
-          y: (
-            cy - centerY * height
-          ) * selected.position.z / fy,
-
-          z: selected.position.z,
-        };
-
-        // Maintain the original offset between the object
-        // and the midpoint of the two hands.
+        // Keep the object centered on the midpoint between
+        // the two index fingertips.
         gesture.positionOffset = {
-          x: selected.position.x - midpointOnPlane.x,
-          y: selected.position.y - midpointOnPlane.y,
+          x: 0,
+          y: 0,
           z: 0,
         };
 
@@ -947,8 +915,8 @@ export function useSpatialInteraction({ focalLengthPxRef, gestureDepthModeRef, h
       };
 
       const targetPosition = {
-        x: currentMidpoint.x + gesture.positionOffset.x,
-        y: currentMidpoint.y + gesture.positionOffset.y,
+        x: currentMidpoint.x,
+        y: currentMidpoint.y,
         z: gesture.objectDepth,
       };
 
@@ -963,8 +931,8 @@ export function useSpatialInteraction({ focalLengthPxRef, gestureDepthModeRef, h
         1 - Math.exp(-deltaTime / timeConstant);
 
       // Time constants in seconds.
-      const positionAlpha = getSmoothingAlpha(0.075);
-      const scaleAlpha = getSmoothingAlpha(0.12);
+      const positionAlpha = getSmoothingAlpha(0.055);
+      const scaleAlpha = getSmoothingAlpha(0.10);
       const rotationAlpha = getSmoothingAlpha(0.09);
       const horizontalRotationAlpha = getSmoothingAlpha(0.12);
 
