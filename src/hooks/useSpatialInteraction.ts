@@ -38,12 +38,18 @@ const YAW_DEADZONE_DEG = 2;
 const YAW_GAIN = 1.8;
 const YAW_MAX_DEG = 180;
 
-// IMPROVEMENT: while a two-hand grab is active, fingers must open further
-// before it counts as a release (hysteresis). This stops the grab from
-// dropping while the palms twist and the pinch partly occludes itself.
-const TWO_HAND_START_PINCH_RATIO = 0.40;
-const TWO_HAND_RELEASE_PINCH_RATIO_IDLE = 0.62;
-const TWO_HAND_RELEASE_PINCH_RATIO_ACTIVE = 0.72;
+// Pinch detection thresholds.
+// Lower ratio = fingers closer together.
+const SINGLE_HAND_START_PINCH_RATIO = 0.22;
+const SINGLE_HAND_RELEASE_PINCH_RATIO = 0.38;
+const SINGLE_HAND_CONFIRM_MS = 90;
+const SINGLE_HAND_RELEASE_MS = 140;
+
+const TWO_HAND_START_PINCH_RATIO = 0.22;
+const TWO_HAND_RELEASE_PINCH_RATIO_IDLE = 0.38;
+const TWO_HAND_RELEASE_PINCH_RATIO_ACTIVE = 0.45;
+
+const TWO_HAND_CONTINUE_PINCH_RATIO = 0.30;
 
 export type TwoHandGestureState = {
   active: boolean;
@@ -225,7 +231,10 @@ export function useSpatialInteraction({
       if (!gesture.pinching) {
         releaseCandidateSinceRef.current[handIndex] = null;
 
-        if (smoothedPinchRatio < 0.40) {
+        if (
+          smoothedPinchRatio <
+          SINGLE_HAND_START_PINCH_RATIO
+        ) {
           if (pinchCandidateSinceRef.current[handIndex] === null) {
             pinchCandidateSinceRef.current[handIndex] = timestamp;
           }
@@ -233,7 +242,7 @@ export function useSpatialInteraction({
           if (
             timestamp -
             pinchCandidateSinceRef.current[handIndex]! >=
-            60
+            SINGLE_HAND_CONFIRM_MS
           ) {
             pinching = true;
             pinchCandidateSinceRef.current[handIndex] = null;
@@ -248,7 +257,10 @@ export function useSpatialInteraction({
       if (gesture.pinching) {
         pinchCandidateSinceRef.current[handIndex] = null;
 
-        if (smoothedPinchRatio > 0.62) {
+        if (
+          smoothedPinchRatio >
+          SINGLE_HAND_RELEASE_PINCH_RATIO
+        ) {
           if (releaseCandidateSinceRef.current[handIndex] === null) {
             releaseCandidateSinceRef.current[handIndex] = timestamp;
           }
@@ -256,7 +268,7 @@ export function useSpatialInteraction({
           if (
             timestamp -
             releaseCandidateSinceRef.current[handIndex]! >=
-            140
+            SINGLE_HAND_RELEASE_MS
           ) {
             pinching = false;
             releaseCandidateSinceRef.current[handIndex] = null;
@@ -770,7 +782,8 @@ export function useSpatialInteraction({
           if (
             selectedObject &&
             remainingHand &&
-            getHandMetrics(remainingHand, 0, false).pinchRatio < 0.48
+            getHandMetrics(remainingHand, 0, false).pinchRatio <
+              TWO_HAND_CONTINUE_PINCH_RATIO
           ) {
             // The remaining hand continues the grab.
             // When the second array entry is absent, the remaining
@@ -844,8 +857,8 @@ export function useSpatialInteraction({
         second.pinchRatio < TWO_HAND_START_PINCH_RATIO;
 
       const bothReleased =
-        first.pinchRatio > 0.62 &&
-        second.pinchRatio > 0.62 &&
+        first.pinchRatio > TWO_HAND_RELEASE_PINCH_RATIO_IDLE &&
+        second.pinchRatio > TWO_HAND_RELEASE_PINCH_RATIO_IDLE &&
         handReleased[0] &&
         handReleased[1];
 
@@ -876,7 +889,7 @@ export function useSpatialInteraction({
 
         if (selectedObject) {
           // Continue with whichever hand is still pinching.
-          if (first.pinchRatio < 0.48) {
+          if (first.pinchRatio < TWO_HAND_CONTINUE_PINCH_RATIO) {
             continueWithOneHand(
               firstHand,
               0,
@@ -887,7 +900,7 @@ export function useSpatialInteraction({
             return false;
           }
 
-          if (second.pinchRatio < 0.48) {
+          if (second.pinchRatio < TWO_HAND_CONTINUE_PINCH_RATIO) {
             continueWithOneHand(
               secondHand,
               1,
@@ -944,9 +957,19 @@ export function useSpatialInteraction({
         deltaY
       );
 
+      // Z-ROTATION FIX: the first/second hand order can swap between
+      // frames (or when the hands cross), which flipped this angle by 180
+      // degrees and broke Z rotation. Always measure the line from the hand
+      // with the smaller image x to the one with the larger image x, so the
+      // angle is order-independent and stays within (-90, 90) degrees.
+      const [lineStart, lineEnd] =
+        first.center.x <= second.center.x
+          ? [first, second]
+          : [second, first];
+
       const handAngle = Math.atan2(
-        deltaY,
-        deltaX
+        (lineEnd.center.y - lineStart.center.y) * height,
+        (lineEnd.center.x - lineStart.center.x) * width
       );
 
       // --------------------------------------------------
