@@ -201,11 +201,11 @@ export function useSpatialInteraction({
           y: filteredPointer.y,
         };
 
-      // Keep the original filtered (distorted) image coordinates
-      // for hit-testing. spatialHitTest performs undistortion itself.
+      // Use the same raw fingertip coordinates as the hover
+      // indicator for object acquisition.
       const indexTip = {
-        x: filteredPointer.x,
-        y: filteredPointer.y,
+        x: rawIndexTip.x,
+        y: rawIndexTip.y,
       };
 
       // Continuously check projected X/Y overlap.
@@ -246,67 +246,71 @@ export function useSpatialInteraction({
         z: depthMeters,
       });
 
+
       // --------------------------------------------------
-      // START PINCH: acquire the object in 2D X/Y range.
+      // START PINCH / RETRY OBJECT ACQUISITION
       // --------------------------------------------------
 
-      if (!gesture.pinching && pinching) {
+      const pinchStarted = !gesture.pinching && pinching;
+
+      if (pinchStarted) {
         gesture.pinching = true;
-
-        const nearestObject = hit?.object ?? null;
-
-        if (nearestObject) {
-          gesture.grabbedObjectId = nearestObject.id;
-
-          // Locked mode uses the object's depth plane.
-          // Tracked mode uses hand Z only when available.
-          if (
-            gestureDepthModeRef.current === "tracked" &&
-            point
-          ) {
-            gesture.offset = {
-              x: nearestObject.position.x - point.x,
-              y: nearestObject.position.y - point.y,
-              z: nearestObject.position.z - point.z,
-            };
-          } else {
-            const handOnObjectPlane =
-              getPointOnDepthPlane(
-                nearestObject.position.z
-              );
-
-            gesture.offset = {
-              x: nearestObject.position.x - handOnObjectPlane.x,
-              y: nearestObject.position.y - handOnObjectPlane.y,
-              z: 0,
-            };
-          }
-
-          selectedSceneObjectIdRef.current =
-            nearestObject.id;
-
-          setSelectedSceneObjectId(nearestObject.id);
-
-          setInteractionMessage(
-            `GRABBED · ${nearestObject.name}`
-          );
-
-          setGrabFeedback({
-            objectId: nearestObject.id,
-            objectName: nearestObject.name,
-            mode: "one-hand",
-          });
-        } else {
-          gesture.grabbedObjectId = null;
-          gesture.offset = null;
-
-          setInteractionMessage(
-            "No object in X/Y range. Move the index fingertip over an object and pinch."
-          );
-
-          setGrabFeedback(null);
-        }
       }
+
+      // Keep trying to acquire an object while the pinch is
+      // held. This prevents a missed first frame from blocking
+      // the entire grab attempt.
+      if (
+        gesture.pinching &&
+        pinching &&
+        !gesture.grabbedObjectId &&
+        hit
+      ) {
+        const nearestObject = hit.object;
+
+        gesture.grabbedObjectId = nearestObject.id;
+
+        // Locked mode uses the object's depth plane.
+        // Tracked mode uses hand Z only when available.
+        if (
+          gestureDepthModeRef.current === "tracked" &&
+          point
+        ) {
+          gesture.offset = {
+            x: nearestObject.position.x - point.x,
+            y: nearestObject.position.y - point.y,
+            z: nearestObject.position.z - point.z,
+          };
+        } else {
+          const handOnObjectPlane = getPointOnDepthPlane(
+            nearestObject.position.z
+          );
+
+          gesture.offset = {
+            x: nearestObject.position.x - handOnObjectPlane.x,
+            y: nearestObject.position.y - handOnObjectPlane.y,
+            z: 0,
+          };
+        }
+
+        selectedSceneObjectIdRef.current = nearestObject.id;
+        setSelectedSceneObjectId(nearestObject.id);
+
+        setInteractionMessage(`GRABBED · ${nearestObject.name}`);
+
+        setGrabFeedback({
+          objectId: nearestObject.id,
+          objectName: nearestObject.name,
+          mode: "one-hand",
+        });
+      } else if (pinchStarted && !hit) {
+        setInteractionMessage(
+          "Pinch detected. Move your fingertip over an object to grab it."
+        );
+
+        setGrabFeedback(null);
+      }
+
 
       // --------------------------------------------------
       // RELEASE PINCH.
