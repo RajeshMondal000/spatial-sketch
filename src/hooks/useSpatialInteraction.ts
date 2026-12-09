@@ -471,10 +471,11 @@ export function useSpatialInteraction({
         return {
           pinchRatio: pinchDistance / palmWidth,
 
-          // Use the index fingertip as the spatial reference.
+          // Palm centre is more stable than the index fingertip
+          // when the fingers move during a pinch.
           center: {
-            x: hand[8].x,
-            y: hand[8].y,
+            x: hand[9].x,
+            y: hand[9].y,
           },
         };
       };
@@ -987,10 +988,10 @@ export function useSpatialInteraction({
           )
           : 0;
 
-      // Screen-left hand and screen-right hand produce opposite
-      // directions for equivalent sideways palm movements.
+      // Both palm normals are canonicalized to the same
+      // camera-facing hemisphere, so use their average.
       const horizontalDelta =
-        (firstYawDelta - secondYawDelta) / 2;
+        (firstYawDelta + secondYawDelta) / 2;
 
       const yawDeadzone = THREE.MathUtils.degToRad(2.5);
 
