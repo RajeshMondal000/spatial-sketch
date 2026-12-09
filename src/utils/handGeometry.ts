@@ -368,3 +368,85 @@ export function averagePalmNormal(
 
 
 
+
+/**
+ * IMPROVEMENT: rotation-invariant hand scale used to normalise pinch distance.
+ *
+ * The old code divided thumb-index distance by the 2D width of the palm
+ * (index MCP -> pinky MCP). That width collapses when the palm turns toward
+ * the side (exactly what happens during Y-rotation), so the pinch ratio
+ * inflated, looked like "fingers opened", and the two-hand grab was released.
+ *
+ * The wrist -> middle-MCP length does not shrink when the palm yaws, so we use
+ * whichever of the two measures is larger. The 0.72 factor keeps the value
+ * close to the old palm width when the palm faces the camera, so existing
+ * pinch thresholds keep working.
+ */
+export function getHandScale(hand: NormalizedLandmark[]): number {
+  const span = Math.hypot(
+    hand[5].x - hand[17].x,
+    hand[5].y - hand[17].y
+  );
+
+  const length = Math.hypot(
+    hand[0].x - hand[9].x,
+    hand[0].y - hand[9].y
+  );
+
+  return Math.max(0.001, span, length * 0.72);
+}
+
+/** Across-palm vector (index MCP -> pinky MCP) projected on the world X/Z plane. */
+export type PalmAcrossVector = { x: number; z: number };
+
+/**
+ * IMPROVEMENT: Y-rotation input.
+ *
+ * Instead of the palm-normal yaw (which flips by 180 degrees whenever the
+ * palm passes edge-on because of the camera-facing canonicalisation), we track
+ * the line across the palm in the horizontal (X/Z) plane. It never flips and
+ * its angle changes smoothly as the hand twists left/right.
+ *
+ * Returns null when the palm is nearly edge-on (vector too short to trust).
+ */
+export function estimateAcrossPalmVectorXZ(
+  landmarks: WorldHandLandmark[] | null
+): PalmAcrossVector | null {
+  if (!landmarks || landmarks.length < 18) {
+    return null;
+  }
+
+  const x = landmarks[17].x - landmarks[5].x;
+  const z = landmarks[17].z - landmarks[5].z;
+
+  const magnitude = Math.hypot(x, z);
+
+  // World landmarks are in metres; a palm is about 7 cm across.
+  if (!Number.isFinite(magnitude) || magnitude < 0.02) {
+    return null;
+  }
+
+  return { x, z };
+}
+
+/**
+ * Signed angle (radians) the palm has twisted since `start`.
+ *
+ * Positive  = palm turned INWARD (pinky edge swings toward the camera,
+ *             palm faces the user's body centre).
+ * Negative  = palm turned outward.
+ *
+ * The sign is independent of which hand it is, because it is derived from
+ * which side of the palm the pinky is on at the start.
+ */
+export function palmYawLeanRadians(
+  start: PalmAcrossVector,
+  current: PalmAcrossVector
+): number {
+  const cross = start.x * current.z - start.z * current.x;
+  const dot = start.x * current.x + start.z * current.z;
+
+  const delta = Math.atan2(cross, dot);
+
+  return start.x >= 0 ? -delta : delta;
+}

@@ -12,7 +12,10 @@ import type { GrabbedObjectInfo, ObjectGestureState } from "../types/app.types";
 import { createObjectGestureState } from "../types/app.types";
 import {
   averagePalmNormal,
-  estimatePalmNormal,
+  estimateAcrossPalmVectorXZ,
+  getHandScale,
+  palmYawLeanRadians,
+  type PalmAcrossVector,
   type WorldHandLandmark,
 } from "../utils/handGeometry";
 import {
@@ -26,6 +29,21 @@ import {
 } from "../vision/spatialMapping";
 import type { SpatialSceneObject } from "../vision/spatialScene";
 import type { StereoCalibration } from "../vision/stereoReconstruction";
+
+// IMPROVEMENT: tunable Y-rotation constants.
+// If the cube turns the wrong way for "left hand inward" / "right hand inward",
+// change YAW_DIRECTION to -1 (that is the only thing you need to flip).
+const YAW_DIRECTION = 1;
+const YAW_DEADZONE_DEG = 2;
+const YAW_GAIN = 1.8;
+const YAW_MAX_DEG = 180;
+
+// IMPROVEMENT: while a two-hand grab is active, fingers must open further
+// before it counts as a release (hysteresis). This stops the grab from
+// dropping while the palms twist and the pinch partly occludes itself.
+const TWO_HAND_START_PINCH_RATIO = 0.40;
+const TWO_HAND_RELEASE_PINCH_RATIO_IDLE = 0.62;
+const TWO_HAND_RELEASE_PINCH_RATIO_ACTIVE = 0.72;
 
 export type TwoHandGestureState = {
   active: boolean;
@@ -107,6 +125,35 @@ export function useSpatialInteraction({
     null,
     null,
   ]);
+  const twoHandReleaseSinceRef = useRef<
+    [number | null, number | null]
+  >([null, null]);
+
+  // IMPROVEMENT: remembers the last object each fingertip hovered over.
+  // While the fingers close to pinch, the fingertip often slides off the
+  // object for a frame or two and the grab used to fail. A short memory
+  // (300 ms) fixes that.
+  const lastHitRef = useRef<
+    [
+      { objectId: string; at: number } | null,
+      { objectId: string; at: number } | null
+    ]
+  >([null, null]);
+
+  // IMPROVEMENT: smoothed per-hand pinch ratio for two-hand mode, so single
+  // noisy frames no longer start or cancel a two-hand grab.
+  const twoHandPinchRatioRef = useRef<[number | null, number | null]>([
+    null,
+    null,
+  ]);
+
+  // IMPROVEMENT: per-role (screen-left / screen-right hand) Y-rotation state.
+  const twoHandYawRef = useRef<{
+    left: PalmAcrossVector | null;
+    right: PalmAcrossVector | null;
+    leftLean: number;
+    rightLean: number;
+  }>({ left: null, right: null, leftLean: 0, rightLean: 0 });
 
   const handleSceneGesture = useCallback(
     (
@@ -121,6 +168,7 @@ export function useSpatialInteraction({
       // Depth is no longer required for object acquisition.
       if (!landmarks || landmarks.length < 21) {
         pointerFiltersRef.current[handIndex].reset();
+        lastHitRef.current[handIndex] = null;
         pinchRatioFiltersRef.current[handIndex] = null;
         pinchCandidateSinceRef.current[handIndex] = null;
         releaseCandidateSinceRef.current[handIndex] = null;
@@ -150,10 +198,9 @@ export function useSpatialInteraction({
         landmarks[8]
       );
 
-      const palmSpan = Math.max(
-        0.001,
-        distance2D(landmarks[5], landmarks[17])
-      );
+      // IMPROVEMENT: normalise by a rotation-invariant hand scale
+      // (see getHandScale) so twisting the palm does not fake a release.
+      const palmSpan = getHandScale(landmarks);
 
       const rawPinchRatio = pinchDistance / palmSpan;
 
@@ -250,11 +297,15 @@ export function useSpatialInteraction({
 
       const rawIndexTip = landmarks[8];
 
+      // IMPROVEMENT: drag with the midpoint between thumb and index tip.
+      // The index tip alone shifts while the fingers close, which made the
+      // object jump or drift right after grabbing. The pinch midpoint stays
+      // put, so movement feels anchored to the pinch.
       const filteredPointer =
         pointerFiltersRef.current[handIndex].update(
           {
-            x: rawIndexTip.x,
-            y: rawIndexTip.y,
+            x: (landmarks[4].x + rawIndexTip.x) / 2,
+            y: (landmarks[4].y + rawIndexTip.y) / 2,
             z: 0,
           },
           timestamp
@@ -298,6 +349,26 @@ export function useSpatialInteraction({
         cameraIntrinsics: activeIntrinsics,
       });
 
+      // IMPROVEMENT: grab-target memory (see lastHitRef).
+      if (hit && !gesture.pinching) {
+        lastHitRef.current[handIndex] = {
+          objectId: hit.object.id,
+          at: timestamp,
+        };
+      }
+
+      const recentHit = lastHitRef.current[handIndex];
+
+      const recentHitObject =
+        recentHit && timestamp - recentHit.at <= 300
+          ? sceneObjectsRef.current.find(
+            (object) =>
+              object.id === recentHit.objectId && object.visible
+          ) ?? null
+          : null;
+
+      const grabTarget = hit?.object ?? recentHitObject;
+
       // Movement projection uses the undistorted coordinates exactly once.
       const pointerX = (1 - correctedPointer.x) * width;
       const pointerY = correctedPointer.y * height;
@@ -335,9 +406,11 @@ export function useSpatialInteraction({
         gesture.pinching &&
         pinching &&
         !gesture.grabbedObjectId &&
-        hit
+        grabTarget
       ) {
-        const nearestObject = hit.object;
+        const nearestObject = grabTarget;
+
+        lastHitRef.current[handIndex] = null;
 
         gesture.grabbedObjectId = nearestObject.id;
 
@@ -374,7 +447,7 @@ export function useSpatialInteraction({
           objectName: nearestObject.name,
           mode: "one-hand",
         });
-      } else if (pinchStarted && !hit) {
+      } else if (pinchStarted && !grabTarget) {
         setInteractionMessage(
           "Pinch detected. Move your fingertip over an object to grab it."
         );
@@ -532,26 +605,35 @@ export function useSpatialInteraction({
       };
 
       const getHandMetrics = (
-        hand: NormalizedLandmark[]
+        hand: NormalizedLandmark[],
+        handIndex: 0 | 1,
+        smooth = true
       ) => {
         const pinchDistance = Math.hypot(
           hand[4].x - hand[8].x,
           hand[4].y - hand[8].y
         );
 
-        const palmWidth = Math.max(
-          0.001,
-          Math.hypot(
-            hand[5].x - hand[17].x,
-            hand[5].y - hand[17].y
-          )
-        );
+        // IMPROVEMENT: rotation-invariant scale (see getHandScale).
+        const rawPinchRatio = pinchDistance / getHandScale(hand);
+
+        // IMPROVEMENT: light smoothing of the pinch ratio so one jittery
+        // frame cannot start or cancel a two-hand grab. Always based on the
+        // current frame plus this ref; handleSceneGesture's filter is not
+        // used because it is skipped during two-hand mode.
+        const previousRatio = twoHandPinchRatioRef.current[handIndex];
+
+        const pinchRatio =
+          smooth && previousRatio !== null
+            ? previousRatio + 0.5 * (rawPinchRatio - previousRatio)
+            : rawPinchRatio;
+
+        if (smooth) {
+          twoHandPinchRatioRef.current[handIndex] = pinchRatio;
+        }
 
         return {
-          pinchRatio: pinchDistance / palmWidth,
-
-          // Palm centre is more stable than the index fingertip
-          // when the fingers move during a pinch.
+          pinchRatio,
           center: {
             x: hand[9].x,
             y: hand[9].y,
@@ -564,16 +646,6 @@ export function useSpatialInteraction({
         while (angle < -Math.PI) angle += Math.PI * 2;
 
         return angle;
-      };
-
-      const getPalmYaw = (
-        worldHand: WorldHandLandmark[] | null
-      ): number | null => {
-        const normal = estimatePalmNormal(worldHand);
-
-        if (!normal) return null;
-
-        return Math.atan2(normal.x, -normal.z);
       };
 
       const getProjectionParameters = () => {
@@ -666,6 +738,8 @@ export function useSpatialInteraction({
         firstHand.length < 21 ||
         secondHand.length < 21
       ) {
+        twoHandPinchRatioRef.current = [null, null];
+
         if (gesture.active) {
           const selectedObject = sceneObjectsRef.current.find(
             (object) => object.id === gesture.targetObjectId
@@ -680,7 +754,7 @@ export function useSpatialInteraction({
           if (
             selectedObject &&
             remainingHand &&
-            getHandMetrics(remainingHand).pinchRatio < 0.48
+            getHandMetrics(remainingHand, 0, false).pinchRatio < 0.48
           ) {
             // The remaining hand continues the grab.
             // When the second array entry is absent, the remaining
@@ -720,16 +794,44 @@ export function useSpatialInteraction({
         return false;
       }
 
-      const first = getHandMetrics(firstHand);
-      const second = getHandMetrics(secondHand);
+      const first = getHandMetrics(firstHand, 0);
+      const second = getHandMetrics(secondHand, 1);
+
+      const handMetrics = [first, second] as const;
+
+      // IMPROVEMENT: stricter (higher) release threshold while active.
+      const releaseRatio = gesture.active
+        ? TWO_HAND_RELEASE_PINCH_RATIO_ACTIVE
+        : TWO_HAND_RELEASE_PINCH_RATIO_IDLE;
+
+      const handReleased = handMetrics.map((hand, index) => {
+        if (hand.pinchRatio > releaseRatio) {
+          if (twoHandReleaseSinceRef.current[index] === null) {
+            twoHandReleaseSinceRef.current[index] = timestamp;
+          }
+
+          return (
+            timestamp -
+            twoHandReleaseSinceRef.current[index]! >= 140
+          );
+        }
+
+        twoHandReleaseSinceRef.current[index] = null;
+        return false;
+      });
+
+      const eitherHandReleased =
+        handReleased[0] || handReleased[1];
 
       const bothPinching =
-        first.pinchRatio < 0.32 &&
-        second.pinchRatio < 0.32;
+        first.pinchRatio < TWO_HAND_START_PINCH_RATIO &&
+        second.pinchRatio < TWO_HAND_START_PINCH_RATIO;
 
       const bothReleased =
-        first.pinchRatio > 0.48 &&
-        second.pinchRatio > 0.48;
+        first.pinchRatio > 0.62 &&
+        second.pinchRatio > 0.62 &&
+        handReleased[0] &&
+        handReleased[1];
 
       // After completing a two-hand gesture, wait for both
       // hands to open before allowing one-hand grabbing again.
@@ -751,13 +853,7 @@ export function useSpatialInteraction({
       // RELEASE ACTIVE TWO-HAND TRANSFORMATION
       // --------------------------------------------------
 
-      if (
-        gesture.active &&
-        (
-          first.pinchRatio >= 0.48 ||
-          second.pinchRatio >= 0.48
-        )
-      ) {
+      if (gesture.active && eitherHandReleased) {
         const selectedObject = sceneObjectsRef.current.find(
           (object) => object.id === gesture.targetObjectId
         );
@@ -896,9 +992,26 @@ export function useSpatialInteraction({
           secondWorldHand
         );
 
-        // Capture each hand's horizontal orientation independently.
-        gesture.startFirstPalmYaw = getPalmYaw(firstWorldHand);
-        gesture.startSecondPalmYaw = getPalmYaw(secondWorldHand);
+        // IMPROVEMENT: capture each hand's across-palm vector for Y rotation.
+        // Hands are identified by screen position, not array order, because
+        // the first/second order can swap between frames. The view is
+        // mirrored, so the hand with the larger raw x is the on-screen left.
+        const startLeftIsFirst = first.center.x > second.center.x;
+
+        twoHandYawRef.current = {
+          left: estimateAcrossPalmVectorXZ(
+            startLeftIsFirst ? firstWorldHand : secondWorldHand
+          ),
+          right: estimateAcrossPalmVectorXZ(
+            startLeftIsFirst ? secondWorldHand : firstWorldHand
+          ),
+          leftLean: 0,
+          rightLean: 0,
+        };
+
+        // Legacy per-hand yaw baselines are no longer used.
+        gesture.startFirstPalmYaw = null;
+        gesture.startSecondPalmYaw = null;
 
         gesture.startScreenAngle = handAngle;
 
@@ -1045,90 +1158,78 @@ export function useSpatialInteraction({
       }
 
       // --------------------------------------------------
-      // Y ROTATION: INDEPENDENT LEFT / RIGHT PALM CONTROL
+      // Y ROTATION: INWARD PALM TWIST OF EACH HAND
       // --------------------------------------------------
+      //
+      // IMPROVEMENT (this is the Y-rotation fix). Old problems:
+      //  1. Palm-normal yaw flipped by 180 degrees when the palm went
+      //     edge-on, and any hand beyond 35 degrees was ignored, so the cube
+      //     snapped back exactly when you rotated far enough.
+      //  2. The right hand's sign was inverted, so rotating both hands
+      //     inward gave two equal values that cancelled to zero.
+      //  3. The pinch ratio (see getHandScale) inflated when the palm
+      //     twisted, which released the grab and ended the gesture.
+      //
+      // New behaviour:
+      //  - Left hand turned inward  -> cube turns left.
+      //  - Right hand turned inward -> cube turns right.
+      //  - Both turned inward equally -> they cancel (cube stays still).
+      //  - Palm too edge-on to measure -> hold the last value (no snap back).
 
-      const currentFirstYaw = getPalmYaw(firstWorldHand);
-      const currentSecondYaw = getPalmYaw(secondWorldHand);
+      const leftIsFirst = first.center.x > second.center.x;
+      const leftWorldHand = leftIsFirst ? firstWorldHand : secondWorldHand;
+      const rightWorldHand = leftIsFirst ? secondWorldHand : firstWorldHand;
+      const yawState = twoHandYawRef.current;
 
-      const firstYawDelta =
-        gesture.startFirstPalmYaw !== null &&
-          currentFirstYaw !== null
-          ? normalizeAngle(
-            currentFirstYaw - gesture.startFirstPalmYaw
-          )
-          : 0;
+      const updateLean = (
+        baseline: PalmAcrossVector | null,
+        worldHand: WorldHandLandmark[] | null,
+        previousLean: number
+      ) => {
+        const currentVector = estimateAcrossPalmVectorXZ(worldHand);
 
-      const secondYawDelta =
-        gesture.startSecondPalmYaw !== null &&
-          currentSecondYaw !== null
-          ? normalizeAngle(
-            currentSecondYaw - gesture.startSecondPalmYaw
-          )
-          : 0;
+        // Hold the last value when the hand cannot be measured.
+        if (!baseline || !currentVector) return previousLean;
 
-      // Convert each hand's yaw into an inward/outward contribution.
-      // The first hand is screen-left; the second is screen-right.
-      const leftContribution = firstYawDelta;
-      const rightContribution = -secondYawDelta;
+        const rawLean = palmYawLeanRadians(baseline, currentVector);
 
-      // Reject sudden palm-normal flips and tracking jumps.
-      const maxValidYaw = THREE.MathUtils.degToRad(35);
+        // Light smoothing: world-landmark depth is noisy.
+        return previousLean + 0.45 * (rawLean - previousLean);
+      };
 
-      const leftValid =
-        Math.abs(leftContribution) < maxValidYaw;
+      yawState.leftLean = updateLean(
+        yawState.left,
+        leftWorldHand,
+        yawState.leftLean
+      );
 
-      const rightValid =
-        Math.abs(rightContribution) < maxValidYaw;
+      yawState.rightLean = updateLean(
+        yawState.right,
+        rightWorldHand,
+        yawState.rightLean
+      );
 
-      const leftYaw = leftValid ? leftContribution : 0;
-      const rightYaw = rightValid ? rightContribution : 0;
+      // Smooth deadzone: removes tremor without a sudden jump at the edge.
+      const yawDeadzone = THREE.MathUtils.degToRad(YAW_DEADZONE_DEG);
 
-      const yawDeadzone = THREE.MathUtils.degToRad(3);
+      const applyDeadzone = (value: number) =>
+        Math.abs(value) <= yawDeadzone
+          ? 0
+          : value - Math.sign(value) * yawDeadzone;
 
-      let horizontalDelta = 0;
-
-      // When both hands contribute in opposite directions,
-      // treat them as competing inputs.
-      if (
-        leftValid &&
-        rightValid &&
-        leftYaw * rightYaw < 0
-      ) {
-        const difference = leftYaw + rightYaw;
-
-        // Similar movements cancel. A significantly faster hand
-        // can still control the cube, but at reduced sensitivity.
-        if (Math.abs(difference) > yawDeadzone) {
-          horizontalDelta = difference * 0.35;
-        }
-      } else {
-        // One hand is moving, or both contributions agree.
-        // Use the average, with reduced sensitivity when both move.
-        const activeCount =
-          Number(leftValid && Math.abs(leftYaw) > yawDeadzone) +
-          Number(rightValid && Math.abs(rightYaw) > yawDeadzone);
-
-        if (activeCount === 1) {
-          horizontalDelta =
-            Math.abs(leftYaw) > Math.abs(rightYaw)
-              ? leftYaw
-              : rightYaw;
-        } else if (activeCount === 2) {
-          horizontalDelta = (leftYaw + rightYaw) * 0.35;
-        }
-      }
-
-      if (Math.abs(horizontalDelta) < yawDeadzone) {
-        horizontalDelta = 0;
-      }
+      // Right-inward adds, left-inward subtracts.
+      const horizontalDelta =
+        applyDeadzone(yawState.rightLean) -
+        applyDeadzone(yawState.leftLean);
 
       const yawDegrees =
-        THREE.MathUtils.radToDeg(horizontalDelta) * 0.9;
+        THREE.MathUtils.radToDeg(horizontalDelta) *
+        YAW_GAIN *
+        YAW_DIRECTION;
 
       rotationTarget.y =
         gesture.startRotation.y +
-        Math.max(-110, Math.min(110, yawDegrees));
+        Math.max(-YAW_MAX_DEG, Math.min(YAW_MAX_DEG, yawDegrees));
 
       // TRANSLATION:
       // Move the midpoint onto the object's existing depth plane.
