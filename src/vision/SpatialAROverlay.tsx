@@ -906,6 +906,7 @@ export default function SpatialAROverlay({
                 personOcclusion: false,
                 depthPreview: false,
                 depthOcclusion: false,
+                calibratedTracking: false,
             },
         });
 
@@ -1241,6 +1242,7 @@ export default function SpatialAROverlay({
                     personOcclusion: false,
                     depthPreview: false,
                     depthOcclusion: false,
+                    calibratedTracking: false,
 
                 },
             })

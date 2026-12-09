@@ -93,6 +93,21 @@ export function useSpatialInteraction({
     new OneEuroFilter3D(),
   ]);
 
+  const pinchRatioFiltersRef = useRef<[number | null, number | null]>([
+    null,
+    null,
+  ]);
+
+  const pinchCandidateSinceRef = useRef<[number | null, number | null]>([
+    null,
+    null,
+  ]);
+
+  const releaseCandidateSinceRef = useRef<[number | null, number | null]>([
+    null,
+    null,
+  ]);
+
   const handleSceneGesture = useCallback(
     (
       point: SpatialPoint | null,
@@ -106,6 +121,9 @@ export function useSpatialInteraction({
       // Depth is no longer required for object acquisition.
       if (!landmarks || landmarks.length < 21) {
         pointerFiltersRef.current[handIndex].reset();
+        pinchRatioFiltersRef.current[handIndex] = null;
+        pinchCandidateSinceRef.current[handIndex] = null;
+        releaseCandidateSinceRef.current[handIndex] = null;
 
         if (gesture.pinching) {
           gesture.pinching = false;
@@ -137,11 +155,65 @@ export function useSpatialInteraction({
         distance2D(landmarks[5], landmarks[17])
       );
 
-      const pinchRatio = pinchDistance / palmSpan;
+      const rawPinchRatio = pinchDistance / palmSpan;
 
-      const pinching = gesture.pinching
-        ? pinchRatio < 0.48
-        : pinchRatio < 0.30;
+      // Smooth each hand independently.
+      const previousRatio = pinchRatioFiltersRef.current[handIndex];
+
+      const smoothedPinchRatio =
+        previousRatio === null
+          ? rawPinchRatio
+          : previousRatio +
+          0.35 * (rawPinchRatio - previousRatio);
+
+      pinchRatioFiltersRef.current[handIndex] = smoothedPinchRatio;
+
+      let pinching = gesture.pinching;
+
+      // Start only after the pinch remains stable briefly.
+      if (!gesture.pinching) {
+        releaseCandidateSinceRef.current[handIndex] = null;
+
+        if (smoothedPinchRatio < 0.40) {
+          if (pinchCandidateSinceRef.current[handIndex] === null) {
+            pinchCandidateSinceRef.current[handIndex] = timestamp;
+          }
+
+          if (
+            timestamp -
+            pinchCandidateSinceRef.current[handIndex]! >=
+            60
+          ) {
+            pinching = true;
+            pinchCandidateSinceRef.current[handIndex] = null;
+          }
+        } else {
+          pinchCandidateSinceRef.current[handIndex] = null;
+        }
+      }
+
+      // Release only when the fingers have clearly separated
+      // for a sustained period.
+      if (gesture.pinching) {
+        pinchCandidateSinceRef.current[handIndex] = null;
+
+        if (smoothedPinchRatio > 0.62) {
+          if (releaseCandidateSinceRef.current[handIndex] === null) {
+            releaseCandidateSinceRef.current[handIndex] = timestamp;
+          }
+
+          if (
+            timestamp -
+            releaseCandidateSinceRef.current[handIndex]! >=
+            140
+          ) {
+            pinching = false;
+            releaseCandidateSinceRef.current[handIndex] = null;
+          }
+        } else {
+          releaseCandidateSinceRef.current[handIndex] = null;
+        }
+      }
 
       const video = videoRef.current;
 
@@ -246,7 +318,6 @@ export function useSpatialInteraction({
         z: depthMeters,
       });
 
-
       // --------------------------------------------------
       // START PINCH / RETRY OBJECT ACQUISITION
       // --------------------------------------------------
@@ -310,7 +381,6 @@ export function useSpatialInteraction({
 
         setGrabFeedback(null);
       }
-
 
       // --------------------------------------------------
       // RELEASE PINCH.
@@ -421,10 +491,19 @@ export function useSpatialInteraction({
       }
     },
     [
-      cameraIntrinsics, focalLengthPxRef, gestureDepthModeRef, horizontalFovDeg,
-      objectGestureRef, sceneObjectsRef, selectedSceneObjectIdRef, setGrabFeedback,
-      setInteractionMessage, setSceneObjects, setSelectedSceneObjectId,
-      stereoCalibrationRef, videoRef,
+      cameraIntrinsics,
+      focalLengthPxRef,
+      gestureDepthModeRef,
+      horizontalFovDeg,
+      objectGestureRef,
+      sceneObjectsRef,
+      selectedSceneObjectIdRef,
+      setGrabFeedback,
+      setInteractionMessage,
+      setSceneObjects,
+      setSelectedSceneObjectId,
+      stereoCalibrationRef,
+      videoRef,
     ]
   );
 
@@ -589,7 +668,7 @@ export function useSpatialInteraction({
       ) {
         if (gesture.active) {
           const selectedObject = sceneObjectsRef.current.find(
-            object => object.id === gesture.targetObjectId
+            (object) => object.id === gesture.targetObjectId
           );
 
           const remainingHand = (firstHand?.length ?? 0) >= 21
@@ -680,7 +759,7 @@ export function useSpatialInteraction({
         )
       ) {
         const selectedObject = sceneObjectsRef.current.find(
-          object => object.id === gesture.targetObjectId
+          (object) => object.id === gesture.targetObjectId
         );
 
         if (selectedObject) {
@@ -903,7 +982,6 @@ export function useSpatialInteraction({
         )
       );
 
-
       // --------------------------------------------------
       // ROTATION: TWO-HAND SCREEN-SPACE ORIENTATION
       // --------------------------------------------------
@@ -966,9 +1044,10 @@ export function useSpatialInteraction({
           Math.max(-110, Math.min(110, pitchDegrees));
       }
 
-      // Y ROTATION:
-      // Do not average the two palm normals for horizontal rotation.
-      // Each hand contributes independently.
+      // --------------------------------------------------
+      // Y ROTATION: INDEPENDENT LEFT / RIGHT PALM CONTROL
+      // --------------------------------------------------
+
       const currentFirstYaw = getPalmYaw(firstWorldHand);
       const currentSecondYaw = getPalmYaw(secondWorldHand);
 
@@ -988,20 +1067,64 @@ export function useSpatialInteraction({
           )
           : 0;
 
-      // Both palm normals are canonicalized to the same
-      // camera-facing hemisphere, so use their average.
-      const horizontalDelta =
-        (firstYawDelta + secondYawDelta) / 2;
+      // Convert each hand's yaw into an inward/outward contribution.
+      // The first hand is screen-left; the second is screen-right.
+      const leftContribution = firstYawDelta;
+      const rightContribution = -secondYawDelta;
 
-      const yawDeadzone = THREE.MathUtils.degToRad(2.5);
+      // Reject sudden palm-normal flips and tracking jumps.
+      const maxValidYaw = THREE.MathUtils.degToRad(35);
 
-      const stableYawDelta =
-        Math.abs(horizontalDelta) < yawDeadzone
-          ? 0
-          : horizontalDelta;
+      const leftValid =
+        Math.abs(leftContribution) < maxValidYaw;
+
+      const rightValid =
+        Math.abs(rightContribution) < maxValidYaw;
+
+      const leftYaw = leftValid ? leftContribution : 0;
+      const rightYaw = rightValid ? rightContribution : 0;
+
+      const yawDeadzone = THREE.MathUtils.degToRad(3);
+
+      let horizontalDelta = 0;
+
+      // When both hands contribute in opposite directions,
+      // treat them as competing inputs.
+      if (
+        leftValid &&
+        rightValid &&
+        leftYaw * rightYaw < 0
+      ) {
+        const difference = leftYaw + rightYaw;
+
+        // Similar movements cancel. A significantly faster hand
+        // can still control the cube, but at reduced sensitivity.
+        if (Math.abs(difference) > yawDeadzone) {
+          horizontalDelta = difference * 0.35;
+        }
+      } else {
+        // One hand is moving, or both contributions agree.
+        // Use the average, with reduced sensitivity when both move.
+        const activeCount =
+          Number(leftValid && Math.abs(leftYaw) > yawDeadzone) +
+          Number(rightValid && Math.abs(rightYaw) > yawDeadzone);
+
+        if (activeCount === 1) {
+          horizontalDelta =
+            Math.abs(leftYaw) > Math.abs(rightYaw)
+              ? leftYaw
+              : rightYaw;
+        } else if (activeCount === 2) {
+          horizontalDelta = (leftYaw + rightYaw) * 0.35;
+        }
+      }
+
+      if (Math.abs(horizontalDelta) < yawDeadzone) {
+        horizontalDelta = 0;
+      }
 
       const yawDegrees =
-        THREE.MathUtils.radToDeg(stableYawDelta) * 0.9;
+        THREE.MathUtils.radToDeg(horizontalDelta) * 0.9;
 
       rotationTarget.y =
         gesture.startRotation.y +
@@ -1053,7 +1176,6 @@ export function useSpatialInteraction({
       const getSmoothingAlpha = (timeConstant: number) =>
         1 - Math.exp(-deltaTime / timeConstant);
 
-
       // --------------------------------------------------
       // INDEPENDENT AXIS ROTATION SMOOTHING
       // --------------------------------------------------
@@ -1084,7 +1206,6 @@ export function useSpatialInteraction({
           rotationAlpha *
           (rotationTarget.z - selectedObject.rotation.z),
       };
-
 
       const updatedObjects = sceneObjectsRef.current.map(
         (object) => {
@@ -1127,10 +1248,21 @@ export function useSpatialInteraction({
       return true;
     },
     [
-      focalLengthPxRef, horizontalFovDeg, objectGestureRef, sceneObjectsRef,
-      selectedSceneObjectIdRef, setGrabFeedback, setInteractionMessage, setSceneObjects,
-      setSelectedSceneObjectId, setTwoHandActive, setTwoHandStatus, stereoCalibrationRef,
-      twoHandGestureRef, twoHandStatusRef, videoRef,
+      focalLengthPxRef,
+      horizontalFovDeg,
+      objectGestureRef,
+      sceneObjectsRef,
+      selectedSceneObjectIdRef,
+      setGrabFeedback,
+      setInteractionMessage,
+      setSceneObjects,
+      setSelectedSceneObjectId,
+      setTwoHandActive,
+      setTwoHandStatus,
+      stereoCalibrationRef,
+      twoHandGestureRef,
+      twoHandStatusRef,
+      videoRef,
     ]
   );
 
