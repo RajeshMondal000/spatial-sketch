@@ -4,6 +4,7 @@ export interface ExperimentalFeatures {
     personOcclusion: boolean;
     depthPreview: boolean;
     depthOcclusion: boolean;
+    calibratedTracking: boolean;
 }
 
 export const DEFAULT_EXPERIMENTAL_FEATURES: ExperimentalFeatures = {
@@ -11,6 +12,9 @@ export const DEFAULT_EXPERIMENTAL_FEATURES: ExperimentalFeatures = {
     personOcclusion: false,
     depthPreview: false,
     depthOcclusion: false,
+
+    // Camera intrinsics are opt-in until validated.
+    calibratedTracking: false,
 };
 
 const STORAGE_KEY = "spatial-sketch-experimental-features";
@@ -36,6 +40,7 @@ export function loadExperimentalFeatures(): ExperimentalFeatures {
             personOcclusion: value.personOcclusion === true,
             depthOcclusion: value.depthOcclusion === true,
             depthPreview: value.depthPreview === true,
+            calibratedTracking: value.calibratedTracking === true,
         };
     } catch {
         return { ...DEFAULT_EXPERIMENTAL_FEATURES };

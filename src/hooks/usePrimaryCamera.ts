@@ -41,6 +41,7 @@ type PrimaryCameraOptions = {
   focalLengthPxRef: MutableRefObject<number | null>;
   handSpatialFiltersRef: MutableRefObject<OneEuroFilter3D[]>;
   monocularCalibrationRef: MutableRefObject<MonocularCalibration | null>;
+  calibratedTrackingRef: MutableRefObject<boolean>;
   handleSceneGesture: (
     point: SpatialPoint | null,
     landmarks: NormalizedLandmark[] | null,
@@ -145,6 +146,7 @@ export function usePrimaryCamera({
   twoHandStatusRef,
   updateHandHoverTargets,
   updateStereoPoint,
+  calibratedTrackingRef,
   videoRef,
 }: PrimaryCameraOptions) {
   const stopCamera = useCallback(() => {
@@ -439,6 +441,7 @@ export function usePrimaryCamera({
           // INDEPENDENT TWO-HAND OBJECT PROXIMITY
           // --------------------------------------------------
 
+
           const monocular = monocularCalibrationRef.current;
 
           const monocularMatches =
@@ -452,6 +455,11 @@ export function usePrimaryCamera({
               video.videoWidth / video.videoHeight
             ) < 0.015;
 
+          // Monocular calibration is only applied when explicitly enabled.
+          const useMonocularCalibration =
+            calibratedTrackingRef.current &&
+            monocularMatches;
+
           const stereo = stereoCalibrationRef.current;
 
           const rawIntrinsics: CameraIntrinsics | null =
@@ -464,7 +472,7 @@ export function usePrimaryCamera({
                 skew: stereo.camera1.matrix[0][1] ?? 0,
                 distortion: stereo.camera1.distortion,
               }
-              : monocularMatches
+              : useMonocularCalibration && monocular
                 ? {
                   fx: monocular.focalLengthPx.fx,
                   fy: monocular.focalLengthPx.fy,
@@ -477,13 +485,13 @@ export function usePrimaryCamera({
 
           const calibrationWidth =
             stereo?.imageWidth ??
-            (monocularMatches
+            (useMonocularCalibration && monocular
               ? monocular.imageWidth
               : video.videoWidth);
 
           const calibrationHeight =
             stereo?.imageHeight ??
-            (monocularMatches
+            (useMonocularCalibration && monocular
               ? monocular.imageHeight
               : video.videoHeight);
 
@@ -497,6 +505,7 @@ export function usePrimaryCamera({
                 video.videoHeight
               )
               : null;
+
 
           const cameraMatrix =
             stereo?.camera1.matrix ?? null;

@@ -201,9 +201,11 @@ export function useSpatialInteraction({
           y: filteredPointer.y,
         };
 
+      // Keep the original filtered (distorted) image coordinates
+      // for hit-testing. spatialHitTest performs undistortion itself.
       const indexTip = {
-        x: correctedPointer.x,
-        y: correctedPointer.y,
+        x: filteredPointer.x,
+        y: filteredPointer.y,
       };
 
       // Continuously check projected X/Y overlap.
@@ -224,8 +226,9 @@ export function useSpatialInteraction({
         cameraIntrinsics: activeIntrinsics,
       });
 
-      const pointerX = (1 - indexTip.x) * width;
-      const pointerY = indexTip.y * height;
+      // Movement projection uses the undistorted coordinates exactly once.
+      const pointerX = (1 - correctedPointer.x) * width;
+      const pointerY = correctedPointer.y * height;
 
       // Project the fingertip onto a chosen object depth plane.
       // This controls movement, not acquisition.

@@ -316,6 +316,16 @@ function App() {
   const [experimentalFeatures, setExperimentalFeatures] =
     useState<ExperimentalFeatures>(loadExperimentalFeatures);
 
+  // Runtime flag read directly by the camera processing loop.
+  const calibratedTrackingRef = useRef(
+    experimentalFeatures.calibratedTracking
+  );
+
+  useEffect(() => {
+    calibratedTrackingRef.current =
+      experimentalFeatures.calibratedTracking;
+  }, [experimentalFeatures.calibratedTracking]);
+
   useEffect(() => {
     saveExperimentalFeatures(experimentalFeatures);
   }, [experimentalFeatures]);
@@ -877,7 +887,8 @@ function App() {
     setPrimaryReportedFps, setSpatialHandPositions, setSpatialPoint, setStatus,
     setStereoSpatialPoint, setTwoHandActive, setTwoHandStatus, spatialFilterRef,
     spatialInputModeRef, status, stereoCalibrationRef, stereoFilterRef, streamRef,
-    twoHandGestureRef, twoHandStatusRef, updateHandHoverTargets, updateStereoPoint, videoRef, monocularCalibrationRef,
+    twoHandGestureRef, twoHandStatusRef, updateHandHoverTargets, updateStereoPoint,
+    videoRef, monocularCalibrationRef, calibratedTrackingRef,
   });
 
   const saveBackgroundDistance = (value: string) => {
@@ -1929,6 +1940,60 @@ function App() {
                   style={{ width: 18, height: 18, accentColor: "#a78bfa" }}
                 />
               </label>
+
+
+              <label
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 12,
+                  padding: 12,
+                  marginTop: 9,
+                  background: "#111d30",
+                  border: "1px solid #a78bfa",
+                  borderRadius: 9,
+                }}
+              >
+                <span>
+                  <strong style={{ display: "block", fontSize: 11 }}>
+                    Calibrated camera tracking
+                  </strong>
+
+                  <small style={{ color: "#91a1b6", fontSize: 9 }}>
+                    Apply monocular camera intrinsics and lens-distortion correction
+                    during runtime tracking.
+                  </small>
+
+                  <small
+                    style={{
+                      display: "block",
+                      color: "#c4b5fd",
+                      fontSize: 9,
+                      marginTop: 4,
+                    }}
+                  >
+                    Experimental · May affect tracking accuracy
+                  </small>
+                </span>
+
+                <input
+                  type="checkbox"
+                  checked={experimentalFeatures.calibratedTracking}
+                  onChange={(event) =>
+                    updateExperimentalFeature({
+                      calibratedTracking: event.target.checked,
+                    })
+                  }
+                  style={{
+                    width: 18,
+                    height: 18,
+                    accentColor: "#a78bfa",
+                    flexShrink: 0,
+                  }}
+                />
+              </label>
+
 
               <div style={{ opacity: experimentalFeatures.enabled ? 1 : 0.48 }}>
                 <label
