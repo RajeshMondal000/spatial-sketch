@@ -41,7 +41,13 @@ type PrimaryCameraOptions = {
   focalLengthPxRef: MutableRefObject<number | null>;
   handSpatialFiltersRef: MutableRefObject<OneEuroFilter3D[]>;
   monocularCalibrationRef: MutableRefObject<MonocularCalibration | null>;
-  handleSceneGesture: (point: SpatialPoint | null, landmarks: NormalizedLandmark[] | null, timestamp: number, handIndex?: 0 | 1) => void;
+  handleSceneGesture: (
+    point: SpatialPoint | null,
+    landmarks: NormalizedLandmark[] | null,
+    timestamp: number,
+    handIndex?: 0 | 1,
+    cameraIntrinsics?: CameraIntrinsics | null
+  ) => void;
   handleTwoHandGesture: (first: NormalizedLandmark[] | null, second: NormalizedLandmark[] | null, timestamp: number, firstWorld: WorldHandLandmark[] | null, secondWorld: WorldHandLandmark[] | null) => boolean;
   horizontalFovDeg: number;
   hoveredObjectIdsByHandRef: MutableRefObject<[string | null, string | null]>;
@@ -579,7 +585,8 @@ export function usePrimaryCamera({
                 handSpatialPoints[handIndex] ?? null,
                 detectedHands[handIndex] ?? null,
                 now,
-                handIndex
+                handIndex,
+                activeIntrinsics
               );
             });
           }

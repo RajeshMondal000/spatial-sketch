@@ -1,4 +1,11 @@
-import { useCallback, type Dispatch, type MutableRefObject, type RefObject, type SetStateAction } from "react";
+import {
+  useCallback,
+  useRef,
+  type Dispatch,
+  type MutableRefObject,
+  type RefObject,
+  type SetStateAction,
+} from "react";
 import type { NormalizedLandmark } from "@mediapipe/tasks-vision";
 import * as THREE from "three";
 import type { GrabbedObjectInfo, ObjectGestureState } from "../types/app.types";
@@ -8,8 +15,15 @@ import {
   estimatePalmNormal,
   type WorldHandLandmark,
 } from "../utils/handGeometry";
+import {
+  undistortNormalizedPoint,
+  type CameraIntrinsics,
+} from "../vision/cameraGeometry";
 import { findSpatialObjectAtImagePoint } from "../vision/spatialHitTest";
-import type { SpatialPoint } from "../vision/spatialMapping";
+import {
+  OneEuroFilter3D,
+  type SpatialPoint,
+} from "../vision/spatialMapping";
 import type { SpatialSceneObject } from "../vision/spatialScene";
 import type { StereoCalibration } from "../vision/stereoReconstruction";
 
@@ -31,7 +45,9 @@ export type TwoHandGestureState = {
   lastUpdateAt: number;
   suppressSingleUntilOpen: boolean;
 };
+
 type GestureOptions = {
+  cameraIntrinsics?: CameraIntrinsics | null;
   focalLengthPxRef: MutableRefObject<number | null>;
   gestureDepthModeRef: MutableRefObject<"locked" | "tracked">;
   horizontalFovDeg: number;
@@ -51,18 +67,46 @@ type GestureOptions = {
 };
 
 /** Keeps each hand's single-hand gesture state independent and coordinates two-hand transforms. */
-export function useSpatialInteraction({ focalLengthPxRef, gestureDepthModeRef, horizontalFovDeg, objectGestureRef, sceneObjectsRef, selectedSceneObjectIdRef, setGrabFeedback, setInteractionMessage, setSceneObjects, setSelectedSceneObjectId, setTwoHandActive, setTwoHandStatus, stereoCalibrationRef, twoHandGestureRef, twoHandStatusRef, videoRef }: GestureOptions) {
+export function useSpatialInteraction({
+  cameraIntrinsics,
+  focalLengthPxRef,
+  gestureDepthModeRef,
+  horizontalFovDeg,
+  objectGestureRef,
+  sceneObjectsRef,
+  selectedSceneObjectIdRef,
+  setGrabFeedback,
+  setInteractionMessage,
+  setSceneObjects,
+  setSelectedSceneObjectId,
+  setTwoHandActive,
+  setTwoHandStatus,
+  stereoCalibrationRef,
+  twoHandGestureRef,
+  twoHandStatusRef,
+  videoRef,
+}: GestureOptions) {
+  // Dedicated pointer filters. These stabilize the actual
+  // interaction coordinates even when depth is locked.
+  const pointerFiltersRef = useRef([
+    new OneEuroFilter3D(),
+    new OneEuroFilter3D(),
+  ]);
+
   const handleSceneGesture = useCallback(
     (
       point: SpatialPoint | null,
       landmarks: NormalizedLandmark[] | null,
       timestamp: number,
-      handIndex: 0 | 1 = 0
+      handIndex: 0 | 1 = 0,
+      activeIntrinsics: CameraIntrinsics | null = cameraIntrinsics ?? null
     ) => {
       const gesture = objectGestureRef.current[handIndex];
 
       // Depth is no longer required for object acquisition.
       if (!landmarks || landmarks.length < 21) {
+        pointerFiltersRef.current[handIndex].reset();
+
         if (gesture.pinching) {
           gesture.pinching = false;
           gesture.grabbedObjectId = null;
@@ -108,6 +152,7 @@ export function useSpatialInteraction({ focalLengthPxRef, gestureDepthModeRef, h
         stereoCalibrationRef.current?.camera1.matrix;
 
       const fx =
+        activeIntrinsics?.fx ??
         matrix?.[0]?.[0] ??
         focalLengthPxRef.current ??
         width / (
@@ -116,12 +161,50 @@ export function useSpatialInteraction({ focalLengthPxRef, gestureDepthModeRef, h
           )
         );
 
-      const fy = matrix?.[1]?.[1] ?? fx;
+      const fy =
+        activeIntrinsics?.fy ??
+        matrix?.[1]?.[1] ??
+        fx;
 
-      const cx = matrix?.[0]?.[2] ?? width / 2;
-      const cy = matrix?.[1]?.[2] ?? height / 2;
+      const cx =
+        activeIntrinsics?.cx ??
+        matrix?.[0]?.[2] ??
+        width / 2;
 
-      const indexTip = landmarks[8];
+      const cy =
+        activeIntrinsics?.cy ??
+        matrix?.[1]?.[2] ??
+        height / 2;
+
+      const rawIndexTip = landmarks[8];
+
+      const filteredPointer =
+        pointerFiltersRef.current[handIndex].update(
+          {
+            x: rawIndexTip.x,
+            y: rawIndexTip.y,
+            z: 0,
+          },
+          timestamp
+        );
+
+      const correctedPointer = activeIntrinsics
+        ? undistortNormalizedPoint(
+          filteredPointer.x,
+          filteredPointer.y,
+          width,
+          height,
+          activeIntrinsics
+        )
+        : {
+          x: filteredPointer.x,
+          y: filteredPointer.y,
+        };
+
+      const indexTip = {
+        x: correctedPointer.x,
+        y: correctedPointer.y,
+      };
 
       // Continuously check projected X/Y overlap.
       // No hand-depth versus object-depth comparison occurs.
@@ -138,6 +221,7 @@ export function useSpatialInteraction({ focalLengthPxRef, gestureDepthModeRef, h
         horizontalFovDeg,
 
         cameraMatrix: matrix ?? null,
+        cameraIntrinsics: activeIntrinsics,
       });
 
       const pointerX = (1 - indexTip.x) * width;
@@ -249,7 +333,7 @@ export function useSpatialInteraction({ focalLengthPxRef, gestureDepthModeRef, h
         gesture.pinching &&
         gesture.grabbedObjectId &&
         gesture.offset &&
-        timestamp - gesture.lastMoveAt >= 40
+        timestamp - gesture.lastMoveAt >= 30
       ) {
         const id = gesture.grabbedObjectId;
 
@@ -284,12 +368,41 @@ export function useSpatialInteraction({ focalLengthPxRef, gestureDepthModeRef, h
           };
         }
 
+        const movementDt = Math.max(
+          0.001,
+          Math.min(
+            0.1,
+            (timestamp - gesture.lastMoveAt) / 1000
+          )
+        );
+
+        // 60 ms movement response time.
+        const movementAlpha =
+          1 - Math.exp(-movementDt / 0.06);
+
+        const smoothedPosition = {
+          x:
+            currentObject.position.x +
+            movementAlpha *
+            (nextPosition.x - currentObject.position.x),
+
+          y:
+            currentObject.position.y +
+            movementAlpha *
+            (nextPosition.y - currentObject.position.y),
+
+          z:
+            currentObject.position.z +
+            movementAlpha *
+            (nextPosition.z - currentObject.position.z),
+        };
+
         const updated = sceneObjectsRef.current.map(
           (object) =>
             object.id === id
               ? {
                 ...object,
-                position: nextPosition,
+                position: smoothedPosition,
               }
               : object
         );
@@ -301,9 +414,10 @@ export function useSpatialInteraction({ focalLengthPxRef, gestureDepthModeRef, h
       }
     },
     [
-      focalLengthPxRef, gestureDepthModeRef, horizontalFovDeg, objectGestureRef,
-      sceneObjectsRef, selectedSceneObjectIdRef, setGrabFeedback, setInteractionMessage,
-      setSceneObjects, setSelectedSceneObjectId, stereoCalibrationRef, videoRef,
+      cameraIntrinsics, focalLengthPxRef, gestureDepthModeRef, horizontalFovDeg,
+      objectGestureRef, sceneObjectsRef, selectedSceneObjectIdRef, setGrabFeedback,
+      setInteractionMessage, setSceneObjects, setSelectedSceneObjectId,
+      stereoCalibrationRef, videoRef,
     ]
   );
 
@@ -316,7 +430,6 @@ export function useSpatialInteraction({ focalLengthPxRef, gestureDepthModeRef, h
       secondWorldHand: WorldHandLandmark[] | null
     ): boolean => {
       const gesture = twoHandGestureRef.current;
-
 
       const reportStatus = (message: string) => {
         if (twoHandStatusRef.current !== message) {
@@ -782,7 +895,6 @@ export function useSpatialInteraction({ focalLengthPxRef, gestureDepthModeRef, h
         )
       );
 
-
       // --------------------------------------------------
       // ROTATION: APPROXIMATE 3D HAND-BASELINE ORIENTATION
       // --------------------------------------------------
@@ -790,7 +902,6 @@ export function useSpatialInteraction({ focalLengthPxRef, gestureDepthModeRef, h
       const rotationTarget = {
         ...gesture.startRotation,
       };
-
 
       // Z rotation: camera-plane rotation.
       //
@@ -829,8 +940,6 @@ export function useSpatialInteraction({ focalLengthPxRef, gestureDepthModeRef, h
       rotationTarget.x = THREE.MathUtils.radToDeg(correctedEuler.x);
       rotationTarget.y = THREE.MathUtils.radToDeg(correctedEuler.y);
       rotationTarget.z = THREE.MathUtils.radToDeg(correctedEuler.z);
-
-
 
       // --------------------------------------------------
       // X/Y ROTATION: TWO-HAND PALM ORIENTATION
@@ -966,7 +1075,6 @@ export function useSpatialInteraction({ focalLengthPxRef, gestureDepthModeRef, h
       const scaleAlpha = getSmoothingAlpha(0.10);
       const rotationAlpha = getSmoothingAlpha(0.09);
 
-
       // Interpolate complete 3D orientation instead of
       // independently interpolating Euler X/Y/Z angles.
 
@@ -1007,7 +1115,6 @@ export function useSpatialInteraction({ focalLengthPxRef, gestureDepthModeRef, h
         y: THREE.MathUtils.radToDeg(smoothedEuler.y),
         z: THREE.MathUtils.radToDeg(smoothedEuler.z),
       };
-
 
       const updatedObjects = sceneObjectsRef.current.map(
         (object) => {
@@ -1059,5 +1166,3 @@ export function useSpatialInteraction({ focalLengthPxRef, gestureDepthModeRef, h
 
   return { handleSceneGesture, handleTwoHandGesture };
 }
-
-
