@@ -377,8 +377,13 @@ export function SceneManagerPanel({ sceneObjects, addSceneObject, modelFileInput
                     step="0.01"
                     min={axis === "z" ? 0.05 : -3}
                     max={3}
-                    value={selectedSceneObject.position[axis]}
+                    value={Math.round(selectedSceneObject.position[axis] * 1000) / 1000}
                     onChange={(event) => {
+                      // FIX: an empty field converts to 0 with Number(""),
+                      // which snapped the value (and put Z at 0, making the
+                      // object invisible and un-grabbable).
+                      if (event.target.value.trim() === "") return;
+
                       const value = Number(event.target.value);
 
                       if (!Number.isFinite(value)) return;
@@ -388,7 +393,8 @@ export function SceneManagerPanel({ sceneObjects, addSceneObject, modelFileInput
                         {
                           position: {
                             ...selectedSceneObject.position,
-                            [axis]: value,
+                            // Keep every object in front of the camera.
+                            [axis]: axis === "z" ? Math.max(0.05, value) : value,
                           },
                         }
                       );
@@ -556,11 +562,15 @@ export function SceneManagerPanel({ sceneObjects, addSceneObject, modelFileInput
 
                   <input
                     type="number"
-                    min={-360}
-                    max={360}
                     step="5"
-                    value={selectedSceneObject.rotation[axis]}
+                    // IMPROVEMENT: gestures accumulate rotation beyond
+                    // +/-360 degrees and with long decimals. The old
+                    // min/max flagged those values as invalid, and the raw
+                    // number was unreadable. Show one decimal, no limits.
+                    value={Math.round(selectedSceneObject.rotation[axis] * 10) / 10}
                     onChange={(event) => {
+                      if (event.target.value.trim() === "") return;
+
                       const value = Number(event.target.value);
 
                       if (!Number.isFinite(value)) return;
@@ -609,8 +619,10 @@ export function SceneManagerPanel({ sceneObjects, addSceneObject, modelFileInput
                 min="0.1"
                 max="5"
                 step="0.1"
-                value={selectedSceneObject.scale}
+                value={Math.round(selectedSceneObject.scale * 100) / 100}
                 onChange={(event) => {
+                  if (event.target.value.trim() === "") return;
+
                   const value = Number(event.target.value);
 
                   if (

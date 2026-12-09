@@ -197,6 +197,13 @@ export function projectToCameraSpace(
 
     const intrinsics = cameraIntrinsics;
 
+    // FIX: when calibrated intrinsics exist, fx must come from the same
+    // calibration as fy. Previously a palm-derived focal length could be
+    // paired with the calibrated fy, stretching X and Y differently.
+    if (intrinsics && Number.isFinite(intrinsics.fx) && intrinsics.fx > 0) {
+        fx = intrinsics.fx;
+    }
+
     const fy = intrinsics?.fy ?? fx;
     const cx = intrinsics?.cx ?? imageWidth / 2;
     const cy = intrinsics?.cy ?? imageHeight / 2;
@@ -357,12 +364,34 @@ class OneEuroScalar {
  * Uses a seven-sample median, bounded depth changes and
  * confidence-dependent smoothing.
  */
+export interface OneEuroFilter3DOptions {
+    minCutoff?: number;
+    beta?: number;
+}
+
 export class OneEuroFilter3D {
-    private readonly xFilter = new OneEuroScalar(1.35, 0.18);
-    private readonly yFilter = new OneEuroScalar(1.35, 0.18);
+    private readonly xFilter: OneEuroScalar;
+    private readonly yFilter: OneEuroScalar;
 
     // Stronger smoothing on Z to reduce depth oscillation.
-    private readonly zFilter = new OneEuroScalar(0.90, 0.12);
+    private readonly zFilter: OneEuroScalar;
+
+    // IMPROVEMENT: tunable filter. The beta term scales with the signal's
+    // speed, so it must match the units of the filtered coordinates:
+    // metres (default) need a small beta, normalised 0..1 image coordinates
+    // need a much larger one. With the old fixed beta of 0.18 a normalised
+    // pointer barely reacted to fast motion, which felt like laggy dragging.
+    constructor(options: OneEuroFilter3DOptions = {}) {
+        const minCutoff = options.minCutoff ?? 1.35;
+        const beta = options.beta ?? 0.18;
+
+        this.xFilter = new OneEuroScalar(minCutoff, beta);
+        this.yFilter = new OneEuroScalar(minCutoff, beta);
+        this.zFilter = new OneEuroScalar(
+            Math.min(minCutoff, 0.90),
+            Math.min(beta, 0.12)
+        );
+    }
 
     private depthSamples: number[] = [];
     private filteredDepthCm: number | null = null;

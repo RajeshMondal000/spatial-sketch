@@ -26,6 +26,23 @@ type UseSceneObjectsOptions = {
   setModelImportMessage: Dispatch<SetStateAction<string>>;
 };
 
+/**
+ * IMPROVEMENT: unique, human-friendly names. The old code numbered new
+ * objects by the current object count, so after deleting an object the next
+ * one could reuse an existing name ("Cube 2" twice).
+ */
+function createUniqueName(
+  baseName: string,
+  existing: SpatialSceneObject[]
+): string {
+  const names = new Set(existing.map(object => object.name));
+
+  let counter = 1;
+  while (names.has(`${baseName} ${counter}`)) counter++;
+
+  return `${baseName} ${counter}`;
+}
+
 /** Owns scene collection edits and local GLB/self-contained GLTF imports. */
 export function useSceneObjects({
   objectsRef, selectedIdRef, hoveredIdsByHandRef, gestureStateRef,
@@ -44,6 +61,11 @@ export function useSceneObjects({
     const object = createSpatialSceneObject(
       type,
       existing.length
+    );
+
+    object.name = createUniqueName(
+      object.name.replace(/\s+\d+$/, ""),
+      existing
     );
 
     object.position = findObjectAwarePlacement(
@@ -125,7 +147,39 @@ export function useSceneObjects({
     const nextSelectedId = next[0]?.id ?? null;
     selectedIdRef.current = nextSelectedId;
     setSelectedId(nextSelectedId);
-  }, [objectsRef, selectedIdRef, setObjects, setSelectedId]);
+
+    // FIX: a deleted object could stay "grabbed" or "hovered", leaving a
+    // hand stuck in a grab state that pointed at a missing object and a
+    // highlight/feedback badge for something that no longer exists.
+    gestureStateRef.current = gestureStateRef.current.map(gesture =>
+      gesture.grabbedObjectId === selectedId
+        ? createObjectGestureState()
+        : gesture
+    ) as [ObjectGestureState, ObjectGestureState];
+
+    const hovered = hoveredIdsByHandRef.current;
+
+    if (hovered[0] === selectedId || hovered[1] === selectedId) {
+      const nextHovered: [string | null, string | null] = [
+        hovered[0] === selectedId ? null : hovered[0],
+        hovered[1] === selectedId ? null : hovered[1],
+      ];
+
+      hoveredIdsByHandRef.current = nextHovered;
+      setHoveredIdsByHand(nextHovered);
+    }
+
+    setGrabFeedback(null);
+  }, [
+    objectsRef,
+    selectedIdRef,
+    gestureStateRef,
+    hoveredIdsByHandRef,
+    setObjects,
+    setSelectedId,
+    setHoveredIdsByHand,
+    setGrabFeedback,
+  ]);
 
   const clearSceneObjects = useCallback(() => {
     objectsRef.current = [];

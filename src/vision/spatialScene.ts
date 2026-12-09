@@ -424,10 +424,24 @@ export function findObjectAwarePlacement(
             object.id !== newObject.id
     );
 
-    let bestPosition = candidates[0];
+    // FIX: the "behind" candidate (and any candidate of an object that is
+    // already close) could land at or behind the camera plane. Such an
+    // object is invisible and cannot be grabbed (the hit test ignores
+    // z <= 0). Only keep candidates whose nearest face stays at least
+    // 15 cm in front of the camera; if none qualify, keep them all.
+    const MIN_FRONT_DISTANCE = 0.15;
+
+    const visibleCandidates = candidates.filter(
+        candidate => candidate.z - newHalf.z >= MIN_FRONT_DISTANCE
+    );
+
+    const usableCandidates =
+        visibleCandidates.length > 0 ? visibleCandidates : candidates;
+
+    let bestPosition = usableCandidates[0];
     let bestOverlap = Number.POSITIVE_INFINITY;
 
-    for (const candidate of candidates) {
+    for (const candidate of usableCandidates) {
         let totalOverlap = 0;
 
         for (const other of otherObjects) {

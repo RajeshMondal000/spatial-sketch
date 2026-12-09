@@ -15,14 +15,20 @@ export async function createHandLandmarker(
     preferredDelegate: InferenceDelegate = "GPU",
     numHands = 1
 ): Promise<HandLandmarkerInstance> {
-    const vision = await FilesetResolver.forVisionTasks("/wasm");
+    // FIX: resolve assets relative to the app's base URL so the app still
+    // works when it is deployed in a sub-folder (not only at "/").
+    const baseUrl = import.meta.env.BASE_URL;
+
+    const vision = await FilesetResolver.forVisionTasks(
+        `${baseUrl}wasm`
+    );
 
     const createWithDelegate = async (
         delegate: InferenceDelegate
     ) => {
         return HandLandmarker.createFromOptions(vision, {
             baseOptions: {
-                modelAssetPath: "/models/hand_landmarker.task",
+                modelAssetPath: `${baseUrl}models/hand_landmarker.task`,
                 delegate,
             },
             runningMode: "VIDEO",

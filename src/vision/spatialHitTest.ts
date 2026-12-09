@@ -118,7 +118,7 @@ export function findSpatialObjectAtImagePoint({
     const pointerY =
         corrected.y * imageHeight;
 
-    let bestHit: SpatialScreenHit | null = null;
+    const hits: SpatialScreenHit[] = [];
 
     for (const object of objects) {
         if (
@@ -174,11 +174,8 @@ export function findSpatialObjectAtImagePoint({
             (pointerY - objectCenterY) / radiusY
         );
 
-        if (
-            !bestHit ||
-            normalizedDistance < bestHit.score
-        ) {
-            bestHit = {
+        if (normalizedDistance <= 1.0) {
+            hits.push({
                 object,
                 score: normalizedDistance,
                 pointerX,
@@ -187,11 +184,28 @@ export function findSpatialObjectAtImagePoint({
                 objectCenterY,
                 radiusX,
                 radiusY,
-            };
+            });
         }
     }
 
-    return bestHit && bestHit.score <= 1.0
-        ? bestHit
-        : null;
+    if (hits.length === 0) {
+        return null;
+    }
+
+    // IMPROVEMENT: when several objects overlap the fingertip, prefer the
+    // one closest to the camera (what the user actually sees on top).
+    // Previously the object whose centre was nearest won, even if it was
+    // hidden behind another one. Objects at almost the same depth (within
+    // 8%) are still ordered by how close the fingertip is to their centre.
+    const nearestZ = Math.min(
+        ...hits.map((hit) => hit.object.position.z)
+    );
+
+    const frontHits = hits.filter(
+        (hit) => hit.object.position.z <= nearestZ * 1.08
+    );
+
+    return frontHits.reduce((best, hit) =>
+        hit.score < best.score ? hit : best
+    );
 }

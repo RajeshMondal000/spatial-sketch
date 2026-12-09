@@ -1,4 +1,4 @@
-import { useCallback, type Dispatch, type MutableRefObject, type RefObject, type SetStateAction } from "react";
+import { useCallback, useRef, type Dispatch, type MutableRefObject, type RefObject, type SetStateAction } from "react";
 import type { HandLandmarker, NormalizedLandmark } from "@mediapipe/tasks-vision";
 import type { DebugData, GrabbedObjectInfo, ObjectGestureState, Status, WidthReading } from "../types/app.types";
 import { createObjectGestureState } from "../types/app.types";
@@ -49,7 +49,7 @@ type PrimaryCameraOptions = {
     handIndex?: 0 | 1,
     cameraIntrinsics?: CameraIntrinsics | null
   ) => void;
-  handleTwoHandGesture: (first: NormalizedLandmark[] | null, second: NormalizedLandmark[] | null, timestamp: number, firstWorld: WorldHandLandmark[] | null, secondWorld: WorldHandLandmark[] | null) => boolean;
+  handleTwoHandGesture: (first: NormalizedLandmark[] | null, second: NormalizedLandmark[] | null, timestamp: number, firstWorld: WorldHandLandmark[] | null, secondWorld: WorldHandLandmark[] | null, cameraIntrinsics?: CameraIntrinsics | null) => boolean;
   horizontalFovDeg: number;
   hoveredObjectIdsByHandRef: MutableRefObject<[string | null, string | null]>;
   landmarkCanvasRef: RefObject<HTMLCanvasElement | null>;
@@ -149,7 +149,15 @@ export function usePrimaryCamera({
   calibratedTrackingRef,
   videoRef,
 }: PrimaryCameraOptions) {
+  // FIX: identifies the current camera session. startCamera() awaits several
+  // slow steps (permission prompt, video start, model load). If Stop was
+  // pressed (or Start pressed twice) meanwhile, the old session used to keep
+  // going: leaking the stream/landmarker and even re-enabling "running".
+  const runIdRef = useRef(0);
+
   const stopCamera = useCallback(() => {
+    runIdRef.current++;
+
     if (rafRef.current !== null) {
       cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
@@ -270,6 +278,9 @@ export function usePrimaryCamera({
   const startCamera = useCallback(async () => {
     if (status === "starting" || status === "running") return;
 
+    const runId = ++runIdRef.current;
+    const isCancelled = () => runIdRef.current !== runId;
+
     try {
       setError("");
       setStatus("starting");
@@ -291,6 +302,11 @@ export function usePrimaryCamera({
         video: videoConstraints,
       });
 
+      if (isCancelled()) {
+        stopCameraStream(stream);
+        return;
+      }
+
       // Inspect the actual camera stream.
       const videoTrack = stream.getVideoTracks()[0];
 
@@ -301,9 +317,19 @@ export function usePrimaryCamera({
         const maxHeight = capabilities.height?.max;
 
         if (maxWidth && maxHeight) {
+          // IMPROVEMENT: cap the resolution at 1280x720. Requesting the
+          // camera's absolute maximum (often 4K) makes every frame upload
+          // and hand-inference far slower with no tracking benefit, which
+          // lowers FPS and adds input lag. The aspect ratio is preserved.
+          const scale = Math.min(
+            1,
+            1280 / maxWidth,
+            720 / maxHeight
+          );
+
           await videoTrack.applyConstraints({
-            width: { ideal: maxWidth },
-            height: { ideal: maxHeight },
+            width: { ideal: Math.round(maxWidth * scale) },
+            height: { ideal: Math.round(maxHeight * scale) },
             frameRate: { ideal: 30, max: 30 },
           });
         }
@@ -348,6 +374,8 @@ export function usePrimaryCamera({
         "Video element not found.",
       );
 
+      if (isCancelled()) return;
+
       const actualWidth = video.videoWidth || 640;
       const actualHeight = video.videoHeight || 480;
 
@@ -358,6 +386,11 @@ export function usePrimaryCamera({
       );
 
       const initialized = await createHandLandmarker("GPU", 2);
+
+      if (isCancelled()) {
+        initialized.landmarker.close();
+        return;
+      }
 
       landmarkerRef.current = initialized.landmarker;
 
@@ -375,13 +408,16 @@ export function usePrimaryCamera({
 
       const targetInterval = 1000 / 30;
 
-      const processFrame = () => {
+      const processFrameBody = () => {
         const now = performance.now();
 
+        // FIX: requestAnimationFrame ticks every ~16.7 ms, so requiring a
+        // full 33.3 ms gap often skipped a tick and silently dropped the
+        // loop to ~20 FPS. A 4 ms tolerance keeps it at a steady 30 FPS.
         if (
           video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA &&
           video.currentTime !== lastVideoTime &&
-          now - lastDetectionAt >= targetInterval
+          now - lastDetectionAt >= targetInterval - 4
         ) {
           lastVideoTime = video.currentTime;
           lastDetectionAt = now;
@@ -576,7 +612,8 @@ export function usePrimaryCamera({
             detectedHands[1] ?? null,
             now,
             detectedWorldHands[0] ?? null,
-            detectedWorldHands[1] ?? null
+            detectedWorldHands[1] ?? null,
+            activeIntrinsics
           );
 
           // --------------------------------------------------
@@ -902,11 +939,28 @@ export function usePrimaryCamera({
           }
         }
 
+      };
+
+      // FIX: an exception anywhere in a frame (for example in a gesture
+      // handler) used to skip the requestAnimationFrame call and silently
+      // kill hand tracking until the page was reloaded. Errors are now
+      // logged and the loop keeps running.
+      const processFrame = () => {
+        if (isCancelled()) return;
+
+        try {
+          processFrameBody();
+        } catch (frameError) {
+          console.error("[SpatialSketch] Frame processing failed:", frameError);
+        }
+
         rafRef.current = requestAnimationFrame(processFrame);
       };
 
       processFrame();
     } catch (cause) {
+      if (isCancelled()) return;
+
       stopCamera();
 
       const message =
@@ -917,6 +971,7 @@ export function usePrimaryCamera({
     }
   }, [
     calculateBackgroundDifference,
+    calibratedTrackingRef,
     calibrationRef,
     filteredDepthRef,
     focalLengthPxRef,

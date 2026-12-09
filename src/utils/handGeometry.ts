@@ -198,10 +198,11 @@ export function estimateTrackedHandPoint(
     calibration
   );
 
-  if (
-    rawDepthCm === null ||
-    poseConfidence < 0.45
-  ) {
+  // FIX: only bail out when no depth can be computed at all. Low pose
+  // confidence (palm turned sideways, e.g. while rotating) used to drop the
+  // hand entirely, so the tracked point vanished mid-gesture. filterDepth()
+  // already ignores low-confidence samples and keeps the last stable depth.
+  if (rawDepthCm === null) {
     return null;
   }
 

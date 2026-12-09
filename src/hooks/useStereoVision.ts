@@ -30,6 +30,14 @@ export function useStereoVision({
     const primary = primaryTipRef.current;
     const secondary = secondaryTipRef.current;
     if (!primary || !secondary) {
+      // FIX: in stereo mode the one-hand gesture was only ever updated from
+      // an accepted triangulation, so when the hand left the image a grab
+      // could stay active forever. Release it as soon as camera 1 loses the
+      // hand (a hand that is merely missing from camera 2 keeps its grab).
+      if (!primary && spatialInputModeRef.current === "stereo") {
+        handleSceneGesture(null, null, performance.now(), 0);
+      }
+
       setPoint(null);
       setDiagnostics({
         ...INITIAL_STEREO_DIAGNOSTICS,

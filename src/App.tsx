@@ -571,13 +571,16 @@ function App() {
   const focalLengthPxRef = useRef<number | null>(null);
 
 
+  // FIX: sceneObjectsRef is deliberately NOT mirrored from React state here.
+  // Every writer (gestures, scene panel, import, delete...) updates the ref
+  // and the state together. Copying the (possibly one render old) state back
+  // into the ref from an effect could overwrite a newer gesture frame and
+  // make a moving object jitter backwards for one frame.
   useEffect(() => {
-    sceneObjectsRef.current = sceneObjects;
     selectedSceneObjectIdRef.current = selectedSceneObjectId;
     spatialInputModeRef.current = spatialInputMode;
     gestureDepthModeRef.current = gestureDepthMode;
   }, [
-    sceneObjects,
     selectedSceneObjectId,
     spatialInputMode,
     gestureDepthMode,

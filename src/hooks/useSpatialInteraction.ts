@@ -106,9 +106,13 @@ export function useSpatialInteraction({
 }: GestureOptions) {
   // Dedicated pointer filters. These stabilize the actual
   // interaction coordinates even when depth is locked.
+  // IMPROVEMENT: these filters run on normalised 0..1 image coordinates, so
+  // they need a much larger speed coefficient (beta) than the default,
+  // which is tuned for metres. Slow hand = strong smoothing (no jitter),
+  // fast hand = light smoothing (no lag while dragging).
   const pointerFiltersRef = useRef([
-    new OneEuroFilter3D(),
-    new OneEuroFilter3D(),
+    new OneEuroFilter3D({ minCutoff: 1.5, beta: 4 }),
+    new OneEuroFilter3D({ minCutoff: 1.5, beta: 4 }),
   ]);
 
   const pinchRatioFiltersRef = useRef<[number | null, number | null]>([
@@ -586,7 +590,8 @@ export function useSpatialInteraction({
       secondHand: NormalizedLandmark[] | null,
       timestamp: number,
       firstWorldHand: WorldHandLandmark[] | null,
-      secondWorldHand: WorldHandLandmark[] | null
+      secondWorldHand: WorldHandLandmark[] | null,
+      activeIntrinsics: CameraIntrinsics | null = cameraIntrinsics ?? null
     ): boolean => {
       const gesture = twoHandGestureRef.current;
 
@@ -704,6 +709,17 @@ export function useSpatialInteraction({
           },
           lastMoveAt: timestamp,
         };
+
+        // FIX: handleSceneGesture is not called during two-hand mode, so
+        // this hand's pointer and pinch filters still hold values from
+        // before the two-hand gesture started. Starting from them made the
+        // object jump toward an old fingertip position when the grab
+        // continued with one hand. Start fresh instead.
+        pointerFiltersRef.current[handIndex].reset();
+        pinchRatioFiltersRef.current[handIndex] = null;
+        pinchCandidateSinceRef.current[handIndex] = null;
+        releaseCandidateSinceRef.current[handIndex] = null;
+        lastHitRef.current[handIndex] = null;
 
         const otherIndex = handIndex === 0 ? 1 : 0;
 
@@ -953,7 +969,44 @@ export function useSpatialInteraction({
 
         const objects = sceneObjectsRef.current;
 
+        // IMPROVEMENT: transform the object the hands are actually holding.
+        // The old code always used the previously selected object, so
+        // pinching around a different object moved the wrong one. Check the
+        // point between the two index fingertips first, then each fingertip,
+        // and only then fall back to the selected / first visible object.
+        const targetProbePoints = [
+          {
+            x: (firstHand[8].x + secondHand[8].x) / 2,
+            y: (firstHand[8].y + secondHand[8].y) / 2,
+          },
+          { x: firstHand[8].x, y: firstHand[8].y },
+          { x: secondHand[8].x, y: secondHand[8].y },
+        ];
+
+        let heldObject: SpatialSceneObject | null = null;
+
+        for (const probe of targetProbePoints) {
+          const probeHit = findSpatialObjectAtImagePoint({
+            objects,
+            normalizedX: probe.x,
+            normalizedY: probe.y,
+            imageWidth: width,
+            imageHeight: height,
+            focalLengthPx: focalLengthPxRef.current,
+            horizontalFovDeg,
+            cameraMatrix:
+              stereoCalibrationRef.current?.camera1.matrix ?? null,
+            cameraIntrinsics: activeIntrinsics,
+          });
+
+          if (probeHit) {
+            heldObject = probeHit.object;
+            break;
+          }
+        }
+
         const selected =
+          heldObject ??
           objects.find(
             (object) =>
               object.id === selectedSceneObjectIdRef.current &&
@@ -1025,6 +1078,14 @@ export function useSpatialInteraction({
         // Prevent the existing single-hand gesture controller
         // from simultaneously manipulating another object.
         resetOneHandGesture();
+
+        // Also drop the one-hand smoothing/grab-memory state so nothing
+        // stale is used when control returns to a single hand.
+        pointerFiltersRef.current.forEach((filter) => filter.reset());
+        pinchRatioFiltersRef.current = [null, null];
+        pinchCandidateSinceRef.current = [null, null];
+        releaseCandidateSinceRef.current = [null, null];
+        lastHitRef.current = [null, null];
 
         selectedSceneObjectIdRef.current = selected.id;
         setSelectedSceneObjectId(selected.id);
@@ -1349,6 +1410,7 @@ export function useSpatialInteraction({
       return true;
     },
     [
+      cameraIntrinsics,
       focalLengthPxRef,
       horizontalFovDeg,
       objectGestureRef,
