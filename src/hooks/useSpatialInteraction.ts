@@ -898,51 +898,26 @@ export function useSpatialInteraction({
         )
       );
 
+
       // --------------------------------------------------
-      // ROTATION: APPROXIMATE 3D HAND-BASELINE ORIENTATION
+      // ROTATION: TWO-HAND SCREEN-SPACE ORIENTATION
       // --------------------------------------------------
 
       const rotationTarget = {
         ...gesture.startRotation,
       };
 
-      // Z rotation: camera-plane rotation.
+      // Z rotation: angle of the line connecting both hands
+      // in the camera image plane.
       //
-      // The camera preview is mirrored, while the AR renderer
-      // converts SpatialSketch rotation into camera coordinates.
-      //
-      // Apply the rotation around a fixed world-space Z axis
-      // instead of modifying the object's local Euler Z angle.
-
+      // Restore the original direct angle-to-Euler mapping.
       const screenRotationDelta = normalizeAngle(
         handAngle - gesture.startScreenAngle
       );
 
-      const baseEuler = new THREE.Euler(
-        THREE.MathUtils.degToRad(rotationTarget.x),
-        THREE.MathUtils.degToRad(rotationTarget.y),
-        THREE.MathUtils.degToRad(gesture.startRotation.z),
-        "XYZ"
-      );
-
-      const baseQuaternion = new THREE.Quaternion()
-        .setFromEuler(baseEuler);
-
-      const worldZRotation = new THREE.Quaternion()
-        .setFromAxisAngle(
-          new THREE.Vector3(0, 0, 1),
-          screenRotationDelta
-        );
-
-      // Pre-multiply to rotate around the fixed world-space axis.
-      baseQuaternion.premultiply(worldZRotation);
-
-      const correctedEuler = new THREE.Euler()
-        .setFromQuaternion(baseQuaternion, "XYZ");
-
-      rotationTarget.x = THREE.MathUtils.radToDeg(correctedEuler.x);
-      rotationTarget.y = THREE.MathUtils.radToDeg(correctedEuler.y);
-      rotationTarget.z = THREE.MathUtils.radToDeg(correctedEuler.z);
+      rotationTarget.z =
+        gesture.startRotation.z -
+        THREE.MathUtils.radToDeg(screenRotationDelta);
 
       // --------------------------------------------------
       // X/Y ROTATION: TWO-HAND PALM ORIENTATION
@@ -1073,51 +1048,38 @@ export function useSpatialInteraction({
       const getSmoothingAlpha = (timeConstant: number) =>
         1 - Math.exp(-deltaTime / timeConstant);
 
-      // Time constants in seconds.
+
+      // --------------------------------------------------
+      // INDEPENDENT AXIS ROTATION SMOOTHING
+      // --------------------------------------------------
+
       const positionAlpha = getSmoothingAlpha(0.055);
       const scaleAlpha = getSmoothingAlpha(0.10);
+
+      // Restore the previous independent axis smoothing.
       const rotationAlpha = getSmoothingAlpha(0.09);
-
-      // Interpolate complete 3D orientation instead of
-      // independently interpolating Euler X/Y/Z angles.
-
-      const currentRotationQuaternion =
-        new THREE.Quaternion().setFromEuler(
-          new THREE.Euler(
-            THREE.MathUtils.degToRad(selectedObject.rotation.x),
-            THREE.MathUtils.degToRad(selectedObject.rotation.y),
-            THREE.MathUtils.degToRad(selectedObject.rotation.z),
-            "XYZ"
-          )
-        );
-
-      const targetRotationQuaternion =
-        new THREE.Quaternion().setFromEuler(
-          new THREE.Euler(
-            THREE.MathUtils.degToRad(rotationTarget.x),
-            THREE.MathUtils.degToRad(rotationTarget.y),
-            THREE.MathUtils.degToRad(rotationTarget.z),
-            "XYZ"
-          )
-        );
-
-      // Shortest-path quaternion interpolation.
-      currentRotationQuaternion.slerp(
-        targetRotationQuaternion,
-        rotationAlpha
-      );
-
-      const smoothedEuler = new THREE.Euler()
-        .setFromQuaternion(
-          currentRotationQuaternion,
-          "XYZ"
-        );
+      const horizontalRotationAlpha = getSmoothingAlpha(0.12);
 
       const smoothedRotation = {
-        x: THREE.MathUtils.radToDeg(smoothedEuler.x),
-        y: THREE.MathUtils.radToDeg(smoothedEuler.y),
-        z: THREE.MathUtils.radToDeg(smoothedEuler.z),
+        // X: Preserve the existing working vertical rotation.
+        x:
+          selectedObject.rotation.x +
+          rotationAlpha *
+          (rotationTarget.x - selectedObject.rotation.x),
+
+        // Y: Restore the original horizontal rotation smoothing.
+        y:
+          selectedObject.rotation.y +
+          horizontalRotationAlpha *
+          (rotationTarget.y - selectedObject.rotation.y),
+
+        // Z: Smooth the direct screen-space rotation independently.
+        z:
+          selectedObject.rotation.z +
+          rotationAlpha *
+          (rotationTarget.z - selectedObject.rotation.z),
       };
+
 
       const updatedObjects = sceneObjectsRef.current.map(
         (object) => {
