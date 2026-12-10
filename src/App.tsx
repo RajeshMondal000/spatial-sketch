@@ -94,6 +94,7 @@ import {
   type TwoHandGestureState,
 } from "./hooks/useSpatialInteraction";
 import { usePrimaryCamera } from "./hooks/usePrimaryCamera";
+import { useSpatialDrawing } from "./hooks/useSpatialDrawing";
 import { SceneManagerPanel } from "./components/SceneManagerPanel";
 import { PrimaryCameraWorkspace } from "./components/PrimaryCameraWorkspace";
 import { StereoRuntimePanel } from "./components/StereoRuntimePanel";
@@ -644,6 +645,21 @@ function App() {
     videoRef,
   });
 
+  // --------------------------------------------------
+  // 3D DRAWING SYSTEM
+  // --------------------------------------------------
+
+  const {
+    selectedTool: drawingTool,
+    paletteOpen: drawingPaletteOpen,
+    isDrawing: drawingActive,
+    pointer: drawingPointer,
+
+    drawingRuntimeRef,
+
+    handleDrawingFrame,
+  } = useSpatialDrawing();
+
   const updateStereoPoint = useStereoVision({
     calibrationRef: stereoCalibrationRef,
     primaryTipRef: primaryStereoTipRef,
@@ -880,7 +896,11 @@ function App() {
 
   const { startCamera, stopCamera } = usePrimaryCamera({
     backgroundPixelsRef, calculateBackgroundDifference, calibrationRef, filteredDepthRef,
-    focalLengthPxRef, handSpatialFiltersRef, handleSceneGesture, handleTwoHandGesture,
+    focalLengthPxRef,
+    handSpatialFiltersRef,
+    handleDrawingFrame,
+    handleSceneGesture,
+    handleTwoHandGesture,
     horizontalFovDeg, hoveredObjectIdsByHandRef, landmarkCanvasRef, landmarkerRef,
     objectGestureRef: objectGestureRefs, primaryActiveDeviceIdRef, primaryCameraId,
     primaryHandLandmarksRef, primaryLatestFrameAtRef, primaryStereoTipRef, lastStereoPairKeyRef, rafRef,
@@ -1176,13 +1196,19 @@ function App() {
               placeItems: "center",
               borderRadius: 10,
               background: "#12304a",
-              color: "#7dd3fc",
-              fontSize: 22,
-              fontWeight: 850,
+              overflow: "hidden",
               flexShrink: 0,
             }}
           >
-            S
+            <img
+              src="/logo.webp"
+              alt="SpatialSketch logo"
+              style={{
+                width: "100%",
+                height: "100%",
+                objectFit: "contain", // use "cover" if you want it to fill the square edge-to-edge
+              }}
+            />
           </div>
           <div style={{ minWidth: 0 }}>
             <div style={{ fontSize: 17, fontWeight: 800, lineHeight: 1.2 }}>
@@ -1276,6 +1302,11 @@ function App() {
       >
         <PrimaryCameraWorkspace
           cameraImageWidth={cameraImageWidth}
+          drawingRuntimeRef={drawingRuntimeRef}
+          drawingTool={drawingTool}
+          drawingPaletteOpen={drawingPaletteOpen}
+          drawingActive={drawingActive}
+          drawingPointer={drawingPointer}
           cameraAspectRatio={cameraAspectRatio}
           status={status} debug={debug} grabbedObjectInfo={grabbedObjectInfo}
           hoveredSceneObjects={hoveredSceneObjects} startCamera={startCamera}

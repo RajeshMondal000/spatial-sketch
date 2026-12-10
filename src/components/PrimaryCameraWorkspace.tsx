@@ -7,6 +7,15 @@ import SpatialAROverlay from "../vision/SpatialAROverlay";
 import type { ExperimentalFeatures } from "../config/experimentalFeatures";
 import type { MonocularCalibration } from "../vision/monocularCalibration";
 
+import type {
+  SpatialDrawingRuntime,
+  SpatialDrawingTool,
+  DrawingPointer,
+} from "../vision/spatialDrawing";
+
+import DrawingControlsOverlay
+  from "./DrawingControlsOverlay";
+
 type PrimaryCameraWorkspaceProps = {
   cameraImageWidth: number;
   cameraAspectRatio: number;
@@ -31,6 +40,12 @@ type PrimaryCameraWorkspaceProps = {
   calibratedFocalLengthPx: number | null;
   stereoCalibration: StereoCalibration | null;
   sceneObjects: SpatialSceneObject[];
+  drawingRuntimeRef: import("react").MutableRefObject<SpatialDrawingRuntime>;
+
+  drawingTool: SpatialDrawingTool | null;
+  drawingPaletteOpen: boolean;
+  drawingActive: boolean;
+  drawingPointer: DrawingPointer;
   selectedSceneObject: SpatialSceneObject;
   hoveredObjectIds: string[];
   experimentalFeatures: ExperimentalFeatures;
@@ -40,7 +55,11 @@ type PrimaryCameraWorkspaceProps = {
   error: string;
 };
 
-export function PrimaryCameraWorkspace({ cameraImageWidth, cameraAspectRatio, status, debug, grabbedObjectInfo, hoveredSceneObjects, startCamera, stopCamera, settingsOpen, setSettingsOpen, videoRef, depthFrameRef, personDepthRef, landmarkCanvasRef, activeSpatialPoint, calibratedFocalLengthPx, stereoCalibration, sceneObjects, selectedSceneObject, hoveredObjectIds, experimentalFeatures, monocularCalibration, primaryActiveDeviceId, error }: PrimaryCameraWorkspaceProps) {
+export function PrimaryCameraWorkspace({ cameraImageWidth, cameraAspectRatio, status, debug, grabbedObjectInfo, hoveredSceneObjects, startCamera, stopCamera, settingsOpen, setSettingsOpen, videoRef, depthFrameRef, personDepthRef, landmarkCanvasRef, activeSpatialPoint, calibratedFocalLengthPx, stereoCalibration, sceneObjects, selectedSceneObject, hoveredObjectIds, experimentalFeatures, monocularCalibration, primaryActiveDeviceId, drawingRuntimeRef,
+  drawingTool,
+  drawingPaletteOpen,
+  drawingActive,
+  drawingPointer, error }: PrimaryCameraWorkspaceProps) {
 
   const monocularCalibrationMatches =
     monocularCalibration !== null &&
@@ -316,6 +335,7 @@ export function PrimaryCameraWorkspace({ cameraImageWidth, cameraAspectRatio, st
 
         <SpatialAROverlay
           videoRef={videoRef}
+          drawingRuntimeRef={drawingRuntimeRef}
           experimentalFeatures={experimentalFeatures}
           depthFrameRef={depthFrameRef}
           personDepthRef={personDepthRef}
@@ -335,6 +355,16 @@ export function PrimaryCameraWorkspace({ cameraImageWidth, cameraAspectRatio, st
           selectedObjectId={selectedSceneObject?.id ?? null}
           hoveredObjectIds={hoveredObjectIds}
           grabbedObjectId={grabbedObjectInfo?.objectId ?? null}
+        />
+
+        {/* Gesture-controlled 3D drawing toolbar */}
+
+        <DrawingControlsOverlay
+          cameraActive={status === "running"}
+          selectedTool={drawingTool}
+          paletteOpen={drawingPaletteOpen}
+          isDrawing={drawingActive}
+          pointer={drawingPointer}
         />
 
         {status !== "running" && (

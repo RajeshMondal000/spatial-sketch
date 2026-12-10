@@ -42,6 +42,11 @@ type PrimaryCameraOptions = {
   handSpatialFiltersRef: MutableRefObject<OneEuroFilter3D[]>;
   monocularCalibrationRef: MutableRefObject<MonocularCalibration | null>;
   calibratedTrackingRef: MutableRefObject<boolean>;
+  handleDrawingFrame: (
+    hand: NormalizedLandmark[] | null,
+    point: SpatialPoint | null,
+    timestamp: number
+  ) => boolean;
   handleSceneGesture: (
     point: SpatialPoint | null,
     landmarks: NormalizedLandmark[] | null,
@@ -103,6 +108,7 @@ export function usePrimaryCamera({
   focalLengthPxRef,
   handSpatialFiltersRef,
   monocularCalibrationRef,
+  handleDrawingFrame,
   handleSceneGesture,
   handleTwoHandGesture,
   horizontalFovDeg,
@@ -606,15 +612,77 @@ export function usePrimaryCamera({
             handSpatialFiltersRef.current[1].reset();
           }
 
-          // Process two-hand transformation before one-hand grabbing.
-          const twoHandGestureActive = handleTwoHandGesture(
-            detectedHands[0] ?? null,
-            detectedHands[1] ?? null,
-            now,
-            detectedWorldHands[0] ?? null,
-            detectedWorldHands[1] ?? null,
-            activeIntrinsics
-          );
+          // --------------------------------------------------
+          // 3D DRAWING INPUT
+          // --------------------------------------------------
+
+          // Initially, hand 0 is the drawing hand.
+          // The remaining hand will later control scene navigation.
+
+          const drawingHand = detectedHands[0] ?? null;
+
+          const drawingBasePoint =
+            handSpatialPoints[0] ?? null;
+
+          // Use the midpoint between thumb and index fingertip.
+          // This matches the pinch interaction anchor.
+
+          const drawingPoint = drawingHand
+            ? projectToCameraSpace({
+              normalizedX:
+                (drawingHand[4].x + drawingHand[8].x) / 2,
+
+              normalizedY:
+                (drawingHand[4].y + drawingHand[8].y) / 2,
+
+              // Use tracked depth when available.
+              // Otherwise use a default 60 cm drawing plane.
+              depthCm:
+                (drawingBasePoint?.z ?? 0.6) * 100,
+
+              imageWidth: video.videoWidth,
+              imageHeight: video.videoHeight,
+
+              focalLengthPx:
+                activeIntrinsics?.fx ??
+                focalLengthPxRef.current,
+
+              horizontalFovDeg,
+              mirrorX: true,
+
+              cameraIntrinsics: activeIntrinsics,
+            })
+            : null;
+
+          // Returns true whenever the drawing toolbar or a drawing
+          // tool is active. Normal object gestures are then blocked.
+
+          const drawingModeActive =
+            spatialInputModeRef.current === "monocular"
+              ? handleDrawingFrame(
+                drawingHand,
+                drawingPoint,
+                now
+              )
+              : false;
+
+          // --------------------------------------------------
+          // EXISTING TWO-HAND OBJECT INTERACTION
+          // --------------------------------------------------
+
+          // Do not allow two-hand object manipulation to conflict
+          // with the drawing system.
+
+          const twoHandGestureActive = drawingModeActive
+            ? false
+            : handleTwoHandGesture(
+              detectedHands[0] ?? null,
+              detectedHands[1] ?? null,
+              now,
+              detectedWorldHands[0] ?? null,
+              detectedWorldHands[1] ?? null,
+              activeIntrinsics
+            );
 
           // --------------------------------------------------
           // INDEPENDENT SINGLE-HAND OBJECT INTERACTION
@@ -622,7 +690,8 @@ export function usePrimaryCamera({
 
           if (
             spatialInputModeRef.current === "monocular" &&
-            !twoHandGestureActive
+            !twoHandGestureActive &&
+            !drawingModeActive
           ) {
             const handIndices = [0, 1] as const;
 
@@ -977,6 +1046,7 @@ export function usePrimaryCamera({
     focalLengthPxRef,
     handSpatialFiltersRef,
     monocularCalibrationRef,
+    handleDrawingFrame,
     handleSceneGesture,
     handleTwoHandGesture,
     horizontalFovDeg,

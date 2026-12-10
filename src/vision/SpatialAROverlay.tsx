@@ -13,6 +13,10 @@ import {
 import type { SpatialPoint } from "./spatialMapping";
 import type { SpatialSceneObject } from "./spatialScene";
 
+import type {
+    SpatialDrawingRuntime,
+} from "./spatialDrawing";
+
 import type { ExperimentalFeatures } from "../config/experimentalFeatures";
 import type { MutableRefObject } from "react";
 import type {
@@ -39,6 +43,7 @@ interface SpatialAROverlayProps {
     calibrationImageHeight?: number;
 
     objects: SpatialSceneObject[];
+    drawingRuntimeRef: MutableRefObject<SpatialDrawingRuntime>;
     selectedObjectId: string | null;
     hoveredObjectIds: string[];
     grabbedObjectId: string | null;
@@ -694,6 +699,7 @@ export default function SpatialAROverlay({
     calibrationImageWidth,
     calibrationImageHeight,
     objects,
+    drawingRuntimeRef,
     selectedObjectId,
     hoveredObjectIds,
     grabbedObjectId,
@@ -897,6 +903,7 @@ export default function SpatialAROverlay({
             calibrationImageWidth,
             calibrationImageHeight,
             cameraDistortion,
+            drawingRuntimeRef,
             objects: [],
             selectedObjectId: null,
             hoveredObjectIds: [],
@@ -1233,6 +1240,7 @@ export default function SpatialAROverlay({
                 cameraMatrix,
                 calibrationImageWidth,
                 calibrationImageHeight,
+                drawingRuntimeRef,
                 objects: [],
                 selectedObjectId: null,
                 hoveredObjectIds: hoveredObjectIdsRef.current,
@@ -1271,6 +1279,148 @@ export default function SpatialAROverlay({
         frontPersonGroup.add(marker);
 
         const visuals = new Map<string, ObjectVisual>();
+
+
+        // --------------------------------------------------
+        // 3D DRAWING VISUALS
+        // --------------------------------------------------
+
+        interface DrawingVisual {
+            lines: THREE.Line[];
+            revision: number;
+        }
+
+        const drawingVisuals =
+            new Map<string, DrawingVisual>();
+
+        const createDrawingLine = (
+            points: Array<{ x: number; y: number; z: number }>,
+            color: string
+        ) => {
+            const geometry = new THREE.BufferGeometry().setFromPoints(
+                points.map(
+                    point =>
+                        new THREE.Vector3(
+                            -point.x,
+                            -point.y,
+                            point.z
+                        )
+                )
+            );
+
+            const material = new THREE.LineBasicMaterial({
+                color,
+                transparent: true,
+                opacity: 0.96,
+                depthTest: true,
+                depthWrite: false,
+            });
+
+            const line = new THREE.Line(
+                geometry,
+                material
+            );
+
+            line.frustumCulled = false;
+            line.renderOrder = 10;
+
+            frontPersonGroup.add(line);
+
+            return line;
+        };
+
+        const disposeDrawingVisual = (
+            visual: DrawingVisual
+        ) => {
+            visual.lines.forEach(line => {
+                line.parent?.remove(line);
+                line.geometry.dispose();
+
+                const material = line.material;
+
+                if (Array.isArray(material)) {
+                    material.forEach(item => item.dispose());
+                } else {
+                    material.dispose();
+                }
+            });
+        };
+
+        const syncDrawingVisuals = () => {
+            const runtime = drawingRuntimeRef.current;
+
+            const currentDrawings = runtime.active
+                ? [...runtime.drawings, runtime.active]
+                : runtime.drawings;
+
+            const currentIds = new Set(
+                currentDrawings.map(drawing => drawing.id)
+            );
+
+            for (const drawing of currentDrawings) {
+                const segments = drawing.segments.filter(
+                    segment => segment.length >= 2
+                );
+
+                let visual = drawingVisuals.get(drawing.id);
+
+                // Create new geometry.
+                if (
+                    !visual ||
+                    visual.lines.length !== segments.length
+                ) {
+                    if (visual) {
+                        disposeDrawingVisual(visual);
+                    }
+
+                    visual = {
+                        lines: segments.map(segment =>
+                            createDrawingLine(
+                                segment,
+                                drawing.color
+                            )
+                        ),
+                        revision: drawing.revision,
+                    };
+
+                    drawingVisuals.set(drawing.id, visual);
+
+                    continue;
+                }
+
+                // Update an active stroke without creating
+                // a new Three.js object every frame.
+                if (visual.revision !== drawing.revision) {
+                    segments.forEach((segment, index) => {
+                        const line = visual!.lines[index];
+
+                        line.geometry.dispose();
+
+                        line.geometry =
+                            new THREE.BufferGeometry().setFromPoints(
+                                segment.map(
+                                    point =>
+                                        new THREE.Vector3(
+                                            -point.x,
+                                            -point.y,
+                                            point.z
+                                        )
+                                )
+                            );
+                    });
+
+                    visual.revision = drawing.revision;
+                }
+            }
+
+            // Dispose erased drawings.
+            for (const [id, visual] of drawingVisuals) {
+                if (!currentIds.has(id)) {
+                    disposeDrawingVisual(visual);
+                    drawingVisuals.delete(id);
+                }
+            }
+        };
 
         const syncSceneObjects = () => {
             const currentObjects = objectsRef.current;
@@ -1575,6 +1725,9 @@ export default function SpatialAROverlay({
 
             syncSceneObjects();
 
+            // Synchronize persistent and currently active 3D drawings.
+            syncDrawingVisuals();
+
             const video = videoRef.current;
 
             // Keep the segmentation mask updated independently of the
@@ -1691,6 +1844,12 @@ export default function SpatialAROverlay({
                 disposeVisual(visual);
             }
 
+            for (const visual of drawingVisuals.values()) {
+                disposeDrawingVisual(visual);
+            }
+
+            drawingVisuals.clear();
+
             visuals.clear();
 
             marker.geometry.dispose();
@@ -1744,6 +1903,7 @@ export default function SpatialAROverlay({
         depthFrameRef,
         personDepthRef,
         cameraDistortion,
+        drawingRuntimeRef,
     ]);
 
     return (
