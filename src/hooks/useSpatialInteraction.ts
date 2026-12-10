@@ -38,6 +38,55 @@ const YAW_DEADZONE_DEG = 2;
 const YAW_GAIN = 1.8;
 const YAW_MAX_DEG = 180;
 
+// Dominant-axis rotation control.
+// The axis you are rotating around keeps full sensitivity; the other two
+// are reduced to this fraction (not frozen).
+const ROTATION_SECONDARY_AXIS_GAIN = 0.25;
+
+// Axis speeds are measured in degrees/second after a short low-pass filter.
+// An axis must exceed its noise floor (hand-tracking jitter) to count.
+const ROTATION_SPEED_SMOOTHING_SECONDS = 0.15;
+const ROTATION_NOISE_FLOOR_DEG_PER_SEC = { x: 10, y: 12, z: 4 };
+
+// Minimum speed (above the noise floor) to pick a dominant axis, and how
+// much faster a new axis must be than the current one before we switch.
+const ROTATION_AXIS_MIN_SPEED_DEG_PER_SEC = 8;
+const ROTATION_AXIS_SWITCH_RATIO = 1.4;
+
+// Smooth sensitivity transitions when the dominant axis changes.
+const ROTATION_GAIN_SMOOTHING_SECONDS = 0.12;
+
+type RotationAxis = "x" | "y" | "z";
+
+type RotationVector = { x: number; y: number; z: number };
+
+type RotationControlState = {
+  dominantAxis: RotationAxis | null;
+  // Last raw inputs, used to get per-frame deltas.
+  lastHandAngle: number;
+  lastPitch: number | null;
+  lastYawDeg: number;
+  // Smoothed per-axis speed (deg/s), per-axis sensitivity, and the
+  // accumulated rotation target (degrees).
+  speeds: RotationVector;
+  gains: RotationVector;
+  target: RotationVector;
+};
+
+const createRotationControl = (
+  rotation: RotationVector,
+  handAngle: number,
+  pitch: number | null
+): RotationControlState => ({
+  dominantAxis: null,
+  lastHandAngle: handAngle,
+  lastPitch: pitch,
+  lastYawDeg: 0,
+  speeds: { x: 0, y: 0, z: 0 },
+  gains: { x: 1, y: 1, z: 1 },
+  target: { ...rotation },
+});
+
 // Pinch detection thresholds.
 // Lower ratio = fingers closer together.
 const SINGLE_HAND_START_PINCH_RATIO = 0.22;
@@ -164,6 +213,9 @@ export function useSpatialInteraction({
     leftLean: number;
     rightLean: number;
   }>({ left: null, right: null, leftLean: 0, rightLean: 0 });
+
+  // Dominant-axis rotation state for the active two-hand gesture.
+  const rotationControlRef = useRef<RotationControlState | null>(null);
 
   const handleSceneGesture = useCallback(
     (
@@ -665,6 +717,9 @@ export function useSpatialInteraction({
         return angle;
       };
 
+      const getPalmPitch = (normal: SpatialPoint) =>
+        Math.atan2(normal.y, Math.hypot(normal.x, normal.z));
+
       const getProjectionParameters = () => {
         const video = videoRef.current;
 
@@ -1046,11 +1101,26 @@ export function useSpatialInteraction({
           return true;
         }
 
-        // Keep the object centered on the midpoint between
-        // the two index fingertips.
+        // Keep the object where it is: remember where it sits relative to
+        // the hands' midpoint so grabbing never moves it. The midpoint
+        // drives translation; it does not become the object's origin.
+        const initialProjection = getProjectionParameters();
+
+        const initialMidpoint = {
+          x:
+            (
+              (1 - centerX) * width -
+              (width - initialProjection.cx)
+            ) * selected.position.z / initialProjection.fx,
+          y:
+            (
+              initialProjection.cy - centerY * height
+            ) * selected.position.z / initialProjection.fy,
+        };
+
         gesture.positionOffset = {
-          x: 0,
-          y: 0,
+          x: selected.position.x - initialMidpoint.x,
+          y: selected.position.y - initialMidpoint.y,
           z: 0,
         };
 
@@ -1095,6 +1165,14 @@ export function useSpatialInteraction({
         gesture.startRotation = {
           ...selected.rotation,
         };
+
+        rotationControlRef.current = createRotationControl(
+          selected.rotation,
+          handAngle,
+          gesture.startPalmNormal
+            ? getPalmPitch(gesture.startPalmNormal)
+            : null
+        );
 
         gesture.lastUpdateAt = timestamp;
 
@@ -1142,6 +1220,8 @@ export function useSpatialInteraction({
         return true;
       }
 
+      const grabOffset = gesture.positionOffset;
+
       const selectedObject =
         sceneObjectsRef.current.find(
           (object) =>
@@ -1166,10 +1246,13 @@ export function useSpatialInteraction({
         handDistance / gesture.startDistancePx;
 
       // Ignore tiny hand-spacing variations while rotating.
+      // Soft deadzone: no sudden 3.5% jump when leaving it.
+      const SCALE_DEADZONE = 0.035;
+      const scaleOffset = rawScaleRatio - 1;
       const scaleRatio =
-        Math.abs(rawScaleRatio - 1) < 0.035
+        Math.abs(scaleOffset) <= SCALE_DEADZONE
           ? 1
-          : rawScaleRatio;
+          : 1 + scaleOffset - Math.sign(scaleOffset) * SCALE_DEADZONE;
 
       const targetScale = Math.max(
         0.1,
@@ -1180,86 +1263,65 @@ export function useSpatialInteraction({
       );
 
       // --------------------------------------------------
-      // ROTATION: TWO-HAND SCREEN-SPACE ORIENTATION
+      // ROTATION: DOMINANT-AXIS CONTROL
       // --------------------------------------------------
-
-      const rotationTarget = {
-        ...gesture.startRotation,
-      };
-
-      // Z rotation: angle of the line connecting both hands
-      // in the camera image plane.
       //
-      // Restore the original direct angle-to-Euler mapping.
-      const screenRotationDelta = normalizeAngle(
-        handAngle - gesture.startScreenAngle
+      // Each axis produces a per-frame rotation delta (degrees):
+      //   X: change in palm pitch      Y: change in palm yaw (inward twist)
+      //   Z: change in the angle of the line between the two hands
+      // The axis you are actively rotating keeps full sensitivity; the
+      // other two are reduced (not frozen). Deltas are accumulated into a
+      // target, so switching axes never snaps or undoes earlier rotation.
+
+      const rotationDt = Math.max(
+        0.001,
+        Math.min(0.1, (timestamp - gesture.lastUpdateAt) / 1000)
       );
-
-      rotationTarget.z =
-        gesture.startRotation.z -
-        THREE.MathUtils.radToDeg(screenRotationDelta);
-
-      // --------------------------------------------------
-      // X/Y ROTATION: TWO-HAND PALM ORIENTATION
-      // --------------------------------------------------
 
       const currentPalmNormal = averagePalmNormal(
         firstWorldHand,
         secondWorldHand
       );
 
-      if (
-        gesture.startPalmNormal &&
-        currentPalmNormal
-      ) {
-        const getPalmAngles = (normal: SpatialPoint) => ({
-          pitch: Math.atan2(
-            normal.y,
-            Math.hypot(normal.x, normal.z)
-          ),
-        });
+      const currentPitch = currentPalmNormal
+        ? getPalmPitch(currentPalmNormal)
+        : null;
 
-        const startAngles = getPalmAngles(
-          gesture.startPalmNormal
-        );
+      const control =
+        rotationControlRef.current ??
+        (rotationControlRef.current = createRotationControl(
+          selectedObject.rotation,
+          handAngle,
+          currentPitch
+        ));
 
-        const currentAngles = getPalmAngles(
-          currentPalmNormal
-        );
+      // Z delta. Fold into (-90, 90] degrees: the hand line has no
+      // direction, so a flip through vertical must not read as a 180 jump.
+      let zDeltaRad = handAngle - control.lastHandAngle;
+      zDeltaRad -= Math.PI * Math.round(zDeltaRad / Math.PI);
+      control.lastHandAngle = handAngle;
 
-        // X ROTATION:
-        // Keep the existing, working vertical palm-tilt behavior.
-        const pitchDelta = normalizeAngle(
-          currentAngles.pitch - startAngles.pitch
-        );
+      const deltas: RotationVector = {
+        x: 0,
+        y: 0,
+        z: -THREE.MathUtils.radToDeg(zDeltaRad),
+      };
 
-        const pitchDegrees =
-          THREE.MathUtils.radToDeg(pitchDelta) * 1.15;
+      // X delta.
+      if (currentPitch !== null) {
+        if (control.lastPitch !== null) {
+          deltas.x =
+            THREE.MathUtils.radToDeg(
+              normalizeAngle(currentPitch - control.lastPitch)
+            ) * 1.15;
+        }
 
-        rotationTarget.x =
-          gesture.startRotation.x +
-          Math.max(-110, Math.min(110, pitchDegrees));
+        control.lastPitch = currentPitch;
       }
 
-      // --------------------------------------------------
-      // Y ROTATION: INWARD PALM TWIST OF EACH HAND
-      // --------------------------------------------------
-      //
-      // IMPROVEMENT (this is the Y-rotation fix). Old problems:
-      //  1. Palm-normal yaw flipped by 180 degrees when the palm went
-      //     edge-on, and any hand beyond 35 degrees was ignored, so the cube
-      //     snapped back exactly when you rotated far enough.
-      //  2. The right hand's sign was inverted, so rotating both hands
-      //     inward gave two equal values that cancelled to zero.
-      //  3. The pinch ratio (see getHandScale) inflated when the palm
-      //     twisted, which released the grab and ended the gesture.
-      //
-      // New behaviour:
-      //  - Left hand turned inward  -> cube turns left.
-      //  - Right hand turned inward -> cube turns right.
-      //  - Both turned inward equally -> they cancel (cube stays still).
-      //  - Palm too edge-on to measure -> hold the last value (no snap back).
-
+      // Y delta: inward palm twist of each hand (see notes below).
+      // Left hand turned inward -> cube turns left, right hand -> right,
+      // both equally -> they cancel. Palm too edge-on -> hold last value.
       const leftIsFirst = first.center.x > second.center.x;
       const leftWorldHand = leftIsFirst ? firstWorldHand : secondWorldHand;
       const rightWorldHand = leftIsFirst ? secondWorldHand : firstWorldHand;
@@ -1272,12 +1334,10 @@ export function useSpatialInteraction({
       ) => {
         const currentVector = estimateAcrossPalmVectorXZ(worldHand);
 
-        // Hold the last value when the hand cannot be measured.
         if (!baseline || !currentVector) return previousLean;
 
         const rawLean = palmYawLeanRadians(baseline, currentVector);
 
-        // Light smoothing: world-landmark depth is noisy.
         return previousLean + 0.45 * (rawLean - previousLean);
       };
 
@@ -1293,7 +1353,6 @@ export function useSpatialInteraction({
         yawState.rightLean
       );
 
-      // Smooth deadzone: removes tremor without a sudden jump at the edge.
       const yawDeadzone = THREE.MathUtils.degToRad(YAW_DEADZONE_DEG);
 
       const applyDeadzone = (value: number) =>
@@ -1301,19 +1360,84 @@ export function useSpatialInteraction({
           ? 0
           : value - Math.sign(value) * yawDeadzone;
 
-      // Right-inward adds, left-inward subtracts.
       const horizontalDelta =
         applyDeadzone(yawState.rightLean) -
         applyDeadzone(yawState.leftLean);
 
-      const yawDegrees =
-        THREE.MathUtils.radToDeg(horizontalDelta) *
-        YAW_GAIN *
-        YAW_DIRECTION;
+      const yawDegrees = Math.max(
+        -YAW_MAX_DEG,
+        Math.min(
+          YAW_MAX_DEG,
+          THREE.MathUtils.radToDeg(horizontalDelta) *
+          YAW_GAIN *
+          YAW_DIRECTION
+        )
+      );
 
-      rotationTarget.y =
-        gesture.startRotation.y +
-        Math.max(-YAW_MAX_DEG, Math.min(YAW_MAX_DEG, yawDegrees));
+      deltas.y = yawDegrees - control.lastYawDeg;
+      control.lastYawDeg = yawDegrees;
+
+      // Measure how fast each axis is being rotated (smoothed deg/s) and
+      // subtract a per-axis noise floor so tracking jitter on the noisy
+      // X/Y signals cannot steal dominance from a real Z rotation.
+      const axes: RotationAxis[] = ["x", "y", "z"];
+
+      const speedAlpha =
+        1 - Math.exp(-rotationDt / ROTATION_SPEED_SMOOTHING_SECONDS);
+
+      const effectiveSpeed: RotationVector = { x: 0, y: 0, z: 0 };
+
+      for (const axis of axes) {
+        control.speeds[axis] +=
+          speedAlpha *
+          (Math.abs(deltas[axis]) / rotationDt - control.speeds[axis]);
+
+        effectiveSpeed[axis] = Math.max(
+          0,
+          control.speeds[axis] - ROTATION_NOISE_FLOOR_DEG_PER_SEC[axis]
+        );
+      }
+
+      let strongestAxis: RotationAxis = "x";
+
+      for (const axis of axes) {
+        if (effectiveSpeed[axis] > effectiveSpeed[strongestAxis]) {
+          strongestAxis = axis;
+        }
+      }
+
+      if (
+        effectiveSpeed[strongestAxis] >=
+        ROTATION_AXIS_MIN_SPEED_DEG_PER_SEC
+      ) {
+        if (!control.dominantAxis) {
+          control.dominantAxis = strongestAxis;
+        } else if (
+          strongestAxis !== control.dominantAxis &&
+          effectiveSpeed[strongestAxis] >=
+          effectiveSpeed[control.dominantAxis] *
+          ROTATION_AXIS_SWITCH_RATIO
+        ) {
+          // Hysteresis: a new axis must clearly beat the current one.
+          control.dominantAxis = strongestAxis;
+        }
+      }
+
+      // Dominant axis = full sensitivity, others reduced (never zero).
+      const gainAlpha =
+        1 - Math.exp(-rotationDt / ROTATION_GAIN_SMOOTHING_SECONDS);
+
+      for (const axis of axes) {
+        const desiredGain =
+          !control.dominantAxis || control.dominantAxis === axis
+            ? 1
+            : ROTATION_SECONDARY_AXIS_GAIN;
+
+        control.gains[axis] += gainAlpha * (desiredGain - control.gains[axis]);
+        control.target[axis] += deltas[axis] * control.gains[axis];
+      }
+
+      const rotationTarget: RotationVector = { ...control.target };
 
       // TRANSLATION:
       // Move the midpoint onto the object's existing depth plane.
@@ -1345,9 +1469,16 @@ export function useSpatialInteraction({
         ) * gesture.objectDepth / fy,
       };
 
+      // The grab offset scales with the object so the point you grabbed
+      // stays under your hands while scaling.
+      const offsetScale =
+        gesture.startScale > 0
+          ? selectedObject.scale / gesture.startScale
+          : 1;
+
       const targetPosition = {
-        x: currentMidpoint.x,
-        y: currentMidpoint.y,
+        x: currentMidpoint.x + grabOffset.x * offsetScale,
+        y: currentMidpoint.y + grabOffset.y * offsetScale,
         z: gesture.objectDepth,
       };
 
