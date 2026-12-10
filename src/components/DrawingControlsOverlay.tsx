@@ -1,3 +1,4 @@
+
 import {
     DRAWING_TOOLS,
     DRAWING_UI_LAYOUT,
@@ -8,6 +9,7 @@ import {
 
 interface DrawingControlsOverlayProps {
     cameraActive: boolean;
+    drawingMode: boolean;
     selectedTool: SpatialDrawingTool | null;
     paletteOpen: boolean;
     isDrawing: boolean;
@@ -16,6 +18,7 @@ interface DrawingControlsOverlayProps {
 
 export default function DrawingControlsOverlay({
     cameraActive,
+    drawingMode,
     selectedTool,
     paletteOpen,
     isDrawing,
@@ -23,8 +26,8 @@ export default function DrawingControlsOverlay({
 }: DrawingControlsOverlayProps) {
     if (!cameraActive) return null;
 
-    const toggle = DRAWING_UI_LAYOUT.toolsToggle;
-    const deselect = DRAWING_UI_LAYOUT.deselect;
+    const mode = DRAWING_UI_LAYOUT.modeToggle;
+    const tools = DRAWING_UI_LAYOUT.toolsToggle;
 
     return (
         <svg
@@ -40,46 +43,117 @@ export default function DrawingControlsOverlay({
                 overflow: "visible",
             }}
         >
-            {/* Main Tools square */}
+            {/* ONE MODE BUTTON - always visible */}
+
             <rect
-                x={toggle.x}
-                y={toggle.y}
-                width={toggle.width}
-                height={toggle.height}
-                rx={12}
-                fill="#10243a"
-                fillOpacity={0.94}
-                stroke={paletteOpen ? "#38bdf8" : "#47708f"}
-                strokeWidth={2}
+                x={mode.x}
+                y={mode.y}
+                width={mode.width}
+                height={mode.height}
+                rx={11}
+                fill={drawingMode ? "#123d32" : "#172b43"}
+                fillOpacity={0.97}
+                stroke={drawingMode ? "#22c55e" : "#47708f"}
+                strokeWidth={drawingMode ? 3 : 1.5}
             />
 
-            <text
-                x={toggle.x + toggle.width / 2}
-                y={toggle.y + 34}
-                textAnchor="middle"
-                fill="#bae6fd"
-                fontSize={19}
-                fontWeight="800"
-            >
-                {selectedTool
-                    ? selectedTool.toUpperCase()
-                    : "TOOLS"}
-            </text>
+            {/* Drawing Mode glow */}
+            {drawingMode && (
+                <rect
+                    x={mode.x - 3}
+                    y={mode.y - 3}
+                    width={mode.width + 6}
+                    height={mode.height + 6}
+                    rx={14}
+                    fill="none"
+                    stroke="#22c55e"
+                    strokeOpacity={0.35}
+                    strokeWidth={3}
+                />
+            )}
 
             <text
-                x={toggle.x + toggle.width / 2}
-                y={toggle.y + 58}
+                x={mode.x + mode.width / 2}
+                y={mode.y + 21}
                 textAnchor="middle"
                 fill="#94a3b8"
                 fontSize={10}
+                fontWeight="800"
             >
-                {selectedTool ? "CHANGE TOOL" : "PINCH TO OPEN"}
+                MODE
             </text>
 
+            <text
+                x={mode.x + mode.width / 2}
+                y={mode.y + 41}
+                textAnchor="middle"
+                fill={drawingMode ? "#bbf7d0" : "#bae6fd"}
+                fontSize={12}
+                fontWeight="900"
+            >
+                {drawingMode ? "DRAWING" : "OBJECT"}
+            </text>
+
+            <text
+                x={mode.x + mode.width / 2}
+                y={mode.y + 56}
+                textAnchor="middle"
+                fill={drawingMode ? "#86efac" : "#94a3b8"}
+                fontSize={8}
+            >
+                {drawingMode ? "PINCH TO EXIT" : "PINCH TO DRAW"}
+            </text>
+
+            {/* TOOLS - visible only in Drawing Mode */}
+
+            {drawingMode && (
+                <>
+                    <rect
+                        x={tools.x}
+                        y={tools.y}
+                        width={tools.width}
+                        height={tools.height}
+                        rx={10}
+                        fill="#172d43"
+                        fillOpacity={0.97}
+                        stroke={paletteOpen ? "#38bdf8" : "#47708f"}
+                        strokeWidth={paletteOpen ? 2.5 : 1.5}
+                    />
+
+                    <text
+                        x={tools.x + tools.width / 2}
+                        y={tools.y + 27}
+                        textAnchor="middle"
+                        fill="#bae6fd"
+                        fontSize={16}
+                        fontWeight="900"
+                    >
+                        TOOLS
+                    </text>
+
+                    <text
+                        x={tools.x + tools.width / 2}
+                        y={tools.y + 48}
+                        textAnchor="middle"
+                        fill="#94a3b8"
+                        fontSize={9}
+                    >
+                        {paletteOpen
+                            ? "SELECT A TOOL"
+                            : selectedTool
+                                ? `${selectedTool.toUpperCase()} · ${isDrawing ? "DRAWING" : "READY"}`
+                                : "PINCH TO OPEN"}
+                    </text>
+                </>
+            )}
+
             {/* Expanded tool palette */}
-            {paletteOpen && DRAWING_TOOLS.map(
+
+            {drawingMode && paletteOpen && DRAWING_TOOLS.map(
                 (tool, index) => {
                     const rect = getDrawingToolBounds(index);
+
+                    const selected = selectedTool === tool.id;
 
                     return (
                         <g key={tool.id}>
@@ -89,27 +163,27 @@ export default function DrawingControlsOverlay({
                                 width={rect.width}
                                 height={rect.height}
                                 rx={9}
-                                fill="#132840"
-                                fillOpacity={0.97}
-                                stroke="#42627f"
-                                strokeWidth={1.5}
+                                fill={selected ? "#14532d" : "#132840"}
+                                fillOpacity={0.98}
+                                stroke={selected ? "#22c55e" : "#42627f"}
+                                strokeWidth={selected ? 2.5 : 1.5}
                             />
 
                             <text
                                 x={rect.x + rect.width / 2}
-                                y={rect.y + 29}
+                                y={rect.y + 35}
                                 textAnchor="middle"
                                 fill="#7dd3fc"
-                                fontSize={23}
+                                fontSize={24}
                             >
                                 {tool.icon}
                             </text>
 
                             <text
                                 x={rect.x + rect.width / 2}
-                                y={rect.y + 53}
+                                y={rect.y + 63}
                                 textAnchor="middle"
-                                fill="#e2e8f0"
+                                fill={selected ? "#bbf7d0" : "#e2e8f0"}
                                 fontSize={12}
                                 fontWeight="700"
                             >
@@ -120,72 +194,8 @@ export default function DrawingControlsOverlay({
                 }
             )}
 
-            {/* Selected tool status */}
-            {selectedTool && !paletteOpen && (
-                <>
-                    <rect
-                        x={toggle.x}
-                        y={toggle.y + toggle.height + 9}
-                        width={toggle.width}
-                        height={35}
-                        rx={8}
-                        fill="#14532d"
-                        fillOpacity={0.95}
-                        stroke="#22c55e"
-                    />
+            {/* Right-hand pinch pointer */}
 
-                    <text
-                        x={toggle.x + toggle.width / 2}
-                        y={toggle.y + toggle.height + 31}
-                        textAnchor="middle"
-                        fill="#bbf7d0"
-                        fontSize={12}
-                        fontWeight="800"
-                    >
-                        {isDrawing ? "DRAWING" : "READY"}
-                    </text>
-                </>
-            )}
-
-            {/* Deselect / drop-tool region */}
-            {selectedTool && !paletteOpen && (
-                <g>
-                    <rect
-                        x={deselect.x}
-                        y={deselect.y}
-                        width={deselect.width}
-                        height={deselect.height}
-                        rx={11}
-                        fill="#451d2a"
-                        fillOpacity={0.95}
-                        stroke="#fb7185"
-                        strokeWidth={2}
-                    />
-
-                    <text
-                        x={deselect.x + deselect.width / 2}
-                        y={deselect.y + 34}
-                        textAnchor="middle"
-                        fill="#fecdd3"
-                        fontSize={15}
-                        fontWeight="800"
-                    >
-                        DROP TOOL
-                    </text>
-
-                    <text
-                        x={deselect.x + deselect.width / 2}
-                        y={deselect.y + 57}
-                        textAnchor="middle"
-                        fill="#fda4af"
-                        fontSize={10}
-                    >
-                        PINCH OR HOVER
-                    </text>
-                </g>
-            )}
-
-            {/* Pinch pointer */}
             {pointer && (
                 <g>
                     <circle

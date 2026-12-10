@@ -34,31 +34,31 @@ export const DRAWING_UI_LAYOUT = {
     viewBoxWidth: 1000,
     viewBoxHeight: 562.5,
 
-    // Main Tools button: upper-right corner.
-    toolsToggle: {
-        x: 880,
-        y: 64,
-        width: 96,
-        height: 96,
+    // One permanent mode button.
+    modeToggle: {
+        x: 866,
+        y: 24,
+        width: 110,
+        height: 68,
     },
 
-    // Menu expands downwards and towards the left.
+    // Visible only when Drawing Mode is active.
+    toolsToggle: {
+        x: 866,
+        y: 108,
+        width: 110,
+        height: 68,
+    },
+
+    // Tool palette expands towards the left.
     menu: {
-        x: 578,
-        y: 176,
+        x: 458,
+        y: 190,
         cellWidth: 92,
         cellHeight: 92,
         gapX: 10,
         gapY: 10,
         columns: 4,
-    },
-
-    // Deselect zone remains at the bottom-right.
-    deselect: {
-        x: 840,
-        y: 452,
-        width: 140,
-        height: 82,
     },
 };
 

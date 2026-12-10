@@ -41,7 +41,7 @@ type PrimaryCameraWorkspaceProps = {
   stereoCalibration: StereoCalibration | null;
   sceneObjects: SpatialSceneObject[];
   drawingRuntimeRef: import("react").MutableRefObject<SpatialDrawingRuntime>;
-
+  drawingMode: boolean;
   drawingTool: SpatialDrawingTool | null;
   drawingPaletteOpen: boolean;
   drawingActive: boolean;
@@ -59,7 +59,7 @@ export function PrimaryCameraWorkspace({ cameraImageWidth, cameraAspectRatio, st
   drawingTool,
   drawingPaletteOpen,
   drawingActive,
-  drawingPointer, error }: PrimaryCameraWorkspaceProps) {
+  drawingPointer, drawingMode, error }: PrimaryCameraWorkspaceProps) {
 
   const monocularCalibrationMatches =
     monocularCalibration !== null &&
@@ -361,6 +361,7 @@ export function PrimaryCameraWorkspace({ cameraImageWidth, cameraAspectRatio, st
 
         <DrawingControlsOverlay
           cameraActive={status === "running"}
+          drawingMode={drawingMode}
           selectedTool={drawingTool}
           paletteOpen={drawingPaletteOpen}
           isDrawing={drawingActive}

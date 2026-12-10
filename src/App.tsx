@@ -650,6 +650,7 @@ function App() {
   // --------------------------------------------------
 
   const {
+    drawingMode: drawingModeActive,
     selectedTool: drawingTool,
     paletteOpen: drawingPaletteOpen,
     isDrawing: drawingActive,
@@ -1302,6 +1303,7 @@ function App() {
       >
         <PrimaryCameraWorkspace
           cameraImageWidth={cameraImageWidth}
+          drawingMode={drawingModeActive}
           drawingRuntimeRef={drawingRuntimeRef}
           drawingTool={drawingTool}
           drawingPaletteOpen={drawingPaletteOpen}

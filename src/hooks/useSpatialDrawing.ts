@@ -36,6 +36,11 @@ const ERASE_RADIUS = 0.045;
 export function useSpatialDrawing() {
     const [selectedTool, setSelectedTool] =
         useState<SpatialDrawingTool | null>(null);
+    // The application starts in Object Mode.
+    const [drawingMode, setDrawingMode] =
+        useState(false);
+
+    const drawingModeRef = useRef(false);
 
     const [paletteOpen, setPaletteOpen] =
         useState(false);
@@ -57,6 +62,9 @@ export function useSpatialDrawing() {
     const paletteOpenRef = useRef(false);
 
     const suppressUntilOpenRef = useRef(false);
+    // Prevent the Mode-switching pinch from being interpreted
+    // as an object grab when returning to Object Mode.
+    const modeTransitionPendingRef = useRef(false);
 
     const pinchRef = useRef({
         active: false,
@@ -78,9 +86,6 @@ export function useSpatialDrawing() {
 
     const lastEraseAtRef = useRef(0);
 
-    const deselectHoverSinceRef =
-        useRef<number | null>(null);
-
     const idCounterRef = useRef(0);
 
     const handleDrawingFrame = useCallback(
@@ -101,6 +106,22 @@ export function useSpatialDrawing() {
             const setMenu = (open: boolean) => {
                 paletteOpenRef.current = open;
                 setPaletteOpen(open);
+            };
+
+            const changeMode = (nextMode: boolean) => {
+                drawingModeRef.current = nextMode;
+                setDrawingMode(nextMode);
+
+                // Every new Drawing Mode starts with a fresh tool selection.
+                setTool(null);
+                setMenu(false);
+
+                activeToolRef.current = null;
+                activeSamplesRef.current = [];
+
+                drawingRuntimeRef.current.active = null;
+
+                setIsDrawing(false);
             };
 
             const finishStroke = () => {
@@ -234,11 +255,12 @@ export function useSpatialDrawing() {
                 pinch.releaseAt = null;
 
                 suppressUntilOpenRef.current = false;
-                deselectHoverSinceRef.current = null;
+                modeTransitionPendingRef.current = false;
 
                 setPointer(null);
 
                 return (
+                    drawingModeRef.current ||
                     selectedToolRef.current !== null ||
                     paletteOpenRef.current
                 );
@@ -336,85 +358,90 @@ export function useSpatialDrawing() {
                 }
             }
 
+
             // --------------------------------------------------
-            // TOOL / UI SELECTION
+            // MODE AND TOOL SELECTION
             // --------------------------------------------------
 
             let handledUiAction = false;
 
             if (pinchStarted) {
-                const onToolsToggle =
-                    isInsideDrawingRect(
+                // The Mode button works in both modes.
+                const onModeToggle = isInsideDrawingRect(
+                    uiX,
+                    uiY,
+                    DRAWING_UI_LAYOUT.modeToggle
+                );
+
+                if (onModeToggle) {
+                    // Finalize any unfinished stroke before changing mode.
+                    finishStroke();
+
+                    changeMode(!drawingModeRef.current);
+
+                    // Consume this pinch until the fingers open.
+                    suppressUntilOpenRef.current = true;
+                    modeTransitionPendingRef.current = true;
+
+                    handledUiAction = true;
+                } else if (drawingModeRef.current) {
+                    // The Tools launcher exists only in Drawing Mode.
+                    const onToolsToggle = isInsideDrawingRect(
                         uiX,
                         uiY,
                         DRAWING_UI_LAYOUT.toolsToggle
                     );
 
-                const onDeselect =
-                    isInsideDrawingRect(
-                        uiX,
-                        uiY,
-                        DRAWING_UI_LAYOUT.deselect
-                    );
+                    if (onToolsToggle) {
+                        setMenu(!paletteOpenRef.current);
 
-                if (onToolsToggle) {
-                    setMenu(!paletteOpenRef.current);
-
-                    suppressUntilOpenRef.current = true;
-                    handledUiAction = true;
-                } else if (paletteOpenRef.current) {
-                    const selectedIndex = getDrawingToolIndex(
-                        uiX,
-                        uiY
-                    );
-
-                    if (selectedIndex >= 0) {
-                        setTool(
-                            DRAWING_TOOLS[selectedIndex].id
+                        suppressUntilOpenRef.current = true;
+                        handledUiAction = true;
+                    } else if (paletteOpenRef.current) {
+                        // Select a tool from the expanded palette.
+                        const selectedIndex = getDrawingToolIndex(
+                            uiX,
+                            uiY
                         );
 
-                        setMenu(false);
-                    } else {
-                        setMenu(false);
-                    }
-
-                    suppressUntilOpenRef.current = true;
-                    handledUiAction = true;
-                } else if (
-                    selectedToolRef.current &&
-                    onDeselect
-                ) {
-                    setTool(null);
-
-                    suppressUntilOpenRef.current = true;
-                    handledUiAction = true;
-                } else if (selectedToolRef.current) {
-                    // Start a fresh drawing stroke.
-                    activeToolRef.current =
-                        selectedToolRef.current;
-
-                    activeSamplesRef.current = [];
-
-                    activeStrokeIdRef.current =
-                        `drawing-${Date.now()}-${++idCounterRef.current}`;
-
-                    if (
-                        activeToolRef.current === "eraser"
-                    ) {
-                        if (point) {
-                            eraseNearestDrawing(point);
+                        if (selectedIndex >= 0) {
+                            setTool(
+                                DRAWING_TOOLS[selectedIndex].id
+                            );
                         }
 
-                        setIsDrawing(true);
-                    } else {
-                        if (point) {
-                            appendPoint(point);
-                        }
+                        setMenu(false);
 
-                        setIsDrawing(true);
+                        suppressUntilOpenRef.current = true;
+                        handledUiAction = true;
+                    } else if (selectedToolRef.current) {
+                        // Start a new stroke only when a tool
+                        // has already been selected.
+                        activeToolRef.current =
+                            selectedToolRef.current;
+
+                        activeSamplesRef.current = [];
+
+                        activeStrokeIdRef.current =
+                            `drawing-${Date.now()}-${++idCounterRef.current}`;
+
+                        if (activeToolRef.current === "eraser") {
+                            if (point) {
+                                eraseNearestDrawing(point);
+                            }
+
+                            setIsDrawing(true);
+                        } else {
+                            if (point) {
+                                appendPoint(point);
+                            }
+
+                            setIsDrawing(true);
+                        }
                     }
                 }
             }
+
 
             // --------------------------------------------------
             // DRAW WHILE PINCHING
@@ -439,56 +466,37 @@ export function useSpatialDrawing() {
                 }
             }
 
+
             // --------------------------------------------------
             // RELEASE / PAUSE DRAWING
             // --------------------------------------------------
 
+            let modeTransitionCompleted = false;
+
             if (pinchEnded) {
                 finishStroke();
 
-                // UI selections require a fresh pinch.
+                modeTransitionCompleted =
+                    modeTransitionPendingRef.current;
+
                 suppressUntilOpenRef.current = false;
-            }
-
-            // --------------------------------------------------
-            // HOVER OVER DROP TOOL
-            // --------------------------------------------------
-
-            if (
-                !pinch.active &&
-                selectedToolRef.current &&
-                isInsideDrawingRect(
-                    uiX,
-                    uiY,
-                    DRAWING_UI_LAYOUT.deselect
-                )
-            ) {
-                if (deselectHoverSinceRef.current === null) {
-                    deselectHoverSinceRef.current = timestamp;
-                }
-
-                if (
-                    timestamp - deselectHoverSinceRef.current >=
-                    350
-                ) {
-                    setTool(null);
-                    deselectHoverSinceRef.current = null;
-                }
-            } else {
-                deselectHoverSinceRef.current = null;
+                modeTransitionPendingRef.current = false;
             }
 
             // When drawing mode is active, consume normal object gestures.
             return (
-                selectedToolRef.current !== null ||
+                drawingModeRef.current ||
                 paletteOpenRef.current ||
-                suppressUntilOpenRef.current
+                suppressUntilOpenRef.current ||
+                modeTransitionPendingRef.current ||
+                modeTransitionCompleted
             );
         },
         []
     );
 
     return {
+        drawingMode,
         selectedTool,
         paletteOpen,
         isDrawing,
