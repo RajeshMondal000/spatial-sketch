@@ -42,6 +42,7 @@ type PrimaryCameraWorkspaceProps = {
   sceneObjects: SpatialSceneObject[];
   drawingRuntimeRef: import("react").MutableRefObject<SpatialDrawingRuntime>;
   drawingMode: boolean;
+  guidedSnap: boolean;
   drawingTool: SpatialDrawingTool | null;
   drawingPaletteOpen: boolean;
   drawingActive: boolean;
@@ -55,7 +56,7 @@ type PrimaryCameraWorkspaceProps = {
   error: string;
 };
 
-export function PrimaryCameraWorkspace({ cameraImageWidth, cameraAspectRatio, status, debug, grabbedObjectInfo, hoveredSceneObjects, startCamera, stopCamera, settingsOpen, setSettingsOpen, videoRef, depthFrameRef, personDepthRef, landmarkCanvasRef, activeSpatialPoint, calibratedFocalLengthPx, stereoCalibration, sceneObjects, selectedSceneObject, hoveredObjectIds, experimentalFeatures, monocularCalibration, primaryActiveDeviceId, drawingRuntimeRef,
+export function PrimaryCameraWorkspace({ cameraImageWidth, cameraAspectRatio, status, debug, grabbedObjectInfo, hoveredSceneObjects, startCamera, stopCamera, settingsOpen, setSettingsOpen, videoRef, depthFrameRef, personDepthRef, landmarkCanvasRef, activeSpatialPoint, calibratedFocalLengthPx, stereoCalibration, sceneObjects, selectedSceneObject, hoveredObjectIds, experimentalFeatures, monocularCalibration, primaryActiveDeviceId, drawingRuntimeRef, guidedSnap,
   drawingTool,
   drawingPaletteOpen,
   drawingActive,
@@ -362,6 +363,7 @@ export function PrimaryCameraWorkspace({ cameraImageWidth, cameraAspectRatio, st
         <DrawingControlsOverlay
           cameraActive={status === "running"}
           drawingMode={drawingMode}
+          guidedSnap={guidedSnap}
           selectedTool={drawingTool}
           paletteOpen={drawingPaletteOpen}
           isDrawing={drawingActive}

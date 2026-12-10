@@ -452,41 +452,46 @@ function createObjectVisual(
 
         const drawingMaterials: THREE.LineBasicMaterial[] = [];
 
-        for (const segment of object.drawingSegments) {
-            if (segment.length < 2) continue;
+        object.drawingSegments.forEach(
+            (segment, segmentIndex) => {
+                if (segment.length < 2) return;
 
-            const geometry =
-                new THREE.BufferGeometry().setFromPoints(
-                    segment.map(point =>
-                        new THREE.Vector3(
-                            -point.x,
-                            -point.y,
-                            point.z
+                const geometry =
+                    new THREE.BufferGeometry().setFromPoints(
+                        segment.map(point =>
+                            new THREE.Vector3(
+                                -point.x,
+                                -point.y,
+                                point.z
+                            )
                         )
-                    )
+                    );
+
+                const material = new THREE.LineBasicMaterial({
+                    color:
+                        object.drawingSegmentColors?.[segmentIndex] ??
+                        object.color,
+
+                    transparent: true,
+                    opacity: 0.96,
+                    depthTest: true,
+                    depthWrite: false,
+                });
+
+                const line = new THREE.Line(
+                    geometry,
+                    material
                 );
 
-            const material = new THREE.LineBasicMaterial({
-                color: object.color,
-                transparent: true,
-                opacity: 0.96,
-                depthTest: true,
-                depthWrite: false,
-            });
+                line.frustumCulled = false;
+                line.renderOrder = 10;
 
-            const line = new THREE.Line(
-                geometry,
-                material
-            );
+                root.add(line);
 
-            line.frustumCulled = false;
-            line.renderOrder = 10;
-
-            root.add(line);
-
-            drawingLines.push(line);
-            drawingMaterials.push(material);
-        }
+                drawingLines.push(line);
+                drawingMaterials.push(material);
+            }
+        );
 
         return {
             root,
@@ -1634,8 +1639,16 @@ export default function SpatialAROverlay({
                 // Highlight all segments when a drawing is selected,
                 // hovered or grabbed.
                 if (visual.drawingMaterials) {
-                    visual.drawingMaterials.forEach(material => {
-                        material.color.set(interactionColor);
+                    visual.drawingMaterials.forEach((material, index) => {
+                        const originalColor =
+                            object.drawingSegmentColors?.[index] ??
+                            object.color;
+
+                        material.color.set(
+                            selected || hovered || grabbed
+                                ? interactionColor
+                                : originalColor
+                        );
                     });
                 }
 

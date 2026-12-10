@@ -50,6 +50,14 @@ export const DRAWING_UI_LAYOUT = {
         height: 68,
     },
 
+    // Optional Guided Snap toggle, visible in Drawing Mode.
+    guidedToggle: {
+        x: 866,
+        y: 190,
+        width: 110,
+        height: 52,
+    },
+
     // Tool palette expands towards the left.
     menu: {
         x: 458,
@@ -61,6 +69,10 @@ export const DRAWING_UI_LAYOUT = {
         columns: 4,
     },
 };
+
+// Maximum 3D distance at which a stroke endpoint
+// will attach to an existing drawing.
+export const GUIDED_SNAP_RADIUS_METERS = 0.045;
 
 export function getDrawingToolBounds(
     index: number

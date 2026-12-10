@@ -1,4 +1,4 @@
-import type { ChangeEvent } from "react";
+import { useState, type ChangeEvent } from "react";
 import { createObjectGestureState, type ObjectGestureState } from "../types/app.types";
 import type { SpatialPoint } from "../vision/spatialMapping";
 import type { SpatialPrimitiveType, SpatialSceneObject } from "../vision/spatialScene";
@@ -6,6 +6,7 @@ import type { SpatialPrimitiveType, SpatialSceneObject } from "../vision/spatial
 type SceneManagerPanelProps = {
   sceneObjects: SpatialSceneObject[];
   addSceneObject: (type: SpatialPrimitiveType) => void;
+  groupDrawingObjects: (objectIds: string[]) => void;
   modelFileInputRef: import("react").RefObject<HTMLInputElement | null>;
   handleModelImport: (event: ChangeEvent<HTMLInputElement>) => Promise<void>;
   modelImportBusy: boolean;
@@ -27,7 +28,19 @@ type SceneManagerPanelProps = {
   twoHandStatus: string;
 };
 
-export function SceneManagerPanel({ sceneObjects, addSceneObject, modelFileInputRef, handleModelImport, modelImportBusy, modelImportMessage, clearSceneObjects, selectedSceneObject, selectedSceneObjectIdRef, setSelectedSceneObjectId, updateSceneObject, spatialPoint, setInteractionMessage, duplicateSceneObject, deleteSelectedSceneObject, interactionMessage, gestureDepthMode, setGestureDepthMode, objectGestureRef, twoHandActive, twoHandStatus }: SceneManagerPanelProps) {
+export function SceneManagerPanel({ sceneObjects, addSceneObject, modelFileInputRef, handleModelImport, modelImportBusy, modelImportMessage, clearSceneObjects, selectedSceneObject, selectedSceneObjectIdRef, setSelectedSceneObjectId, updateSceneObject, spatialPoint, setInteractionMessage, duplicateSceneObject, deleteSelectedSceneObject, interactionMessage, gestureDepthMode, setGestureDepthMode, objectGestureRef, twoHandActive, twoHandStatus, groupDrawingObjects }: SceneManagerPanelProps) {
+
+  const [groupSelection, setGroupSelection] =
+    useState<string[]>([]);
+
+  // Ignore IDs that no longer refer to drawing objects.
+  const selectedDrawingIds = groupSelection.filter(id =>
+    sceneObjects.some(
+      object =>
+        object.id === id &&
+        object.type === "drawing"
+    )
+  );
   return (
     <section
       className="scene-manager-panel"
@@ -181,142 +194,188 @@ export function SceneManagerPanel({ sceneObjects, addSceneObject, modelFileInput
             Scene Objects
           </strong>
 
-          <button
-            type="button"
-            className="secondary-button"
-            onClick={clearSceneObjects}
-            disabled={sceneObjects.length === 0}
-            style={{ padding: "6px 9px", fontSize: 9 }}
-          >
-            Clear scene
-          </button>
-        </div>
-
-        <div
-          style={{
+          <div style={{
             display: "flex",
-            flexDirection: "column",
+            alignItems: "center",
             gap: 6,
-            maxHeight: 190,
-            overflowY: "auto",
-          }}
-        >
-          {sceneObjects.map((object) => {
-            const selected =
-              object.id === selectedSceneObject?.id;
-
-            return (
-              <div
-                key={object.id}
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 7,
-                  padding: 7,
-                  borderRadius: 8,
-                  background: selected
-                    ? "#19344b"
-                    : "#151f30",
-                  border: `1px solid ${selected ? "#38bdf8" : "#293a50"
-                    }`,
-                }}
-              >
-                <button
-                  type="button"
-                  onClick={() => {
-                    selectedSceneObjectIdRef.current = object.id;
-                    setSelectedSceneObjectId(object.id);
-                  }}
-                  style={{
-                    flex: 1,
-                    minWidth: 0,
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 9,
-                    border: 0,
-                    background: "transparent",
-                    color: "#e2e8f0",
-                    textAlign: "left",
-                    cursor: "pointer",
-                    padding: 3,
-                  }}
-                >
-                  <span
-                    style={{
-                      width: 10,
-                      height: 10,
-                      flexShrink: 0,
-                      borderRadius: 3,
-                      background: object.color,
-                    }}
-                  />
-
-                  <span
-                    style={{
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: 3,
-                      minWidth: 0,
-                    }}
-                  >
-                    <strong style={{ fontSize: 11 }}>
-                      {object.name}
-                    </strong>
-
-                    <small style={{ color: "#91a1b6", fontSize: 9 }}>
-                      {object.type === "model"
-                        ? `MODEL · ${object.modelFileName ?? "Imported asset"} · Z ${(object.position.z * 100).toFixed(0)} cm`
-                        : `${object.type.toUpperCase()} · Z ${(object.position.z * 100).toFixed(0)} cm`}
-                    </small>
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  aria-label={
-                    object.visible
-                      ? `Hide ${object.name}`
-                      : `Show ${object.name}`
-                  }
-                  title={
-                    object.visible ? "Hide object" : "Show object"
-                  }
-                  onClick={() =>
-                    updateSceneObject(object.id, {
-                      visible: !object.visible,
-                    })
-                  }
-                  style={{
-                    width: 30,
-                    height: 30,
-                    flexShrink: 0,
-                    border: "1px solid #35455c",
-                    borderRadius: 7,
-                    background: "#0b1220",
-                    color: object.visible ? "#7dd3fc" : "#64748b",
-                    cursor: "pointer",
-                  }}
-                >
-                  {object.visible ? "◉" : "○"}
-                </button>
-              </div>
-            );
-          })}
-
-          {sceneObjects.length === 0 && (
-            <p
+          }}>
+            <button
+              type="button"
+              className="primary-button"
+              disabled={selectedDrawingIds.length < 2}
+              onClick={() => {
+                groupDrawingObjects(selectedDrawingIds);
+                setGroupSelection([]);
+              }}
               style={{
-                padding: 13,
-                color: "#8495ab",
-                background: "#151f30",
-                borderRadius: 8,
-                textAlign: "center",
-                fontSize: 10,
+                padding: "6px 9px",
+                fontSize: 9,
+                opacity: selectedDrawingIds.length < 2 ? 0.45 : 1,
               }}
             >
-              Your scene is empty. Create a primitive to begin.
-            </p>
-          )}
+              Group ({selectedDrawingIds.length})
+            </button>
+
+            <button
+              type="button"
+              className="secondary-button"
+              onClick={clearSceneObjects}
+              disabled={sceneObjects.length === 0}
+              style={{ padding: "6px 9px", fontSize: 9 }}
+            >
+              Clear scene
+            </button>
+          </div>
+
+          <div
+            style={{
+              display: "flex",
+              flexDirection: "column",
+              gap: 6,
+              maxHeight: 190,
+              overflowY: "auto",
+            }}
+          >
+            {sceneObjects.map((object) => {
+              const selected =
+                object.id === selectedSceneObject?.id;
+
+              return (
+                <div
+                  key={object.id}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 7,
+                    padding: 7,
+                    borderRadius: 8,
+                    background: selected
+                      ? "#19344b"
+                      : "#151f30",
+                    border: `1px solid ${selected ? "#38bdf8" : "#293a50"
+                      }`,
+                  }}
+                >
+                  {object.type === "drawing" && (
+                    <input
+                      type="checkbox"
+                      checked={groupSelection.includes(object.id)}
+                      aria-label={`Select ${object.name} for grouping`}
+                      title="Select drawing for grouping"
+                      onClick={event => event.stopPropagation()}
+                      onChange={event => {
+                        setGroupSelection(previous =>
+                          event.target.checked
+                            ? [...previous, object.id]
+                            : previous.filter(id => id !== object.id)
+                        );
+                      }}
+                      style={{
+                        width: 16,
+                        height: 16,
+                        flexShrink: 0,
+                        accentColor: "#38bdf8",
+                        cursor: "pointer",
+                      }}
+                    />
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      selectedSceneObjectIdRef.current = object.id;
+                      setSelectedSceneObjectId(object.id);
+                    }}
+                    style={{
+                      flex: 1,
+                      minWidth: 0,
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 9,
+                      border: 0,
+                      background: "transparent",
+                      color: "#e2e8f0",
+                      textAlign: "left",
+                      cursor: "pointer",
+                      padding: 3,
+                    }}
+                  >
+                    <span
+                      style={{
+                        width: 10,
+                        height: 10,
+                        flexShrink: 0,
+                        borderRadius: 3,
+                        background: object.color,
+                      }}
+                    />
+
+                    <span
+                      style={{
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 3,
+                        minWidth: 0,
+                      }}
+                    >
+                      <strong style={{ fontSize: 11 }}>
+                        {object.name}
+                      </strong>
+
+                      <small style={{ color: "#91a1b6", fontSize: 9 }}>
+                        {object.type === "model"
+                          ? `MODEL · ${object.modelFileName ?? "Imported asset"} · Z ${(object.position.z * 100).toFixed(0)} cm`
+                          : `${object.type.toUpperCase()} · Z ${(object.position.z * 100).toFixed(0)} cm`}
+                      </small>
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    aria-label={
+                      object.visible
+                        ? `Hide ${object.name}`
+                        : `Show ${object.name}`
+                    }
+                    title={
+                      object.visible ? "Hide object" : "Show object"
+                    }
+                    onClick={() =>
+                      updateSceneObject(object.id, {
+                        visible: !object.visible,
+                      })
+                    }
+                    style={{
+                      width: 30,
+                      height: 30,
+                      flexShrink: 0,
+                      border: "1px solid #35455c",
+                      borderRadius: 7,
+                      background: "#0b1220",
+                      color: object.visible ? "#7dd3fc" : "#64748b",
+                      cursor: "pointer",
+                    }}
+                  >
+                    {object.visible ? "◉" : "○"}
+                  </button>
+                </div>
+              );
+            })}
+
+            {sceneObjects.length === 0 && (
+              <p
+                style={{
+                  padding: 13,
+                  color: "#8495ab",
+                  background: "#151f30",
+                  borderRadius: 8,
+                  textAlign: "center",
+                  fontSize: 10,
+                }}
+              >
+                Your scene is empty. Create a primitive to begin.
+              </p>
+            )}
+          </div>
         </div>
       </div>
 

@@ -118,38 +118,43 @@ function createPreviewObjectVisual(
         object.drawingSegments
     ) {
         // Render each drawing segment under one transformable root.
-        for (const segment of object.drawingSegments) {
-            if (segment.length < 2) continue;
+        object.drawingSegments.forEach(
+            (segment, segmentIndex) => {
+                if (segment.length < 2) return;
 
-            const geometry =
-                new THREE.BufferGeometry().setFromPoints(
-                    segment.map(point =>
-                        new THREE.Vector3(
-                            point.x,
-                            point.y,
-                            point.z
+                const geometry =
+                    new THREE.BufferGeometry().setFromPoints(
+                        segment.map(point =>
+                            new THREE.Vector3(
+                                point.x,
+                                point.y,
+                                point.z
+                            )
                         )
-                    )
+                    );
+
+                const material = new THREE.LineBasicMaterial({
+                    color:
+                        object.drawingSegmentColors?.[segmentIndex] ??
+                        object.color,
+
+                    transparent: true,
+                    opacity: 0.96,
+                });
+
+                const line = new THREE.Line(
+                    geometry,
+                    material
                 );
 
-            const material = new THREE.LineBasicMaterial({
-                color: object.color,
-                transparent: true,
-                opacity: 0.96,
-            });
+                line.frustumCulled = false;
 
-            const line = new THREE.Line(
-                geometry,
-                material
-            );
+                ownedGeometries.push(geometry);
+                ownedMaterials.push(material);
 
-            line.frustumCulled = false;
-
-            ownedGeometries.push(geometry);
-            ownedMaterials.push(material);
-
-            root.add(line);
-        }
+                root.add(line);
+            }
+        );
     } else if (
         object.type === "model" &&
         object.modelScene
@@ -289,8 +294,18 @@ function syncPreviewSceneObjects(
 
         visual.root.rotation.set(
             THREE.MathUtils.degToRad(object.rotation.x),
-            THREE.MathUtils.degToRad(object.rotation.y),
-            THREE.MathUtils.degToRad(object.rotation.z)
+
+            THREE.MathUtils.degToRad(
+                object.type === "drawing"
+                    ? -object.rotation.y
+                    : object.rotation.y
+            ),
+
+            THREE.MathUtils.degToRad(
+                object.type === "drawing"
+                    ? -object.rotation.z
+                    : object.rotation.z
+            )
         );
 
         visual.root.scale.setScalar(

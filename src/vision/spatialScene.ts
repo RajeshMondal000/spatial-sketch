@@ -56,6 +56,11 @@ export interface SpatialSceneObject {
     // Geometry stored in object-local coordinates.
     // Every segment is an independent continuous line.
     drawingSegments?: SpatialPoint[][];
+
+    // One colour per segment. This preserves original colours
+    // when multiple drawings are combined into one structure.
+    drawingSegmentColors?: string[];
+
     drawingTool?: string;
 
     personLayerMode?: PersonLayerMode;
@@ -256,20 +261,30 @@ export function createSpatialModelObject(
  * Its geometry is recentered into local coordinates so its
  * position becomes the transform origin.
  */
+
 export function createSpatialDrawingObject(
     tool: string,
     segments: SpatialPoint[][],
-    color: string
+    color: string,
+    segmentColors?: string[]
 ): SpatialSceneObject {
-    const validSegments = segments
-        .map(segment =>
-            segment.filter(point =>
+    // Keep each segment and its colour together while filtering.
+    const validEntries = segments
+        .map((segment, index) => ({
+            points: segment.filter(point =>
                 Number.isFinite(point.x) &&
                 Number.isFinite(point.y) &&
                 Number.isFinite(point.z)
-            )
-        )
-        .filter(segment => segment.length >= 2);
+            ),
+            color: segmentColors?.[index] ?? color,
+        }))
+        .filter(entry => entry.points.length >= 2);
+
+    const validSegments =
+        validEntries.map(entry => entry.points);
+
+    const validColors =
+        validEntries.map(entry => entry.color);
 
     const points = validSegments.flat();
 
@@ -295,7 +310,7 @@ export function createSpatialDrawingObject(
         z: (minZ + maxZ) / 2,
     };
 
-    // Preserve the original shape in object-local coordinates.
+    // Convert geometry into object-local coordinates.
     const localSegments = validSegments.map(segment =>
         segment.map(point => ({
             x: point.x - center.x,
@@ -304,7 +319,6 @@ export function createSpatialDrawingObject(
         }))
     );
 
-    // Thin drawings still need a usable selection volume.
     const dimensions = {
         x: Math.max(maxX - minX, 0.015),
         y: Math.max(maxY - minY, 0.015),
@@ -338,14 +352,73 @@ export function createSpatialDrawingObject(
         dimensions,
 
         drawingSegments: localSegments,
+        drawingSegmentColors: validColors,
 
         drawingTool: tool,
 
         personLayer: "behind",
-
         personLayerMode: "auto",
     };
 }
+
+
+/**
+ * Converts drawing-local coordinates into workspace coordinates.
+ *
+ * This respects the object's existing position, rotation and scale.
+ * It is used by grouping and Guided Snap.
+ */
+export function transformDrawingSegmentsToWorld(
+    object: SpatialSceneObject
+): SpatialPoint[][] {
+    if (
+        object.type !== "drawing" ||
+        !object.drawingSegments
+    ) {
+        return [];
+    }
+
+    const rotation = new THREE.Euler(
+        THREE.MathUtils.degToRad(object.rotation.x),
+        THREE.MathUtils.degToRad(-object.rotation.y),
+        THREE.MathUtils.degToRad(-object.rotation.z),
+        "XYZ"
+    );
+
+    const transform = new THREE.Matrix4().compose(
+        new THREE.Vector3(
+            object.position.x,
+            object.position.y,
+            object.position.z
+        ),
+
+        new THREE.Quaternion().setFromEuler(rotation),
+
+        new THREE.Vector3(
+            object.scale,
+            object.scale,
+            object.scale
+        )
+    );
+
+    return object.drawingSegments.map(segment =>
+        segment.map(point => {
+            const world = new THREE.Vector3(
+                point.x,
+                point.y,
+                point.z
+            ).applyMatrix4(transform);
+
+            return {
+                x: world.x,
+                y: world.y,
+                z: world.z,
+            };
+        })
+    );
+}
+
+
 
 
 type ObjectBounds = {

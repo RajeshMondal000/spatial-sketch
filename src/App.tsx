@@ -591,6 +591,7 @@ function App() {
   const {
     addSceneObject,
     addDrawingObjects,
+    groupDrawingObjects,
     duplicateSceneObject,
     deleteSelectedSceneObject,
     clearSceneObjects,
@@ -659,6 +660,7 @@ function App() {
 
   const {
     drawingMode: drawingModeActive,
+    guidedSnap,
     selectedTool: drawingTool,
     paletteOpen: drawingPaletteOpen,
     isDrawing: drawingActive,
@@ -667,7 +669,10 @@ function App() {
     drawingRuntimeRef,
 
     handleDrawingFrame,
-  } = useSpatialDrawing(addDrawingObjects);
+  } = useSpatialDrawing(
+    addDrawingObjects,
+    sceneObjectsRef
+  );
 
   const updateStereoPoint = useStereoVision({
     calibrationRef: stereoCalibrationRef,
@@ -1312,6 +1317,7 @@ function App() {
         <PrimaryCameraWorkspace
           cameraImageWidth={cameraImageWidth}
           drawingMode={drawingModeActive}
+          guidedSnap={guidedSnap}
           drawingRuntimeRef={drawingRuntimeRef}
           drawingTool={drawingTool}
           drawingPaletteOpen={drawingPaletteOpen}
@@ -1532,7 +1538,7 @@ function App() {
 
             {/* STAGE 3B: 3D SCENE MANAGER */}
 
-            <SceneManagerPanel sceneObjects={sceneObjects} addSceneObject={addSceneObject}
+            <SceneManagerPanel sceneObjects={sceneObjects} addSceneObject={addSceneObject} groupDrawingObjects={groupDrawingObjects}
               modelFileInputRef={modelFileInputRef}
               handleModelImport={handleModelImport}
               modelImportBusy={modelImportBusy}

@@ -10,8 +10,10 @@ import {
   createSpatialDrawingObject,
   findObjectAwarePlacement,
   type SpatialPrimitiveType,
+  transformDrawingSegmentsToWorld,
   type SpatialSceneObject,
 } from "../vision/spatialScene";
+import type { SpatialPoint } from "../vision/spatialMapping";
 import type { SpatialDrawing } from "../vision/spatialDrawing";
 type UseSceneObjectsOptions = {
   objectsRef: MutableRefObject<SpatialSceneObject[]>;
@@ -158,6 +160,116 @@ export function useSceneObjects({
   );
 
 
+  // --------------------------------------------------
+  // GROUP MULTIPLE DRAWING OBJECTS
+  // --------------------------------------------------
+
+  const groupDrawingObjects = useCallback(
+    (objectIds: string[]) => {
+      const selectedIds = new Set(objectIds);
+
+      const existing = objectsRef.current;
+
+      const selectedDrawings = existing.filter(
+        object =>
+          selectedIds.has(object.id) &&
+          object.visible &&
+          object.type === "drawing" &&
+          Boolean(object.drawingSegments?.length)
+      );
+
+      if (selectedDrawings.length < 2) {
+        setInteractionMessage(
+          "Select at least two visible drawing objects to group."
+        );
+        return;
+      }
+
+      const worldSegments: SpatialPoint[][] = [];
+      const worldSegmentColors: string[] = [];
+
+      // Convert all selected drawings into workspace coordinates.
+      // This also supports grouping an existing grouped structure
+      // with newly created drawing objects.
+      for (const object of selectedDrawings) {
+        const transformedSegments =
+          transformDrawingSegmentsToWorld(object);
+
+        transformedSegments.forEach((segment, index) => {
+          if (segment.length < 2) return;
+
+          worldSegments.push(segment);
+
+          worldSegmentColors.push(
+            object.drawingSegmentColors?.[index] ??
+            object.color
+          );
+        });
+      }
+
+      if (worldSegments.length === 0) return;
+
+      // Build one new object containing all selected geometry.
+      const groupedObject = createSpatialDrawingObject(
+        "group",
+        worldSegments,
+        selectedDrawings[0].color,
+        worldSegmentColors
+      );
+
+      groupedObject.name = createUniqueName(
+        "Structure",
+        existing
+      );
+
+      // Replace the original drawings with the new structure.
+      const removedIds = new Set(
+        selectedDrawings.map(object => object.id)
+      );
+
+      const next = [
+        ...existing.filter(object => !removedIds.has(object.id)),
+        groupedObject,
+      ];
+
+      // Update the live scene synchronously.
+      objectsRef.current = next;
+      setObjects(next);
+
+      // Select the new group.
+      selectedIdRef.current = groupedObject.id;
+      setSelectedId(groupedObject.id);
+
+      // Clear stale hover/grab references to the old drawings.
+      hoveredIdsByHandRef.current = [null, null];
+      setHoveredIdsByHand([null, null]);
+
+      gestureStateRef.current = [
+        createObjectGestureState(),
+        createObjectGestureState(),
+      ];
+
+      setGrabFeedback(null);
+
+      setInteractionMessage(
+        `${selectedDrawings.length} drawings grouped into ${groupedObject.name}.`
+      );
+    },
+    [
+      objectsRef,
+      selectedIdRef,
+      hoveredIdsByHandRef,
+      gestureStateRef,
+      setObjects,
+      setSelectedId,
+      setHoveredIdsByHand,
+      setGrabFeedback,
+      setInteractionMessage,
+    ]
+  );
+
+
+
   const duplicateSceneObject = useCallback(() => {
     const existing = objectsRef.current;
 
@@ -175,6 +287,14 @@ export function useSceneObjects({
       rotation: { ...selected.rotation },
       dimensions: selected.dimensions
         ? { ...selected.dimensions }
+        : undefined,
+
+      drawingSegments: selected.drawingSegments?.map(
+        segment => segment.map(point => ({ ...point }))
+      ),
+
+      drawingSegmentColors: selected.drawingSegmentColors
+        ? [...selected.drawingSegmentColors]
         : undefined,
     };
 
@@ -313,6 +433,7 @@ export function useSceneObjects({
   return {
     addSceneObject,
     addDrawingObjects,
+    groupDrawingObjects,
     duplicateSceneObject,
     deleteSelectedSceneObject,
     clearSceneObjects,

@@ -2,6 +2,7 @@ import {
     useCallback,
     useRef,
     useState,
+    type MutableRefObject,
 } from "react";
 
 import type { NormalizedLandmark } from "@mediapipe/tasks-vision";
@@ -15,11 +16,17 @@ import {
     DRAWING_TOOLS,
     getDrawingToolIndex,
     isInsideDrawingRect,
+    GUIDED_SNAP_RADIUS_METERS,
     type DrawingPointer,
     type SpatialDrawingTool,
     type SpatialDrawingRuntime,
     type SpatialDrawing,
 } from "../vision/spatialDrawing";
+
+import {
+    transformDrawingSegmentsToWorld,
+    type SpatialSceneObject,
+} from "../vision/spatialScene";
 
 import type { SpatialPoint } from "../vision/spatialMapping";
 
@@ -35,7 +42,8 @@ const MAX_POINT_DISTANCE = 0.18;
 const ERASE_RADIUS = 0.045;
 
 export function useSpatialDrawing(
-    onDrawingsCommit: (drawings: SpatialDrawing[]) => void
+    onDrawingsCommit: (drawings: SpatialDrawing[]) => void,
+    sceneObjectsRef: MutableRefObject<SpatialSceneObject[]>
 ) {
     const [selectedTool, setSelectedTool] =
         useState<SpatialDrawingTool | null>(null);
@@ -47,6 +55,11 @@ export function useSpatialDrawing(
 
     const [paletteOpen, setPaletteOpen] =
         useState(false);
+    // Guided Snap is disabled by default.
+    const [guidedSnap, setGuidedSnap] =
+        useState(false);
+
+    const guidedSnapRef = useRef(false);
 
     const [isDrawing, setIsDrawing] =
         useState(false);
@@ -91,6 +104,14 @@ export function useSpatialDrawing(
 
     const idCounterRef = useRef(0);
 
+    // Cache transformed drawing geometry. The cache is rebuilt
+    // whenever scene objects or completed temporary strokes change.
+    const snapGeometryCacheRef = useRef<{
+        sceneObjects: SpatialSceneObject[];
+        pendingDrawings: SpatialDrawing[];
+        segments: SpatialPoint[][];
+    } | null>(null);
+
     const handleDrawingFrame = useCallback(
         (
             hand: NormalizedLandmark[] | null,
@@ -110,6 +131,162 @@ export function useSpatialDrawing(
                 paletteOpenRef.current = open;
                 setPaletteOpen(open);
             };
+
+
+            const setGuidedSnapMode = (enabled: boolean) => {
+                guidedSnapRef.current = enabled;
+                setGuidedSnap(enabled);
+            };
+
+            // --------------------------------------------------
+            // GET EXISTING STRUCTURE GEOMETRY
+            // --------------------------------------------------
+
+            const getSnapTargetSegments = (): SpatialPoint[][] => {
+                const currentObjects = sceneObjectsRef.current;
+
+                // These are finished strokes that haven't yet been
+                // promoted to scene objects because Drawing Mode is active.
+                const pendingDrawings =
+                    drawingRuntimeRef.current.drawings;
+
+                const cached = snapGeometryCacheRef.current;
+
+                if (
+                    cached &&
+                    cached.sceneObjects === currentObjects &&
+                    cached.pendingDrawings === pendingDrawings
+                ) {
+                    return cached.segments;
+                }
+
+                // Transform previously committed drawings into workspace coordinates.
+                const committedSegments = currentObjects
+                    .filter(object =>
+                        object.visible &&
+                        object.type === "drawing" &&
+                        Boolean(object.drawingSegments?.length)
+                    )
+                    .flatMap(object =>
+                        transformDrawingSegmentsToWorld(object)
+                    );
+
+                // Runtime drawings already contain workspace coordinates.
+                const pendingSegments = pendingDrawings.flatMap(
+                    drawing => drawing.segments
+                );
+
+                const segments = [
+                    ...committedSegments,
+                    ...pendingSegments,
+                ];
+
+                snapGeometryCacheRef.current = {
+                    sceneObjects: currentObjects,
+                    pendingDrawings,
+                    segments,
+                };
+
+                return segments;
+            };
+
+            // --------------------------------------------------
+            // FIND THE CLOSEST POINT ON EXISTING GEOMETRY
+            // --------------------------------------------------
+
+            const snapPointToStructure = (
+                source: SpatialPoint
+            ): SpatialPoint => {
+                if (!guidedSnapRef.current) {
+                    return { ...source };
+                }
+
+                const segments = getSnapTargetSegments();
+
+                let closestPoint: SpatialPoint | null = null;
+
+                let closestDistance =
+                    GUIDED_SNAP_RADIUS_METERS;
+
+                for (const segment of segments) {
+                    for (let i = 1; i < segment.length; i++) {
+                        const a = segment[i - 1];
+                        const b = segment[i];
+
+                        const dx = b.x - a.x;
+                        const dy = b.y - a.y;
+                        const dz = b.z - a.z;
+
+                        const lengthSquared =
+                            dx * dx + dy * dy + dz * dz;
+
+                        if (lengthSquared < 0.00000001) {
+                            continue;
+                        }
+
+                        // Project the pointer onto the 3D line segment.
+                        const t = Math.max(
+                            0,
+                            Math.min(
+                                1,
+                                (
+                                    (source.x - a.x) * dx +
+                                    (source.y - a.y) * dy +
+                                    (source.z - a.z) * dz
+                                ) / lengthSquared
+                            )
+                        );
+
+                        const candidate: SpatialPoint = {
+                            x: a.x + t * dx,
+                            y: a.y + t * dy,
+                            z: a.z + t * dz,
+                        };
+
+                        const distance = Math.hypot(
+                            source.x - candidate.x,
+                            source.y - candidate.y,
+                            source.z - candidate.z
+                        );
+
+                        if (distance < closestDistance) {
+                            closestDistance = distance;
+                            closestPoint = candidate;
+                        }
+                    }
+                }
+
+                return closestPoint ?? { ...source };
+            };
+
+            // --------------------------------------------------
+            // SNAP STROKE ENDPOINTS
+            // --------------------------------------------------
+
+            const getGuidedSamples = (
+                samples: SpatialPoint[]
+            ): SpatialPoint[] => {
+                const result = samples.map(point => ({ ...point }));
+
+                if (
+                    !guidedSnapRef.current ||
+                    result.length < 2
+                ) {
+                    return result;
+                }
+
+                // Only endpoints are magnetically attached.
+                // Interior Pen and Polyline points stay unrestricted.
+                result[0] = snapPointToStructure(result[0]);
+
+                const lastIndex = result.length - 1;
+
+                result[lastIndex] =
+                    snapPointToStructure(result[lastIndex]);
+
+                return result;
+            };
+
 
             const changeMode = (nextMode: boolean) => {
                 drawingModeRef.current = nextMode;
@@ -150,9 +327,12 @@ export function useSpatialDrawing(
                     tool !== "eraser" &&
                     activeSamplesRef.current.length >= 2
                 ) {
+                    const finalSamples =
+                        getGuidedSamples(activeSamplesRef.current);
+
                     const drawing = buildSpatialDrawing(
                         tool,
-                        activeSamplesRef.current,
+                        finalSamples,
                         activeStrokeIdRef.current,
                         ++revisionRef.current
                     );
@@ -248,9 +428,11 @@ export function useSpatialDrawing(
 
                 if (!tool || tool === "eraser") return;
 
+                const previewSamples = getGuidedSamples(samples);
+
                 const active = buildSpatialDrawing(
                     tool,
-                    samples,
+                    previewSamples,
                     activeStrokeIdRef.current,
                     ++revisionRef.current
                 );
@@ -403,6 +585,13 @@ export function useSpatialDrawing(
 
                     handledUiAction = true;
                 } else if (drawingModeRef.current) {
+                    // Guided Snap can be toggled independently of the tool palette.
+                    const onGuidedToggle = isInsideDrawingRect(
+                        uiX,
+                        uiY,
+                        DRAWING_UI_LAYOUT.guidedToggle
+                    );
+
                     // The Tools launcher exists only in Drawing Mode.
                     const onToolsToggle = isInsideDrawingRect(
                         uiX,
@@ -410,7 +599,12 @@ export function useSpatialDrawing(
                         DRAWING_UI_LAYOUT.toolsToggle
                     );
 
-                    if (onToolsToggle) {
+                    if (onGuidedToggle) {
+                        setGuidedSnapMode(!guidedSnapRef.current);
+
+                        suppressUntilOpenRef.current = true;
+                        handledUiAction = true;
+                    } else if (onToolsToggle) {
                         setMenu(!paletteOpenRef.current);
 
                         suppressUntilOpenRef.current = true;
@@ -510,11 +704,12 @@ export function useSpatialDrawing(
                 modeTransitionCompleted
             );
         },
-        [onDrawingsCommit]
+        [onDrawingsCommit, sceneObjectsRef]
     );
 
     return {
         drawingMode,
+        guidedSnap,
         selectedTool,
         paletteOpen,
         isDrawing,

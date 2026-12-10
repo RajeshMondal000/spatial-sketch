@@ -10,6 +10,7 @@ import {
 interface DrawingControlsOverlayProps {
     cameraActive: boolean;
     drawingMode: boolean;
+    guidedSnap: boolean;
     selectedTool: SpatialDrawingTool | null;
     paletteOpen: boolean;
     isDrawing: boolean;
@@ -19,6 +20,7 @@ interface DrawingControlsOverlayProps {
 export default function DrawingControlsOverlay({
     cameraActive,
     drawingMode,
+    guidedSnap,
     selectedTool,
     paletteOpen,
     isDrawing,
@@ -28,6 +30,7 @@ export default function DrawingControlsOverlay({
 
     const mode = DRAWING_UI_LAYOUT.modeToggle;
     const tools = DRAWING_UI_LAYOUT.toolsToggle;
+    const guided = DRAWING_UI_LAYOUT.guidedToggle;
 
     return (
         <svg
@@ -145,6 +148,44 @@ export default function DrawingControlsOverlay({
                                 : "PINCH TO OPEN"}
                     </text>
                 </>
+            )}
+
+            {/* Guided Snap toggle - Drawing Mode only */}
+            {drawingMode && (
+                <g>
+                    <rect
+                        x={guided.x}
+                        y={guided.y}
+                        width={guided.width}
+                        height={guided.height}
+                        rx={9}
+                        fill={guidedSnap ? "#123d32" : "#172438"}
+                        fillOpacity={0.97}
+                        stroke={guidedSnap ? "#22c55e" : "#47708f"}
+                        strokeWidth={guidedSnap ? 2.5 : 1.5}
+                    />
+
+                    <text
+                        x={guided.x + guided.width / 2}
+                        y={guided.y + 21}
+                        textAnchor="middle"
+                        fill={guidedSnap ? "#bbf7d0" : "#bae6fd"}
+                        fontSize={11}
+                        fontWeight="900"
+                    >
+                        GUIDED SNAP
+                    </text>
+
+                    <text
+                        x={guided.x + guided.width / 2}
+                        y={guided.y + 37}
+                        textAnchor="middle"
+                        fill={guidedSnap ? "#86efac" : "#94a3b8"}
+                        fontSize={9}
+                    >
+                        {guidedSnap ? "ON · 4.5 CM" : "OFF · FREEHAND"}
+                    </text>
+                </g>
             )}
 
             {/* Expanded tool palette */}
