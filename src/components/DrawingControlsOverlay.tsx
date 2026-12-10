@@ -148,7 +148,7 @@ export default function DrawingControlsOverlay({
             )}
 
             {/* Deselect / drop-tool region */}
-            {selectedTool && (
+            {selectedTool && !paletteOpen && (
                 <g>
                     <rect
                         x={deselect.x}
@@ -191,7 +191,7 @@ export default function DrawingControlsOverlay({
                     <circle
                         cx={pointer.x * DRAWING_UI_LAYOUT.viewBoxWidth}
                         cy={pointer.y * DRAWING_UI_LAYOUT.viewBoxHeight}
-                        r={13}
+                        r={9}
                         stroke="#22d3ee"
                         strokeWidth={2.5}
                         fill="#22d3ee"

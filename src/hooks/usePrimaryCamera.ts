@@ -461,11 +461,28 @@ export function usePrimaryCamera({
           const detectedHandEntries = [
             ...(result?.landmarks ?? []),
           ]
-            .map((landmarks, originalIndex) => ({
-              landmarks,
-              worldLandmarks:
-                result?.worldLandmarks?.[originalIndex] ?? null,
-            }))
+            .map((landmarks, originalIndex) => {
+              // The model receives the original, unmirrored video frame.
+              // Correct the handedness labels for this input orientation.
+              const modelHandedness =
+                result?.handedness?.[originalIndex]?.[0]?.categoryName;
+
+              const physicalHandedness =
+                modelHandedness === "Left"
+                  ? "Right"
+                  : modelHandedness === "Right"
+                    ? "Left"
+                    : null;
+
+              return {
+                landmarks,
+
+                worldLandmarks:
+                  result?.worldLandmarks?.[originalIndex] ?? null,
+
+                handedness: physicalHandedness,
+              };
+            })
             .slice(0, 2)
             .sort(
               (a, b) => a.landmarks[9].x - b.landmarks[9].x
@@ -616,13 +633,32 @@ export function usePrimaryCamera({
           // 3D DRAWING INPUT
           // --------------------------------------------------
 
-          // Initially, hand 0 is the drawing hand.
-          // The remaining hand will later control scene navigation.
+          // Drawing is controlled by the user's anatomical right hand.
+          // Keep the existing camera-X sorting for other gesture systems.
 
-          const drawingHand = detectedHands[0] ?? null;
+          const detectedRightHandIndex =
+            detectedHandEntries.findIndex(
+              (entry) => entry.handedness === "Right"
+            );
+
+          // When only one hand is present, use it as a fallback
+          // in case the handedness classifier has no result.
+          const drawingHandIndex =
+            detectedRightHandIndex >= 0
+              ? detectedRightHandIndex
+              : detectedHandEntries.length === 1
+                ? 0
+                : -1;
+
+          const drawingHand =
+            drawingHandIndex >= 0
+              ? detectedHands[drawingHandIndex] ?? null
+              : null;
 
           const drawingBasePoint =
-            handSpatialPoints[0] ?? null;
+            drawingHandIndex >= 0
+              ? handSpatialPoints[drawingHandIndex] ?? null
+              : null;
 
           // Use the midpoint between thumb and index fingertip.
           // This matches the pinch interaction anchor.

@@ -254,8 +254,12 @@ export function useSpatialDrawing() {
             const midpointY =
                 (hand[4].y + hand[8].y) / 2;
 
+            // The webcam and landmark canvas are horizontally mirrored.
+            // Convert raw camera coordinates into displayed screen coordinates.
+            const displayX = 1 - midpointX;
+
             const uiX =
-                midpointX * DRAWING_UI_LAYOUT.viewBoxWidth;
+                displayX * DRAWING_UI_LAYOUT.viewBoxWidth;
 
             const uiY =
                 midpointY * DRAWING_UI_LAYOUT.viewBoxHeight;
@@ -264,7 +268,7 @@ export function useSpatialDrawing() {
                 timestamp - lastPointerUpdateRef.current >= 66
             ) {
                 setPointer({
-                    x: midpointX,
+                    x: displayX,
                     y: midpointY,
                 });
 

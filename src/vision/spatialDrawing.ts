@@ -34,23 +34,26 @@ export const DRAWING_UI_LAYOUT = {
     viewBoxWidth: 1000,
     viewBoxHeight: 562.5,
 
+    // Main Tools button: upper-right corner.
     toolsToggle: {
-        x: 24,
-        y: 24,
-        width: 136,
-        height: 84,
+        x: 880,
+        y: 64,
+        width: 96,
+        height: 96,
     },
 
+    // Menu expands downwards and towards the left.
     menu: {
-        x: 24,
-        y: 128,
-        cellWidth: 112,
-        cellHeight: 68,
+        x: 578,
+        y: 176,
+        cellWidth: 92,
+        cellHeight: 92,
         gapX: 10,
         gapY: 10,
         columns: 4,
     },
 
+    // Deselect zone remains at the bottom-right.
     deselect: {
         x: 840,
         y: 452,
