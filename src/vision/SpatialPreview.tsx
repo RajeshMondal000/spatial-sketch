@@ -113,12 +113,50 @@ function createPreviewObjectVisual(
     const ownedGeometries: THREE.BufferGeometry[] = [];
     const ownedMaterials: THREE.Material[] = [];
 
-    if (object.type === "model" && object.modelScene) {
-        // Clone the imported model and its skinned hierarchy.
+    if (
+        object.type === "drawing" &&
+        object.drawingSegments
+    ) {
+        // Render each drawing segment under one transformable root.
+        for (const segment of object.drawingSegments) {
+            if (segment.length < 2) continue;
+
+            const geometry =
+                new THREE.BufferGeometry().setFromPoints(
+                    segment.map(point =>
+                        new THREE.Vector3(
+                            point.x,
+                            point.y,
+                            point.z
+                        )
+                    )
+                );
+
+            const material = new THREE.LineBasicMaterial({
+                color: object.color,
+                transparent: true,
+                opacity: 0.96,
+            });
+
+            const line = new THREE.Line(
+                geometry,
+                material
+            );
+
+            line.frustumCulled = false;
+
+            ownedGeometries.push(geometry);
+            ownedMaterials.push(material);
+
+            root.add(line);
+        }
+    } else if (
+        object.type === "model" &&
+        object.modelScene
+    ) {
+        // Existing imported-model rendering.
         const model = cloneSkeleton(object.modelScene);
 
-        // Clone geometry and material resources for this inspector.
-        // Texture maps remain shared and are not disposed here.
         model.traverse((child) => {
             if (child instanceof THREE.Mesh) {
                 child.geometry = child.geometry.clone();
@@ -128,16 +166,12 @@ function createPreviewObjectVisual(
                 child.material = Array.isArray(child.material)
                     ? child.material.map((material) => {
                         const cloned = material.clone();
-
                         ownedMaterials.push(cloned);
-
                         return cloned;
                     })
                     : (() => {
                         const cloned = child.material.clone();
-
                         ownedMaterials.push(cloned);
-
                         return cloned;
                     })();
             }
@@ -145,6 +179,7 @@ function createPreviewObjectVisual(
 
         root.add(model);
     } else {
+        // Existing primitive rendering.
         const geometry = createPreviewGeometry(object.type);
 
         const bodyMaterial = new THREE.MeshStandardMaterial({

@@ -18,6 +18,7 @@ import {
     type DrawingPointer,
     type SpatialDrawingTool,
     type SpatialDrawingRuntime,
+    type SpatialDrawing,
 } from "../vision/spatialDrawing";
 
 import type { SpatialPoint } from "../vision/spatialMapping";
@@ -33,7 +34,9 @@ const MAX_POINT_DISTANCE = 0.18;
 
 const ERASE_RADIUS = 0.045;
 
-export function useSpatialDrawing() {
+export function useSpatialDrawing(
+    onDrawingsCommit: (drawings: SpatialDrawing[]) => void
+) {
     const [selectedTool, setSelectedTool] =
         useState<SpatialDrawingTool | null>(null);
     // The application starts in Object Mode.
@@ -111,6 +114,21 @@ export function useSpatialDrawing() {
             const changeMode = (nextMode: boolean) => {
                 drawingModeRef.current = nextMode;
                 setDrawingMode(nextMode);
+
+                // When leaving Drawing Mode, promote all completed
+                // strokes into normal scene objects.
+                if (!nextMode) {
+                    const completedDrawings = [
+                        ...drawingRuntimeRef.current.drawings,
+                    ];
+
+                    if (completedDrawings.length > 0) {
+                        onDrawingsCommit(completedDrawings);
+
+                        // Clear only after successful conversion.
+                        drawingRuntimeRef.current.drawings = [];
+                    }
+                }
 
                 // Every new Drawing Mode starts with a fresh tool selection.
                 setTool(null);
@@ -492,7 +510,7 @@ export function useSpatialDrawing() {
                 modeTransitionCompleted
             );
         },
-        []
+        [onDrawingsCommit]
     );
 
     return {

@@ -588,7 +588,15 @@ function App() {
   ]);
 
 
-  const { addSceneObject, duplicateSceneObject, deleteSelectedSceneObject, clearSceneObjects, handleModelImport, updateSceneObject } = useSceneObjects({
+  const {
+    addSceneObject,
+    addDrawingObjects,
+    duplicateSceneObject,
+    deleteSelectedSceneObject,
+    clearSceneObjects,
+    handleModelImport,
+    updateSceneObject,
+  } = useSceneObjects({
     objectsRef: sceneObjectsRef,
     selectedIdRef: selectedSceneObjectIdRef,
     hoveredIdsByHandRef: hoveredObjectIdsByHandRef,
@@ -659,7 +667,7 @@ function App() {
     drawingRuntimeRef,
 
     handleDrawingFrame,
-  } = useSpatialDrawing();
+  } = useSpatialDrawing(addDrawingObjects);
 
   const updateStereoPoint = useStereoVision({
     calibrationRef: stereoCalibrationRef,

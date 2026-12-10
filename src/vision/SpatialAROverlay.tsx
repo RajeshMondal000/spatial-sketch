@@ -73,6 +73,10 @@ interface ObjectVisual {
 
     edgeMaterial?: THREE.LineBasicMaterial;
 
+    // Independent line geometries belonging to a drawing object.
+    drawingLines?: THREE.Line[];
+    drawingMaterials?: THREE.LineBasicMaterial[];
+
     modelRoot?: THREE.Object3D;
     outline?: THREE.BoxHelper;
 }
@@ -437,6 +441,61 @@ function createObjectVisual(
     const root = new THREE.Group();
 
     // --------------------------------------------------
+    // DRAWING OBJECT
+    // --------------------------------------------------
+
+    if (
+        object.type === "drawing" &&
+        object.drawingSegments
+    ) {
+        const drawingLines: THREE.Line[] = [];
+
+        const drawingMaterials: THREE.LineBasicMaterial[] = [];
+
+        for (const segment of object.drawingSegments) {
+            if (segment.length < 2) continue;
+
+            const geometry =
+                new THREE.BufferGeometry().setFromPoints(
+                    segment.map(point =>
+                        new THREE.Vector3(
+                            -point.x,
+                            -point.y,
+                            point.z
+                        )
+                    )
+                );
+
+            const material = new THREE.LineBasicMaterial({
+                color: object.color,
+                transparent: true,
+                opacity: 0.96,
+                depthTest: true,
+                depthWrite: false,
+            });
+
+            const line = new THREE.Line(
+                geometry,
+                material
+            );
+
+            line.frustumCulled = false;
+            line.renderOrder = 10;
+
+            root.add(line);
+
+            drawingLines.push(line);
+            drawingMaterials.push(material);
+        }
+
+        return {
+            root,
+            drawingLines,
+            drawingMaterials,
+        };
+    }
+
+    // --------------------------------------------------
     // IMPORTED GLB / GLTF MODEL
     // --------------------------------------------------
 
@@ -575,6 +634,15 @@ function disposeVisual(visual: ObjectVisual) {
     }
 
     visual.edgeMaterial?.dispose();
+
+    // Dispose drawing geometry and its individual materials.
+    visual.drawingLines?.forEach(line => {
+        line.geometry.dispose();
+    });
+
+    visual.drawingMaterials?.forEach(material => {
+        material.dispose();
+    });
 
     if (visual.modelRoot) {
         visual.modelRoot.traverse((child) => {
@@ -1561,6 +1629,14 @@ export default function SpatialAROverlay({
 
                     visual.edgeMaterial.opacity =
                         grabbed ? 1 : hovered ? 1 : selected ? 1 : 0.85;
+                }
+
+                // Highlight all segments when a drawing is selected,
+                // hovered or grabbed.
+                if (visual.drawingMaterials) {
+                    visual.drawingMaterials.forEach(material => {
+                        material.color.set(interactionColor);
+                    });
                 }
 
 

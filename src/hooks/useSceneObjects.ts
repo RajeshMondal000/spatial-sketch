@@ -7,11 +7,12 @@ import {
   createSpatialObjectId,
   createSpatialModelObject,
   createSpatialSceneObject,
+  createSpatialDrawingObject,
   findObjectAwarePlacement,
   type SpatialPrimitiveType,
   type SpatialSceneObject,
 } from "../vision/spatialScene";
-
+import type { SpatialDrawing } from "../vision/spatialDrawing";
 type UseSceneObjectsOptions = {
   objectsRef: MutableRefObject<SpatialSceneObject[]>;
   selectedIdRef: MutableRefObject<string | null>;
@@ -92,6 +93,70 @@ export function useSceneObjects({
     setSelectedId,
     setInteractionMessage,
   ]);
+
+
+  // --------------------------------------------------
+  // CONVERT COMPLETED DRAWINGS INTO SCENE OBJECTS
+  // --------------------------------------------------
+
+  const addDrawingObjects = useCallback(
+    (drawings: SpatialDrawing[]) => {
+      if (drawings.length === 0) return;
+
+      const existing = objectsRef.current;
+
+      const next = [...existing];
+
+      const created: SpatialSceneObject[] = [];
+
+      for (const drawing of drawings) {
+        const object = createSpatialDrawingObject(
+          drawing.tool,
+          drawing.segments,
+          drawing.color
+        );
+
+        const toolLabel =
+          drawing.tool.charAt(0).toUpperCase() +
+          drawing.tool.slice(1);
+
+        object.name = createUniqueName(
+          `${toolLabel} Drawing`,
+          next
+        );
+
+        next.push(object);
+        created.push(object);
+      }
+
+      // Update the ref synchronously so the real-time
+      // camera pipeline sees the new objects immediately.
+      objectsRef.current = next;
+
+      setObjects(next);
+
+      // Select the most recently committed drawing.
+      const lastDrawing =
+        created[created.length - 1];
+
+      selectedIdRef.current = lastDrawing.id;
+
+      setSelectedId(lastDrawing.id);
+
+      setInteractionMessage(
+        `${created.length} drawing ${created.length === 1 ? "object" : "objects"
+        } added to the scene. Pinch to manipulate.`
+      );
+    },
+    [
+      objectsRef,
+      selectedIdRef,
+      setObjects,
+      setSelectedId,
+      setInteractionMessage,
+    ]
+  );
+
 
   const duplicateSceneObject = useCallback(() => {
     const existing = objectsRef.current;
@@ -245,5 +310,13 @@ export function useSceneObjects({
     }
   }, [objectsRef, selectedIdRef, setObjects, setSelectedId, setInteractionMessage, setModelImportBusy, setModelImportMessage]);
 
-  return { addSceneObject, duplicateSceneObject, deleteSelectedSceneObject, clearSceneObjects, handleModelImport, updateSceneObject };
+  return {
+    addSceneObject,
+    addDrawingObjects,
+    duplicateSceneObject,
+    deleteSelectedSceneObject,
+    clearSceneObjects,
+    handleModelImport,
+    updateSceneObject,
+  };
 }

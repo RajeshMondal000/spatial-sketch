@@ -1,3 +1,4 @@
+import * as THREE from "three";
 import type { SpatialSceneObject } from "./spatialScene";
 import {
     undistortNormalizedPoint,
@@ -128,6 +129,148 @@ export function findSpatialObjectAtImagePoint({
         ) {
             continue;
         }
+
+
+        // --------------------------------------------------
+        // EXACT 3D DRAWING GEOMETRY HIT TEST
+        // --------------------------------------------------
+
+        if (
+            object.type === "drawing" &&
+            object.drawingSegments?.length
+        ) {
+            const rotation = new THREE.Euler(
+                THREE.MathUtils.degToRad(-object.rotation.x),
+                THREE.MathUtils.degToRad(object.rotation.y),
+                THREE.MathUtils.degToRad(-object.rotation.z),
+                "XYZ"
+            );
+
+            // Match the transform used by SpatialAROverlay.
+            const objectMatrix = new THREE.Matrix4().compose(
+                new THREE.Vector3(
+                    -object.position.x,
+                    -object.position.y,
+                    object.position.z
+                ),
+
+                new THREE.Quaternion().setFromEuler(rotation),
+
+                new THREE.Vector3(
+                    object.scale,
+                    object.scale,
+                    object.scale
+                )
+            );
+
+            // Match the existing cameraSpace rotation.
+            const cameraObjectMatrix =
+                new THREE.Matrix4()
+                    .makeRotationX(Math.PI)
+                    .multiply(objectMatrix);
+
+            const projectDrawingPoint = (
+                localPoint: { x: number; y: number; z: number }
+            ) => {
+                const cameraPoint = new THREE.Vector3(
+                    -localPoint.x,
+                    -localPoint.y,
+                    localPoint.z
+                ).applyMatrix4(cameraObjectMatrix);
+
+                const depth = -cameraPoint.z;
+
+                if (depth <= 0.001) return null;
+
+                return {
+                    x: imageWidth - (
+                        cx + fx * cameraPoint.x / depth
+                    ),
+
+                    y:
+                        cy - fy * cameraPoint.y / depth,
+                };
+            };
+
+            const center = projectDrawingPoint({
+                x: 0,
+                y: 0,
+                z: 0,
+            });
+
+            let closestDistance = Infinity;
+
+            const HIT_RADIUS_PX = 26;
+
+            for (const segment of object.drawingSegments) {
+                for (let i = 1; i < segment.length; i++) {
+                    const a = projectDrawingPoint(
+                        segment[i - 1]
+                    );
+
+                    const b = projectDrawingPoint(
+                        segment[i]
+                    );
+
+                    if (!a || !b) continue;
+
+                    const dx = b.x - a.x;
+                    const dy = b.y - a.y;
+
+                    const lengthSquared =
+                        dx * dx + dy * dy;
+
+                    const t = lengthSquared > 0.0001
+                        ? Math.max(
+                            0,
+                            Math.min(
+                                1,
+                                (
+                                    (pointerX - a.x) * dx +
+                                    (pointerY - a.y) * dy
+                                ) / lengthSquared
+                            )
+                        )
+                        : 0;
+
+                    const nearestX = a.x + t * dx;
+                    const nearestY = a.y + t * dy;
+
+                    const distance = Math.hypot(
+                        pointerX - nearestX,
+                        pointerY - nearestY
+                    );
+
+                    closestDistance = Math.min(
+                        closestDistance,
+                        distance
+                    );
+                }
+            }
+
+            if (closestDistance <= HIT_RADIUS_PX && center) {
+                hits.push({
+                    object,
+
+                    score:
+                        closestDistance / HIT_RADIUS_PX,
+
+                    pointerX,
+                    pointerY,
+
+                    objectCenterX: center.x,
+                    objectCenterY: center.y,
+
+                    radiusX: HIT_RADIUS_PX,
+                    radiusY: HIT_RADIUS_PX,
+                });
+            }
+
+            // Don't use the generic bounding-radius test
+            // for drawings. Their actual geometry was tested above.
+            continue;
+        }
+
 
         const z = object.position.z;
 

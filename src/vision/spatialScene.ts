@@ -1,5 +1,6 @@
 
 import * as THREE from "three";
+import type { SpatialPoint } from "./spatialMapping";
 import {
     clone as cloneSkeleton,
 } from "three/addons/utils/SkeletonUtils.js";
@@ -13,7 +14,8 @@ export type SpatialPrimitiveType =
 
 export type SpatialObjectType =
     | SpatialPrimitiveType
-    | "model";
+    | "model"
+    | "drawing";
 
 export type PersonLayer = "behind" | "front";
 
@@ -50,6 +52,12 @@ export interface SpatialSceneObject {
 
     modelScene?: THREE.Object3D;
     modelFileName?: string;
+
+    // Geometry stored in object-local coordinates.
+    // Every segment is an independent continuous line.
+    drawingSegments?: SpatialPoint[][];
+    drawingTool?: string;
+
     personLayerMode?: PersonLayerMode;
 }
 
@@ -236,6 +244,106 @@ export function createSpatialModelObject(
         modelFileName: fileName,
         personLayer,
         personLayerMode,
+    };
+}
+
+
+/**
+ * Converts a completed 3D drawing into a transformable
+ * scene object.
+ *
+ * The drawing's original camera-space coordinates are preserved.
+ * Its geometry is recentered into local coordinates so its
+ * position becomes the transform origin.
+ */
+export function createSpatialDrawingObject(
+    tool: string,
+    segments: SpatialPoint[][],
+    color: string
+): SpatialSceneObject {
+    const validSegments = segments
+        .map(segment =>
+            segment.filter(point =>
+                Number.isFinite(point.x) &&
+                Number.isFinite(point.y) &&
+                Number.isFinite(point.z)
+            )
+        )
+        .filter(segment => segment.length >= 2);
+
+    const points = validSegments.flat();
+
+    if (points.length < 2) {
+        throw new Error(
+            "Cannot create a drawing object without valid geometry."
+        );
+    }
+
+    const minX = Math.min(...points.map(p => p.x));
+    const maxX = Math.max(...points.map(p => p.x));
+
+    const minY = Math.min(...points.map(p => p.y));
+    const maxY = Math.max(...points.map(p => p.y));
+
+    const minZ = Math.min(...points.map(p => p.z));
+    const maxZ = Math.max(...points.map(p => p.z));
+
+    // Use the bounding-box centre as the transform origin.
+    const center = {
+        x: (minX + maxX) / 2,
+        y: (minY + maxY) / 2,
+        z: (minZ + maxZ) / 2,
+    };
+
+    // Preserve the original shape in object-local coordinates.
+    const localSegments = validSegments.map(segment =>
+        segment.map(point => ({
+            x: point.x - center.x,
+            y: point.y - center.y,
+            z: point.z - center.z,
+        }))
+    );
+
+    // Thin drawings still need a usable selection volume.
+    const dimensions = {
+        x: Math.max(maxX - minX, 0.015),
+        y: Math.max(maxY - minY, 0.015),
+        z: Math.max(maxZ - minZ, 0.015),
+    };
+
+    const toolLabel =
+        tool.charAt(0).toUpperCase() + tool.slice(1);
+
+    return {
+        id: createSpatialObjectId(),
+
+        name: `${toolLabel} Drawing`,
+
+        type: "drawing",
+
+        position: { ...center },
+
+        rotation: {
+            x: 0,
+            y: 0,
+            z: 0,
+        },
+
+        scale: 1,
+
+        color,
+
+        visible: true,
+
+        dimensions,
+
+        drawingSegments: localSegments,
+
+        drawingTool: tool,
+
+        personLayer: "behind",
+
+        personLayerMode: "auto",
     };
 }
 
