@@ -7,6 +7,9 @@ type SceneManagerPanelProps = {
   sceneObjects: SpatialSceneObject[];
   addSceneObject: (type: SpatialPrimitiveType) => void;
   groupDrawingObjects: (objectIds: string[]) => void;
+  undoSceneChange: () => void;
+  canUndo: boolean;
+  drawingModeActive: boolean;
   modelFileInputRef: import("react").RefObject<HTMLInputElement | null>;
   handleModelImport: (event: ChangeEvent<HTMLInputElement>) => Promise<void>;
   modelImportBusy: boolean;
@@ -28,7 +31,7 @@ type SceneManagerPanelProps = {
   twoHandStatus: string;
 };
 
-export function SceneManagerPanel({ sceneObjects, addSceneObject, modelFileInputRef, handleModelImport, modelImportBusy, modelImportMessage, clearSceneObjects, selectedSceneObject, selectedSceneObjectIdRef, setSelectedSceneObjectId, updateSceneObject, spatialPoint, setInteractionMessage, duplicateSceneObject, deleteSelectedSceneObject, interactionMessage, gestureDepthMode, setGestureDepthMode, objectGestureRef, twoHandActive, twoHandStatus, groupDrawingObjects }: SceneManagerPanelProps) {
+export function SceneManagerPanel({ sceneObjects, addSceneObject, modelFileInputRef, handleModelImport, modelImportBusy, modelImportMessage, clearSceneObjects, selectedSceneObject, selectedSceneObjectIdRef, setSelectedSceneObjectId, updateSceneObject, spatialPoint, setInteractionMessage, duplicateSceneObject, deleteSelectedSceneObject, interactionMessage, gestureDepthMode, setGestureDepthMode, objectGestureRef, twoHandActive, twoHandStatus, groupDrawingObjects, canUndo, drawingModeActive, undoSceneChange }: SceneManagerPanelProps) {
 
   const [groupSelection, setGroupSelection] =
     useState<string[]>([]);
@@ -199,6 +202,21 @@ export function SceneManagerPanel({ sceneObjects, addSceneObject, modelFileInput
             alignItems: "center",
             gap: 6,
           }}>
+
+            <button
+              type="button"
+              className="secondary-button"
+              disabled={!canUndo && !drawingModeActive}
+              onClick={undoSceneChange}
+              title="Undo the last drawing or scene edit"
+              style={{
+                padding: "6px 9px",
+                fontSize: 9,
+                opacity: !canUndo && !drawingModeActive ? 0.45 : 1,
+              }}
+            >
+              ↶ Undo
+            </button>
             <button
               type="button"
               className="primary-button"
@@ -720,12 +738,26 @@ export function SceneManagerPanel({ sceneObjects, addSceneObject, modelFileInput
                 <input
                   type="color"
                   value={selectedSceneObject.color}
-                  onChange={(event) =>
+                  onChange={(event) => {
+                    const color = event.target.value;
+
                     updateSceneObject(
                       selectedSceneObject.id,
-                      { color: event.target.value }
-                    )
-                  }
+                      {
+                        color,
+
+                        // A grouped structure receives a consistent
+                        // colour across all its constituent strokes.
+                        ...(selectedSceneObject.type === "drawing"
+                          ? {
+                            drawingSegmentColors:
+                              (selectedSceneObject.drawingSegments ?? [])
+                                .map(() => color),
+                          }
+                          : {}),
+                      }
+                    );
+                  }}
                   style={{
                     width: "100%",
                     height: 34,
@@ -736,6 +768,91 @@ export function SceneManagerPanel({ sceneObjects, addSceneObject, modelFileInput
               </label>
             )}
           </div>
+
+
+          {selectedSceneObject.type === "drawing" && (
+            <div
+              style={{
+                marginTop: 15,
+                padding: 12,
+                background: "#151f30",
+                border: "1px solid #293a50",
+                borderRadius: 9,
+              }}
+            >
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                }}
+              >
+                <strong style={{ fontSize: 11 }}>
+                  Line Thickness
+                </strong>
+
+                <strong
+                  style={{
+                    color: "#7dd3fc",
+                    fontSize: 13,
+                    fontVariantNumeric: "tabular-nums",
+                  }}
+                >
+                  {(
+                    (selectedSceneObject.drawingThickness ?? 0.003) *
+                    1000
+                  ).toFixed(1)} mm
+                </strong>
+              </div>
+
+              <input
+                type="range"
+                min={1}
+                max={12}
+                step={0.5}
+                value={
+                  (selectedSceneObject.drawingThickness ?? 0.003) *
+                  1000
+                }
+                onChange={(event) => {
+                  const thickness =
+                    Number(event.target.value) / 1000;
+
+                  updateSceneObject(
+                    selectedSceneObject.id,
+                    {
+                      drawingThickness: thickness,
+
+                      // Editing a structure's thickness applies
+                      // the new thickness to every constituent stroke.
+                      drawingSegmentThicknesses:
+                        (selectedSceneObject.drawingSegments ?? [])
+                          .map(() => thickness),
+                    }
+                  );
+                }}
+                style={{
+                  width: "100%",
+                  marginTop: 12,
+                  accentColor: "#0ea5e9",
+                  cursor: "pointer",
+                }}
+              />
+
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  color: "#71849c",
+                  fontSize: 9,
+                }}
+              >
+                <span>1 mm · Thin</span>
+                <span>12 mm · Thick</span>
+              </div>
+            </div>
+          )}
+
 
 
           {/* Object actions */}

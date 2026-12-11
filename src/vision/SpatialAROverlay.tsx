@@ -5,6 +5,10 @@ import {
     FilesetResolver,
     ImageSegmenter,
 } from "@mediapipe/tasks-vision";
+
+import {
+    createDrawingTubeGeometry,
+} from "./drawingGeometry";
 import type { RefObject } from "react";
 import {
     clone as cloneSkeleton,
@@ -65,6 +69,7 @@ interface ObjectVisual {
 
     bodyMaterials?: THREE.Material[];
     faceTextures?: THREE.Texture[];
+    drawingGeometryKey?: string;
 
     edges?: THREE.LineSegments<
         THREE.EdgesGeometry,
@@ -74,8 +79,8 @@ interface ObjectVisual {
     edgeMaterial?: THREE.LineBasicMaterial;
 
     // Independent line geometries belonging to a drawing object.
-    drawingLines?: THREE.Line[];
-    drawingMaterials?: THREE.LineBasicMaterial[];
+    drawingLines?: THREE.Mesh[];
+    drawingMaterials?: THREE.MeshBasicMaterial[];
 
     modelRoot?: THREE.Object3D;
     outline?: THREE.BoxHelper;
@@ -433,6 +438,14 @@ function createCubeFaceTexture(
     return texture;
 }
 
+function getDrawingGeometryKey(
+    object: SpatialSceneObject
+): string {
+    return [
+        object.drawingThickness ?? 0.003,
+        ...(object.drawingSegmentThicknesses ?? []),
+    ].join("|");
+}
 
 
 function createObjectVisual(
@@ -440,34 +453,45 @@ function createObjectVisual(
 ): ObjectVisual {
     const root = new THREE.Group();
 
+
     // --------------------------------------------------
-    // DRAWING OBJECT
+    // THICK 3D DRAWING GEOMETRY
     // --------------------------------------------------
 
     if (
         object.type === "drawing" &&
         object.drawingSegments
     ) {
-        const drawingLines: THREE.Line[] = [];
+        const drawingLines: THREE.Mesh[] = [];
 
-        const drawingMaterials: THREE.LineBasicMaterial[] = [];
+        const drawingMaterials: THREE.MeshBasicMaterial[] = [];
 
         object.drawingSegments.forEach(
             (segment, segmentIndex) => {
                 if (segment.length < 2) return;
 
-                const geometry =
-                    new THREE.BufferGeometry().setFromPoints(
-                        segment.map(point =>
-                            new THREE.Vector3(
-                                -point.x,
-                                -point.y,
-                                point.z
-                            )
+                const points = segment.map(
+                    point =>
+                        new THREE.Vector3(
+                            -point.x,
+                            -point.y,
+                            point.z
                         )
-                    );
+                );
 
-                const material = new THREE.LineBasicMaterial({
+                const thickness =
+                    object.drawingSegmentThicknesses?.[segmentIndex] ??
+                    object.drawingThickness ??
+                    0.003;
+
+                const geometry = createDrawingTubeGeometry(
+                    points,
+                    thickness
+                );
+
+                if (!geometry) return;
+
+                const material = new THREE.MeshBasicMaterial({
                     color:
                         object.drawingSegmentColors?.[segmentIndex] ??
                         object.color,
@@ -476,19 +500,20 @@ function createObjectVisual(
                     opacity: 0.96,
                     depthTest: true,
                     depthWrite: false,
+                    side: THREE.DoubleSide,
                 });
 
-                const line = new THREE.Line(
+                const mesh = new THREE.Mesh(
                     geometry,
                     material
                 );
 
-                line.frustumCulled = false;
-                line.renderOrder = 10;
+                mesh.frustumCulled = false;
+                mesh.renderOrder = 10;
 
-                root.add(line);
+                root.add(mesh);
 
-                drawingLines.push(line);
+                drawingLines.push(mesh);
                 drawingMaterials.push(material);
             }
         );
@@ -497,8 +522,10 @@ function createObjectVisual(
             root,
             drawingLines,
             drawingMaterials,
+            drawingGeometryKey: getDrawingGeometryKey(object),
         };
     }
+
 
     // --------------------------------------------------
     // IMPORTED GLB / GLTF MODEL
@@ -1503,6 +1530,25 @@ export default function SpatialAROverlay({
                 currentIds.add(object.id);
 
                 let visual = visuals.get(object.id);
+
+                // Rebuild tube geometry when line thickness changes.
+                if (
+                    visual &&
+                    object.type === "drawing" &&
+                    visual.drawingGeometryKey !== getDrawingGeometryKey(object)
+                ) {
+                    visual.root.parent?.remove(visual.root);
+
+                    if (visual.outline) {
+                        scene.remove(visual.outline);
+                    }
+
+                    disposeVisual(visual);
+
+                    visuals.delete(object.id);
+
+                    visual = undefined;
+                }
 
                 if (!visual) {
                     visual = createObjectVisual(object);

@@ -8,7 +8,9 @@ import type { PersonDepthEstimate } from "./depthEstimation";
 import {
     clone as cloneSkeleton,
 } from "three/addons/utils/SkeletonUtils.js";
-
+import {
+    createDrawingTubeGeometry,
+} from "./drawingGeometry";
 export interface SpatialHandPosition {
     id: string;
     label: string;
@@ -66,6 +68,8 @@ interface PreviewSceneObjectVisual {
     root: THREE.Group;
     outline: THREE.BoxHelper;
     dispose: () => void;
+    drawingMaterials?: THREE.MeshBasicMaterial[];
+    drawingGeometryKey?: string;
 }
 
 
@@ -105,6 +109,15 @@ function createPreviewGeometry(
     }
 }
 
+function getDrawingGeometryKey(
+    object: SpatialSceneObject
+): string {
+    return [
+        object.drawingThickness ?? 0.003,
+        ...(object.drawingSegmentThicknesses ?? []),
+    ].join("|");
+}
+
 function createPreviewObjectVisual(
     object: SpatialSceneObject
 ): PreviewSceneObjectVisual {
@@ -112,50 +125,63 @@ function createPreviewObjectVisual(
 
     const ownedGeometries: THREE.BufferGeometry[] = [];
     const ownedMaterials: THREE.Material[] = [];
+    const drawingMaterials: THREE.MeshBasicMaterial[] = [];
+
 
     if (
         object.type === "drawing" &&
         object.drawingSegments
     ) {
-        // Render each drawing segment under one transformable root.
         object.drawingSegments.forEach(
             (segment, segmentIndex) => {
                 if (segment.length < 2) return;
 
-                const geometry =
-                    new THREE.BufferGeometry().setFromPoints(
-                        segment.map(point =>
-                            new THREE.Vector3(
-                                point.x,
-                                point.y,
-                                point.z
-                            )
+                const points = segment.map(
+                    point =>
+                        new THREE.Vector3(
+                            point.x,
+                            point.y,
+                            point.z
                         )
-                    );
+                );
 
-                const material = new THREE.LineBasicMaterial({
+                const thickness =
+                    object.drawingSegmentThicknesses?.[segmentIndex] ??
+                    object.drawingThickness ??
+                    0.003;
+
+                const geometry = createDrawingTubeGeometry(
+                    points,
+                    thickness
+                );
+
+                if (!geometry) return;
+
+                const material = new THREE.MeshBasicMaterial({
                     color:
                         object.drawingSegmentColors?.[segmentIndex] ??
                         object.color,
 
                     transparent: true,
                     opacity: 0.96,
+                    side: THREE.DoubleSide,
                 });
-
-                const line = new THREE.Line(
+                const mesh = new THREE.Mesh(
                     geometry,
                     material
                 );
 
-                line.frustumCulled = false;
+                mesh.frustumCulled = false;
 
                 ownedGeometries.push(geometry);
                 ownedMaterials.push(material);
+                drawingMaterials.push(material);
 
-                root.add(line);
+                root.add(mesh);
             }
         );
-    } else if (
+    }
+    else if (
         object.type === "model" &&
         object.modelScene
     ) {
@@ -233,13 +259,22 @@ function createPreviewObjectVisual(
     return {
         root,
         outline,
+        drawingMaterials:
+            object.type === "drawing"
+                ? drawingMaterials
+                : undefined,
+
+        drawingGeometryKey:
+            object.type === "drawing"
+                ? getDrawingGeometryKey(object)
+                : undefined,
 
         dispose: () => {
-            ownedGeometries.forEach((geometry) =>
+            ownedGeometries.forEach(geometry =>
                 geometry.dispose()
             );
 
-            ownedMaterials.forEach((material) =>
+            ownedMaterials.forEach(material =>
                 material.dispose()
             );
 
@@ -249,7 +284,7 @@ function createPreviewObjectVisual(
                 ? outline.material
                 : [outline.material];
 
-            materials.forEach((material) =>
+            materials.forEach(material =>
                 material.dispose()
             );
         },
@@ -273,6 +308,22 @@ function syncPreviewSceneObjects(
         let visual = runtime.sceneObjectVisuals.get(
             object.id
         );
+
+        // Rebuild geometry if the drawing thickness changes.
+        if (
+            visual &&
+            object.type === "drawing" &&
+            visual.drawingGeometryKey !== getDrawingGeometryKey(object)
+        ) {
+            scene.remove(visual.root);
+            scene.remove(visual.outline);
+
+            visual.dispose();
+
+            runtime.sceneObjectVisuals.delete(object.id);
+
+            visual = undefined;
+        }
 
         if (!visual) {
             visual = createPreviewObjectVisual(object);
@@ -324,6 +375,27 @@ function syncPreviewSceneObjects(
         const isHovered =
             hoveredObjectIds.includes(object.id);
 
+        const interactionColor = isGrabbed
+            ? "#22c55e"
+            : isHovered
+                ? "#a3e635"
+                : isSelected
+                    ? "#facc15"
+                    : object.color;
+
+        if (visual.drawingMaterials) {
+            visual.drawingMaterials.forEach((material, index) => {
+                const originalColor =
+                    object.drawingSegmentColors?.[index] ??
+                    object.color;
+
+                material.color.set(
+                    isSelected || isHovered || isGrabbed
+                        ? interactionColor
+                        : originalColor
+                );
+            });
+        }
         visual.outline.visible =
             object.visible &&
             (isSelected || isHovered || isGrabbed);

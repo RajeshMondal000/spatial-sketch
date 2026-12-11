@@ -109,7 +109,10 @@ export function useSpatialDrawing(
     const snapGeometryCacheRef = useRef<{
         sceneObjects: SpatialSceneObject[];
         pendingDrawings: SpatialDrawing[];
-        segments: SpatialPoint[][];
+        segments: {
+            ownerId: string;
+            points: SpatialPoint[];
+        }[];
     } | null>(null);
 
     const handleDrawingFrame = useCallback(
@@ -142,11 +145,9 @@ export function useSpatialDrawing(
             // GET EXISTING STRUCTURE GEOMETRY
             // --------------------------------------------------
 
-            const getSnapTargetSegments = (): SpatialPoint[][] => {
+            const getSnapTargetSegments = () => {
                 const currentObjects = sceneObjectsRef.current;
 
-                // These are finished strokes that haven't yet been
-                // promoted to scene objects because Drawing Mode is active.
                 const pendingDrawings =
                     drawingRuntimeRef.current.drawings;
 
@@ -160,7 +161,7 @@ export function useSpatialDrawing(
                     return cached.segments;
                 }
 
-                // Transform previously committed drawings into workspace coordinates.
+                // Existing scene structures, identified by their scene-object ID.
                 const committedSegments = currentObjects
                     .filter(object =>
                         object.visible &&
@@ -168,12 +169,19 @@ export function useSpatialDrawing(
                         Boolean(object.drawingSegments?.length)
                     )
                     .flatMap(object =>
-                        transformDrawingSegmentsToWorld(object)
+                        transformDrawingSegmentsToWorld(object).map(points => ({
+                            ownerId: object.id,
+                            points,
+                        }))
                     );
 
-                // Runtime drawings already contain workspace coordinates.
+                // Temporary completed strokes, identified by their drawing ID.
                 const pendingSegments = pendingDrawings.flatMap(
-                    drawing => drawing.segments
+                    drawing =>
+                        drawing.segments.map(points => ({
+                            ownerId: drawing.id,
+                            points,
+                        }))
                 );
 
                 const segments = [
@@ -194,21 +202,31 @@ export function useSpatialDrawing(
             // FIND THE CLOSEST POINT ON EXISTING GEOMETRY
             // --------------------------------------------------
 
+
             const snapPointToStructure = (
                 source: SpatialPoint
-            ): SpatialPoint => {
+            ): {
+                point: SpatialPoint;
+                ownerId: string | null;
+            } => {
                 if (!guidedSnapRef.current) {
-                    return { ...source };
+                    return {
+                        point: { ...source },
+                        ownerId: null,
+                    };
                 }
 
-                const segments = getSnapTargetSegments();
+                const targets = getSnapTargetSegments();
 
                 let closestPoint: SpatialPoint | null = null;
+                let closestOwnerId: string | null = null;
 
                 let closestDistance =
                     GUIDED_SNAP_RADIUS_METERS;
 
-                for (const segment of segments) {
+                for (const target of targets) {
+                    const segment = target.points;
+
                     for (let i = 1; i < segment.length; i++) {
                         const a = segment[i - 1];
                         const b = segment[i];
@@ -220,11 +238,8 @@ export function useSpatialDrawing(
                         const lengthSquared =
                             dx * dx + dy * dy + dz * dz;
 
-                        if (lengthSquared < 0.00000001) {
-                            continue;
-                        }
+                        if (lengthSquared < 0.00000001) continue;
 
-                        // Project the pointer onto the 3D line segment.
                         const t = Math.max(
                             0,
                             Math.min(
@@ -252,40 +267,71 @@ export function useSpatialDrawing(
                         if (distance < closestDistance) {
                             closestDistance = distance;
                             closestPoint = candidate;
+                            closestOwnerId = target.ownerId;
                         }
                     }
                 }
 
-                return closestPoint ?? { ...source };
+                return {
+                    point: closestPoint ?? { ...source },
+                    ownerId: closestOwnerId,
+                };
             };
+
 
             // --------------------------------------------------
             // SNAP STROKE ENDPOINTS
             // --------------------------------------------------
 
+
             const getGuidedSamples = (
                 samples: SpatialPoint[]
-            ): SpatialPoint[] => {
+            ): {
+                samples: SpatialPoint[];
+                snapConnections: string[];
+            } => {
                 const result = samples.map(point => ({ ...point }));
+
+                const connections = new Set<string>();
 
                 if (
                     !guidedSnapRef.current ||
                     result.length < 2
                 ) {
-                    return result;
+                    return {
+                        samples: result,
+                        snapConnections: [],
+                    };
                 }
 
-                // Only endpoints are magnetically attached.
-                // Interior Pen and Polyline points stay unrestricted.
-                result[0] = snapPointToStructure(result[0]);
+                // Snap the first endpoint.
+                const startSnap = snapPointToStructure(result[0]);
 
+                result[0] = startSnap.point;
+
+                if (startSnap.ownerId) {
+                    connections.add(startSnap.ownerId);
+                }
+
+                // Snap the last endpoint.
                 const lastIndex = result.length - 1;
 
-                result[lastIndex] =
-                    snapPointToStructure(result[lastIndex]);
+                const endSnap = snapPointToStructure(
+                    result[lastIndex]
+                );
 
-                return result;
+                result[lastIndex] = endSnap.point;
+
+                if (endSnap.ownerId) {
+                    connections.add(endSnap.ownerId);
+                }
+
+                return {
+                    samples: result,
+                    snapConnections: [...connections],
+                };
             };
+
 
 
             const changeMode = (nextMode: boolean) => {
@@ -327,17 +373,22 @@ export function useSpatialDrawing(
                     tool !== "eraser" &&
                     activeSamplesRef.current.length >= 2
                 ) {
-                    const finalSamples =
+                    const guidedResult =
                         getGuidedSamples(activeSamplesRef.current);
 
                     const drawing = buildSpatialDrawing(
                         tool,
-                        finalSamples,
+                        guidedResult.samples,
                         activeStrokeIdRef.current,
                         ++revisionRef.current
                     );
 
                     if (drawing) {
+                        drawing.snapConnections =
+                            guidedResult.snapConnections;
+
+                        drawing.thickness = 0.003;
+
                         drawingRuntimeRef.current.drawings = [
                             ...drawingRuntimeRef.current.drawings,
                             drawing,
@@ -428,14 +479,21 @@ export function useSpatialDrawing(
 
                 if (!tool || tool === "eraser") return;
 
-                const previewSamples = getGuidedSamples(samples);
+                const guidedResult = getGuidedSamples(samples);
 
                 const active = buildSpatialDrawing(
                     tool,
-                    previewSamples,
+                    guidedResult.samples,
                     activeStrokeIdRef.current,
                     ++revisionRef.current
                 );
+
+                if (active) {
+                    active.snapConnections =
+                        guidedResult.snapConnections;
+
+                    active.thickness = 0.003;
+                }
 
                 drawingRuntimeRef.current.active = active;
             };
@@ -707,6 +765,42 @@ export function useSpatialDrawing(
         [onDrawingsCommit, sceneObjectsRef]
     );
 
+
+    const undoLastDrawing = useCallback((): boolean => {
+        // Cancel an unfinished stroke first.
+        if (
+            activeSamplesRef.current.length > 0 ||
+            drawingRuntimeRef.current.active
+        ) {
+            activeSamplesRef.current = [];
+            activeToolRef.current = null;
+
+            drawingRuntimeRef.current.active = null;
+
+            pinchRef.current.active = false;
+            pinchRef.current.candidateAt = null;
+            pinchRef.current.releaseAt = null;
+
+            suppressUntilOpenRef.current = true;
+
+            setIsDrawing(false);
+
+            return true;
+        }
+
+        // Otherwise remove the most recently completed temporary stroke.
+        const completed =
+            drawingRuntimeRef.current.drawings;
+
+        if (completed.length === 0) return false;
+
+        drawingRuntimeRef.current.drawings =
+            completed.slice(0, -1);
+
+        return true;
+    }, []);
+
+
     return {
         drawingMode,
         guidedSnap,
@@ -716,6 +810,7 @@ export function useSpatialDrawing(
         pointer,
 
         drawingRuntimeRef,
+        undoLastDrawing,
 
         handleDrawingFrame,
     };

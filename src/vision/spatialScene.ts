@@ -57,9 +57,12 @@ export interface SpatialSceneObject {
     // Every segment is an independent continuous line.
     drawingSegments?: SpatialPoint[][];
 
-    // One colour per segment. This preserves original colours
-    // when multiple drawings are combined into one structure.
+    // Per-segment appearance.
     drawingSegmentColors?: string[];
+    drawingSegmentThicknesses?: number[];
+
+    // Default object-level thickness, in metres.
+    drawingThickness?: number;
 
     drawingTool?: string;
 
@@ -266,7 +269,8 @@ export function createSpatialDrawingObject(
     tool: string,
     segments: SpatialPoint[][],
     color: string,
-    segmentColors?: string[]
+    segmentColors?: string[],
+    segmentThicknesses?: number[]
 ): SpatialSceneObject {
     // Keep each segment and its colour together while filtering.
     const validEntries = segments
@@ -277,6 +281,7 @@ export function createSpatialDrawingObject(
                 Number.isFinite(point.z)
             ),
             color: segmentColors?.[index] ?? color,
+            thickness: segmentThicknesses?.[index] ?? 0.003,
         }))
         .filter(entry => entry.points.length >= 2);
 
@@ -285,6 +290,11 @@ export function createSpatialDrawingObject(
 
     const validColors =
         validEntries.map(entry => entry.color);
+
+    const validThicknesses =
+        validEntries.map(entry =>
+            Math.max(0.0005, Math.min(0.02, entry.thickness))
+        );
 
     const points = validSegments.flat();
 
@@ -353,6 +363,8 @@ export function createSpatialDrawingObject(
 
         drawingSegments: localSegments,
         drawingSegmentColors: validColors,
+        drawingSegmentThicknesses: validThicknesses,
+        drawingThickness: 0.003,
 
         drawingTool: tool,
 

@@ -101,6 +101,14 @@ export interface SpatialDrawing {
     tool: SpatialDrawingTool;
     segments: SpatialPoint[][];
     color: string;
+
+    // Width of this stroke in metres.
+    thickness: number;
+
+    // IDs of existing drawings or structures to which
+    // either endpoint was automatically snapped.
+    snapConnections: string[];
+
     revision: number;
 }
 
@@ -170,7 +178,7 @@ export function buildSpatialDrawing(
         z,
     });
 
-    let segments: SpatialPoint[][] = [];
+    let segments: SpatialPoint[][];
 
     switch (tool) {
         case "pen":
@@ -362,6 +370,8 @@ export function buildSpatialDrawing(
         tool,
         segments,
         color: "#38bdf8",
+        thickness: 0.003,
+        snapConnections: [],
         revision,
     };
 }

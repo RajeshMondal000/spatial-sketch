@@ -1,4 +1,12 @@
-import { useCallback, type ChangeEvent, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
+import {
+  useCallback,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type Dispatch,
+  type MutableRefObject,
+  type SetStateAction,
+} from "react";
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import type { ObjectGestureState, GrabbedObjectInfo } from "../types/app.types";
@@ -15,6 +23,37 @@ import {
 } from "../vision/spatialScene";
 import type { SpatialPoint } from "../vision/spatialMapping";
 import type { SpatialDrawing } from "../vision/spatialDrawing";
+
+
+function cloneSceneObjectSnapshot(
+  object: SpatialSceneObject
+): SpatialSceneObject {
+  return {
+    ...object,
+
+    position: { ...object.position },
+    rotation: { ...object.rotation },
+
+    dimensions: object.dimensions
+      ? { ...object.dimensions }
+      : undefined,
+
+    drawingSegments: object.drawingSegments?.map(
+      segment => segment.map(point => ({ ...point }))
+    ),
+
+    drawingSegmentColors: object.drawingSegmentColors
+      ? [...object.drawingSegmentColors]
+      : undefined,
+
+    drawingSegmentThicknesses:
+      object.drawingSegmentThicknesses
+        ? [...object.drawingSegmentThicknesses]
+        : undefined,
+  };
+}
+
+
 type UseSceneObjectsOptions = {
   objectsRef: MutableRefObject<SpatialSceneObject[]>;
   selectedIdRef: MutableRefObject<string | null>;
@@ -52,11 +91,125 @@ export function useSceneObjects({
   setObjects, setSelectedId, setHoveredIdsByHand, setGrabFeedback,
   setInteractionMessage, setModelImportBusy, setModelImportMessage,
 }: UseSceneObjectsOptions) {
+  // --------------------------------------------------
+  // SCENE UNDO HISTORY
+  // --------------------------------------------------
+
+  const undoStackRef =
+    useRef<SpatialSceneObject[][]>([]);
+
+  const [canUndo, setCanUndo] = useState(false);
+
+  const lastUndoActionRef = useRef<{
+    key: string;
+    timestamp: number;
+  } | null>(null);
+
+  const recordUndoSnapshot = useCallback(
+    (coalesceKey?: string) => {
+      const now = Date.now();
+
+      const previous = lastUndoActionRef.current;
+
+      // Combine continuous changes to the same property into
+      // one undo action instead of storing every slider frame.
+      if (
+        coalesceKey &&
+        previous?.key === coalesceKey &&
+        now - previous.timestamp < 1000
+      ) {
+        previous.timestamp = now;
+        return;
+      }
+
+      const snapshot = objectsRef.current.map(
+        cloneSceneObjectSnapshot
+      );
+
+      undoStackRef.current.push(snapshot);
+
+      if (undoStackRef.current.length > 50) {
+        undoStackRef.current.shift();
+      }
+
+      setCanUndo(true);
+
+      lastUndoActionRef.current = coalesceKey
+        ? { key: coalesceKey, timestamp: now }
+        : null;
+    },
+    [objectsRef]
+  );
+
+  const undoSceneChange = useCallback(() => {
+    const previous = undoStackRef.current.pop();
+
+    if (!previous) return false;
+
+    const restored = previous.map(
+      cloneSceneObjectSnapshot
+    );
+
+    objectsRef.current = restored;
+
+    setObjects(restored);
+
+    // Keep the previous selection if it still exists.
+    const selectedStillExists = restored.some(
+      object => object.id === selectedIdRef.current
+    );
+
+    const nextSelectedId = selectedStillExists
+      ? selectedIdRef.current
+      : restored.length > 0
+        ? restored[restored.length - 1].id
+        : null;
+
+    selectedIdRef.current = nextSelectedId;
+    setSelectedId(nextSelectedId);
+
+    // Clear stale gesture references.
+    hoveredIdsByHandRef.current = [null, null];
+    setHoveredIdsByHand([null, null]);
+
+    gestureStateRef.current = [
+      createObjectGestureState(),
+      createObjectGestureState(),
+    ];
+
+    setGrabFeedback(null);
+
+    setCanUndo(undoStackRef.current.length > 0);
+
+    lastUndoActionRef.current = null;
+
+    setInteractionMessage("Undid the previous scene operation.");
+
+    return true;
+  }, [
+    objectsRef,
+    selectedIdRef,
+    hoveredIdsByHandRef,
+    gestureStateRef,
+    setObjects,
+    setSelectedId,
+    setHoveredIdsByHand,
+    setGrabFeedback,
+    setInteractionMessage,
+  ]);
+
   const updateSceneObject = useCallback((id: string, patch: Partial<SpatialSceneObject>) => {
+    recordUndoSnapshot(
+      `${id}:${Object.keys(patch).sort().join(":")}`
+    );
     const updated = objectsRef.current.map(object => object.id === id ? { ...object, ...patch } : object);
     objectsRef.current = updated;
     setObjects(updated);
-  }, [objectsRef, setObjects]);
+  }, [
+    objectsRef,
+    setObjects,
+    recordUndoSnapshot,
+  ]);
 
   const addSceneObject = useCallback((type: SpatialPrimitiveType) => {
     const existing = objectsRef.current;
@@ -77,6 +230,8 @@ export function useSceneObjects({
       selectedIdRef.current
     );
 
+    recordUndoSnapshot();
+
     const next = [...existing, object];
 
     objectsRef.current = next;
@@ -94,6 +249,7 @@ export function useSceneObjects({
     setObjects,
     setSelectedId,
     setInteractionMessage,
+    recordUndoSnapshot,
   ]);
 
 
@@ -101,53 +257,224 @@ export function useSceneObjects({
   // CONVERT COMPLETED DRAWINGS INTO SCENE OBJECTS
   // --------------------------------------------------
 
+
   const addDrawingObjects = useCallback(
     (drawings: SpatialDrawing[]) => {
       if (drawings.length === 0) return;
 
+      recordUndoSnapshot();
+
       const existing = objectsRef.current;
 
-      const next = [...existing];
+      // --------------------------------------------------
+      // 1. BUILD CONNECTION GRAPH
+      // --------------------------------------------------
+
+      const existingDrawings = existing.filter(
+        object =>
+          object.type === "drawing" &&
+          Boolean(object.drawingSegments?.length)
+      );
+
+      const parent = new Map<string, string>();
+
+      for (const object of existingDrawings) {
+        parent.set(object.id, object.id);
+      }
+
+      for (const drawing of drawings) {
+        parent.set(drawing.id, drawing.id);
+      }
+
+      const findRoot = (id: string): string => {
+        const current = parent.get(id);
+
+        if (!current) return id;
+
+        if (current === id) return id;
+
+        const root = findRoot(current);
+        parent.set(id, root);
+
+        return root;
+      };
+
+      const union = (a: string, b: string) => {
+        if (!parent.has(a) || !parent.has(b)) return;
+
+        const rootA = findRoot(a);
+        const rootB = findRoot(b);
+
+        if (rootA !== rootB) {
+          parent.set(rootB, rootA);
+        }
+      };
+
+      // Each snapped stroke connects to the object or
+      // temporary stroke that it snapped to.
+      for (const drawing of drawings) {
+        for (const targetId of drawing.snapConnections ?? []) {
+          union(drawing.id, targetId);
+        }
+      }
+
+      // --------------------------------------------------
+      // 2. BUILD CONNECTED COMPONENTS
+      // --------------------------------------------------
+
+      type DrawingComponent = {
+        existing: SpatialSceneObject[];
+        pending: SpatialDrawing[];
+      };
+
+      const components = new Map<string, DrawingComponent>();
+
+      for (const object of existingDrawings) {
+        const root = findRoot(object.id);
+
+        if (!components.has(root)) {
+          components.set(root, {
+            existing: [],
+            pending: [],
+          });
+        }
+
+        components.get(root)!.existing.push(object);
+      }
+
+      for (const drawing of drawings) {
+        const root = findRoot(drawing.id);
+
+        if (!components.has(root)) {
+          components.set(root, {
+            existing: [],
+            pending: [],
+          });
+        }
+
+        components.get(root)!.pending.push(drawing);
+      }
+
+      // --------------------------------------------------
+      // 3. CONVERT EACH COMPONENT TO ONE STRUCTURE
+      // --------------------------------------------------
+
+      const consumedExistingIds = new Set<string>();
 
       const created: SpatialSceneObject[] = [];
 
-      for (const drawing of drawings) {
-        const object = createSpatialDrawingObject(
-          drawing.tool,
-          drawing.segments,
-          drawing.color
+      for (const component of components.values()) {
+        if (component.pending.length === 0) continue;
+
+        const connected =
+          component.existing.length > 0 ||
+          component.pending.length > 1 ||
+          component.pending.some(
+            drawing =>
+              (drawing.snapConnections?.length ?? 0) > 0
+          );
+
+        recordUndoSnapshot();
+
+        const worldSegments: SpatialPoint[][] = [];
+        const colors: string[] = [];
+        const thicknesses: number[] = [];
+
+        // Existing structures must be transformed back
+        // into workspace coordinates before merging.
+        for (const object of component.existing) {
+          const transformed =
+            transformDrawingSegmentsToWorld(object);
+
+          transformed.forEach((segment, index) => {
+            if (segment.length < 2) return;
+
+            worldSegments.push(segment);
+
+            colors.push(
+              object.drawingSegmentColors?.[index] ??
+              object.color
+            );
+
+            thicknesses.push(
+              object.drawingSegmentThicknesses?.[index] ??
+              object.drawingThickness ??
+              0.003
+            );
+          });
+
+          consumedExistingIds.add(object.id);
+        }
+
+        // New strokes already contain workspace coordinates.
+        for (const drawing of component.pending) {
+          drawing.segments.forEach(segment => {
+            if (segment.length < 2) return;
+
+            worldSegments.push(
+              segment.map(point => ({ ...point }))
+            );
+
+            colors.push(drawing.color);
+
+            thicknesses.push(
+              drawing.thickness ?? 0.003
+            );
+          });
+        }
+
+        if (worldSegments.length === 0) continue;
+
+        const primaryColor =
+          colors[0] ?? "#38bdf8";
+
+        const structure = createSpatialDrawingObject(
+          connected ? "structure" : component.pending[0].tool,
+          worldSegments,
+          primaryColor,
+          colors,
+          thicknesses
         );
 
-        const toolLabel =
-          drawing.tool.charAt(0).toUpperCase() +
-          drawing.tool.slice(1);
-
-        object.name = createUniqueName(
-          `${toolLabel} Drawing`,
-          next
+        structure.name = createUniqueName(
+          connected
+            ? "Structure"
+            : `${component.pending[0].tool.charAt(0).toUpperCase()}${component.pending[0].tool.slice(1)} Drawing`,
+          [...existing, ...created]
         );
 
-        next.push(object);
-        created.push(object);
+        structure.drawingThickness =
+          component.pending[0].thickness ?? 0.003;
+
+        created.push(structure);
       }
 
-      // Update the ref synchronously so the real-time
-      // camera pipeline sees the new objects immediately.
+      // --------------------------------------------------
+      // 4. UPDATE SCENE ATOMICALLY
+      // --------------------------------------------------
+
+      const next = [
+        ...existing.filter(
+          object => !consumedExistingIds.has(object.id)
+        ),
+        ...created,
+      ];
+
       objectsRef.current = next;
 
       setObjects(next);
 
-      // Select the most recently committed drawing.
-      const lastDrawing =
-        created[created.length - 1];
+      const lastCreated = created[created.length - 1];
 
-      selectedIdRef.current = lastDrawing.id;
-
-      setSelectedId(lastDrawing.id);
+      if (lastCreated) {
+        selectedIdRef.current = lastCreated.id;
+        setSelectedId(lastCreated.id);
+      }
 
       setInteractionMessage(
-        `${created.length} drawing ${created.length === 1 ? "object" : "objects"
-        } added to the scene. Pinch to manipulate.`
+        created.length === 1
+          ? `${lastCreated.name} added to the scene. Connected strokes are automatically combined.`
+          : `${created.length} drawing structures added to the scene.`
       );
     },
     [
@@ -158,6 +485,7 @@ export function useSceneObjects({
       setInteractionMessage,
     ]
   );
+
 
 
   // --------------------------------------------------
@@ -187,6 +515,7 @@ export function useSceneObjects({
 
       const worldSegments: SpatialPoint[][] = [];
       const worldSegmentColors: string[] = [];
+      const worldSegmentThicknesses: number[] = [];
 
       // Convert all selected drawings into workspace coordinates.
       // This also supports grouping an existing grouped structure
@@ -204,6 +533,12 @@ export function useSceneObjects({
             object.drawingSegmentColors?.[index] ??
             object.color
           );
+
+          worldSegmentThicknesses.push(
+            object.drawingSegmentThicknesses?.[index] ??
+            object.drawingThickness ??
+            0.003
+          );
         });
       }
 
@@ -214,13 +549,17 @@ export function useSceneObjects({
         "group",
         worldSegments,
         selectedDrawings[0].color,
-        worldSegmentColors
+        worldSegmentColors,
+        worldSegmentThicknesses
       );
 
       groupedObject.name = createUniqueName(
         "Structure",
         existing
       );
+
+      groupedObject.drawingThickness =
+        selectedDrawings[0].drawingThickness ?? 0.003;
 
       // Replace the original drawings with the new structure.
       const removedIds = new Set(
@@ -279,6 +618,8 @@ export function useSceneObjects({
 
     if (!selected) return;
 
+    recordUndoSnapshot();
+
     const duplicate: SpatialSceneObject = {
       ...selected,
       id: createSpatialObjectId(),
@@ -296,6 +637,13 @@ export function useSceneObjects({
       drawingSegmentColors: selected.drawingSegmentColors
         ? [...selected.drawingSegmentColors]
         : undefined,
+
+      drawingSegmentThicknesses:
+        selected.drawingSegmentThicknesses
+          ? [...selected.drawingSegmentThicknesses]
+          : undefined,
+
+      drawingThickness: selected.drawingThickness,
     };
 
     duplicate.position = findObjectAwarePlacement(
@@ -326,6 +674,8 @@ export function useSceneObjects({
   const deleteSelectedSceneObject = useCallback(() => {
     const selectedId = selectedIdRef.current;
     if (!selectedId) return;
+
+    recordUndoSnapshot();
     const next = objectsRef.current.filter(object => object.id !== selectedId);
     objectsRef.current = next;
     setObjects(next);
@@ -367,6 +717,10 @@ export function useSceneObjects({
   ]);
 
   const clearSceneObjects = useCallback(() => {
+
+    if (objectsRef.current.length === 0) return;
+
+    recordUndoSnapshot();
     objectsRef.current = [];
     setObjects([]);
     selectedIdRef.current = null;
@@ -413,6 +767,7 @@ export function useSceneObjects({
         objectsRef.current,
         selectedIdRef.current
       );
+      recordUndoSnapshot();
       const next = [...objectsRef.current, modelObject];
       objectsRef.current = next;
       setObjects(next);
@@ -434,10 +789,15 @@ export function useSceneObjects({
     addSceneObject,
     addDrawingObjects,
     groupDrawingObjects,
+
     duplicateSceneObject,
     deleteSelectedSceneObject,
     clearSceneObjects,
     handleModelImport,
     updateSceneObject,
+
+    canUndo,
+    undoSceneChange,
+    recordUndoSnapshot,
   };
 }

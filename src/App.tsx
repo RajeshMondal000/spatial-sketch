@@ -597,6 +597,9 @@ function App() {
     clearSceneObjects,
     handleModelImport,
     updateSceneObject,
+    canUndo: canUndoScene,
+    undoSceneChange,
+    recordUndoSnapshot,
   } = useSceneObjects({
     objectsRef: sceneObjectsRef,
     selectedIdRef: selectedSceneObjectIdRef,
@@ -610,7 +613,6 @@ function App() {
     setModelImportBusy,
     setModelImportMessage,
   });
-
 
 
 
@@ -651,6 +653,7 @@ function App() {
     stereoCalibrationRef,
     twoHandGestureRef,
     twoHandStatusRef,
+    recordUndoSnapshot,
     videoRef,
   });
 
@@ -667,12 +670,33 @@ function App() {
     pointer: drawingPointer,
 
     drawingRuntimeRef,
+    undoLastDrawing,
 
     handleDrawingFrame,
   } = useSpatialDrawing(
     addDrawingObjects,
     sceneObjectsRef
   );
+
+  const handleUndo = useCallback(() => {
+    if (
+      drawingModeActive &&
+      undoLastDrawing()
+    ) {
+      setInteractionMessage(
+        "Undid the last drawing stroke."
+      );
+
+      return;
+    }
+
+    undoSceneChange();
+  }, [
+    drawingModeActive,
+    undoLastDrawing,
+    undoSceneChange,
+    setInteractionMessage,
+  ]);
 
   const updateStereoPoint = useStereoVision({
     calibrationRef: stereoCalibrationRef,
@@ -1553,7 +1577,9 @@ function App() {
               deleteSelectedSceneObject={deleteSelectedSceneObject} interactionMessage={interactionMessage}
               gestureDepthMode={gestureDepthMode}
               setGestureDepthMode={setGestureDepthMode} objectGestureRef={objectGestureRefs}
-              twoHandActive={twoHandActive} twoHandStatus={twoHandStatus} />
+              twoHandActive={twoHandActive} twoHandStatus={twoHandStatus} undoSceneChange={handleUndo}
+              canUndo={canUndoScene}
+              drawingModeActive={drawingModeActive} />
 
             <DualCameraPanel refreshCameraDevices={refreshCameraDevices}
               status={status} primaryCameraId={primaryCameraId} setPrimaryCameraId={setPrimaryCameraId}

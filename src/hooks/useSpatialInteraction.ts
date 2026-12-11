@@ -126,6 +126,7 @@ type GestureOptions = {
   horizontalFovDeg: number;
   objectGestureRef: MutableRefObject<[ObjectGestureState, ObjectGestureState]>;
   sceneObjectsRef: MutableRefObject<SpatialSceneObject[]>;
+  recordUndoSnapshot: () => void;
   selectedSceneObjectIdRef: MutableRefObject<string | null>;
   setGrabFeedback: (next: GrabbedObjectInfo | null) => void;
   setInteractionMessage: Dispatch<SetStateAction<string>>;
@@ -158,6 +159,7 @@ export function useSpatialInteraction({
   twoHandGestureRef,
   twoHandStatusRef,
   videoRef,
+  recordUndoSnapshot,
 }: GestureOptions) {
   // Dedicated pointer filters. These stabilize the actual
   // interaction coordinates even when depth is locked.
@@ -479,6 +481,7 @@ export function useSpatialInteraction({
         const nearestObject = grabTarget;
 
         lastHitRef.current[handIndex] = null;
+        recordUndoSnapshot();
 
         gesture.grabbedObjectId = nearestObject.id;
 
@@ -645,6 +648,7 @@ export function useSpatialInteraction({
       setSelectedSceneObjectId,
       stereoCalibrationRef,
       videoRef,
+      recordUndoSnapshot,
     ]
   );
 
@@ -838,7 +842,7 @@ export function useSpatialInteraction({
             selectedObject &&
             remainingHand &&
             getHandMetrics(remainingHand, 0, false).pinchRatio <
-              TWO_HAND_CONTINUE_PINCH_RATIO
+            TWO_HAND_CONTINUE_PINCH_RATIO
           ) {
             // The remaining hand continues the grab.
             // When the second array entry is absent, the remaining
@@ -1123,6 +1127,8 @@ export function useSpatialInteraction({
           y: selected.position.y - initialMidpoint.y,
           z: 0,
         };
+
+        recordUndoSnapshot();
 
         gesture.active = true;
         setTwoHandActive(true);
@@ -1568,6 +1574,7 @@ export function useSpatialInteraction({
       focalLengthPxRef,
       horizontalFovDeg,
       objectGestureRef,
+      recordUndoSnapshot,
       sceneObjectsRef,
       selectedSceneObjectIdRef,
       setGrabFeedback,
