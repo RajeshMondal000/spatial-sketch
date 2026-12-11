@@ -21,6 +21,9 @@ export type SpatialDrawingTool =
 export type DrawingPointer = {
     x: number;
     y: number;
+    pinching?: boolean;
+    strength?: number;
+    snapped?: boolean;
 } | null;
 
 export interface DrawingRect {
@@ -57,6 +60,11 @@ export const DRAWING_UI_LAYOUT = {
         width: 110,
         height: 52,
     },
+
+    // Gesture grouping, available in both modes.
+    groupToggle: { x: 866, y: 252, width: 110, height: 60 },
+    mergeButton: { x: 866, y: 320, width: 110, height: 52 },
+    ungroupButton: { x: 866, y: 380, width: 110, height: 52 },
 
     // Tool palette expands towards the left.
     menu: {
@@ -188,6 +196,8 @@ export function buildSpatialDrawing(
         }
 
         case "line": {
+            if (distance3D(start, end) < 0.003) return null;
+
             segments = [[start, end]];
             break;
         }
@@ -228,6 +238,8 @@ export function buildSpatialDrawing(
         }
 
         case "rectangle": {
+            if (Math.abs(dx) < 0.003 || Math.abs(dy) < 0.003) return null;
+
             segments = [[
                 point(start.x, start.y),
                 point(end.x, start.y),
@@ -244,6 +256,8 @@ export function buildSpatialDrawing(
                 Math.abs(dx),
                 Math.abs(dy)
             );
+
+            if (side < 0.003) return null;
 
             const signX = Math.sign(dx) || 1;
             const signY = Math.sign(dy) || 1;
@@ -263,6 +277,8 @@ export function buildSpatialDrawing(
         }
 
         case "triangle": {
+            if (Math.abs(dx) < 0.003 || Math.abs(dy) < 0.003) return null;
+
             segments = [[
                 point((start.x + end.x) / 2, start.y),
                 point(end.x, end.y),
@@ -274,17 +290,22 @@ export function buildSpatialDrawing(
         }
 
         case "arc": {
+            const radiusX = Math.abs(dx) / 2;
+
+            if (radiusX < 0.003) return null;
+
             segments = [
                 makeEllipse(
                     point(
                         (start.x + end.x) / 2,
                         (start.y + end.y) / 2
                     ),
-                    Math.abs(dx) / 2,
-                    Math.abs(dy) / 2,
+                    radiusX,
+                    // A horizontal drag still produces a visible arc.
+                    Math.max(Math.abs(dy) / 2, radiusX * 0.5),
                     z,
-                    Math.PI,
-                    Math.PI * 2
+                    0,
+                    Math.PI
                 ),
             ];
 
@@ -317,6 +338,8 @@ export function buildSpatialDrawing(
         }
 
         case "cube": {
+            if (Math.max(Math.abs(dx), Math.abs(dy)) < 0.003) return null;
+
             const minX = Math.min(start.x, end.x);
             const maxX = Math.max(start.x, end.x);
 

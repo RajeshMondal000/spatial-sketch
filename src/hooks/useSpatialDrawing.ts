@@ -11,40 +11,65 @@ import { getHandScale } from "../utils/handGeometry";
 
 import {
     buildSpatialDrawing,
-    drawingPointDistance,
     DRAWING_UI_LAYOUT,
     DRAWING_TOOLS,
     getDrawingToolIndex,
     isInsideDrawingRect,
-    GUIDED_SNAP_RADIUS_METERS,
     type DrawingPointer,
     type SpatialDrawingTool,
     type SpatialDrawingRuntime,
     type SpatialDrawing,
 } from "../vision/spatialDrawing";
 
+import type { SpatialSceneObject } from "../vision/spatialScene";
+
 import {
-    transformDrawingSegmentsToWorld,
-    type SpatialSceneObject,
-} from "../vision/spatialScene";
+    closestOnScreen,
+    getOutline,
+    pickObject,
+    type ScreenProjector,
+} from "../vision/sceneInteraction";
 
 import type { SpatialPoint } from "../vision/spatialMapping";
 
-const DRAW_PINCH_START = 0.22;
-const DRAW_PINCH_RELEASE = 0.38;
+// Aspect-corrected thumb/index distance relative to hand size.
+const DRAW_PINCH_START = 0.34;
+const DRAW_PINCH_RELEASE = 0.52;
 
-const DRAW_CONFIRM_MS = 90;
-const RELEASE_CONFIRM_MS = 100;
+const DRAW_CONFIRM_MS = 50;
+const RELEASE_CONFIRM_MS = 140;
+
+// Screen distances, in overlay units (screen width = 1000).
+const SNAP_RADIUS_UNITS = 32;
+const ERASE_RADIUS_UNITS = 24;
 
 const MIN_POINT_DISTANCE = 0.0025;
 const MAX_POINT_DISTANCE = 0.18;
 
-const ERASE_RADIUS = 0.045;
+
+// Tolerate brief tracking dropouts without ending the stroke.
+const HAND_LOST_GRACE_MS = 200;
+// Consecutive "jumps" after which the new position is accepted as real.
+const MAX_REJECTED_JUMPS = 2;
+const MAX_DRAWING_HISTORY = 50;
 
 export function useSpatialDrawing(
     onDrawingsCommit: (drawings: SpatialDrawing[]) => void,
-    sceneObjectsRef: MutableRefObject<SpatialSceneObject[]>
+    sceneObjectsRef: MutableRefObject<SpatialSceneObject[]>,
+    actions: {
+        group: (ids: string[]) => void;
+        ungroup: (ids: string[]) => void;
+        erase: (objectId: string, segmentIndex: number) => void;
+    }
 ) {
+    const actionsRef = useRef(actions);
+    actionsRef.current = actions;
+
+    const [groupMode, setGroupMode] = useState(false);
+    const groupModeRef = useRef(false);
+    const [groupSelection, setGroupSelection] = useState<string[]>([]);
+    const groupSelectionRef = useRef<string[]>([]);
+
     const [selectedTool, setSelectedTool] =
         useState<SpatialDrawingTool | null>(null);
     // The application starts in Object Mode.
@@ -102,6 +127,11 @@ export function useSpatialDrawing(
 
     const lastEraseAtRef = useRef(0);
 
+    const lastHandSeenAtRef = useRef(0);
+    const rejectedJumpsRef = useRef(0);
+    // Earlier states of the temporary strokes, used by Undo.
+    const pendingHistoryRef = useRef<SpatialDrawing[][]>([]);
+
     const idCounterRef = useRef(0);
 
     // Cache transformed drawing geometry. The cache is rebuilt
@@ -109,9 +139,9 @@ export function useSpatialDrawing(
     const snapGeometryCacheRef = useRef<{
         sceneObjects: SpatialSceneObject[];
         pendingDrawings: SpatialDrawing[];
-        segments: {
+        targets: {
             ownerId: string;
-            points: SpatialPoint[];
+            segments: SpatialPoint[][];
         }[];
     } | null>(null);
 
@@ -119,7 +149,8 @@ export function useSpatialDrawing(
         (
             hand: NormalizedLandmark[] | null,
             point: SpatialPoint | null,
-            timestamp: number
+            timestamp: number,
+            view: ScreenProjector | null
         ): boolean => {
             const pinch = pinchRef.current;
 
@@ -142,197 +173,127 @@ export function useSpatialDrawing(
             };
 
             // --------------------------------------------------
-            // GET EXISTING STRUCTURE GEOMETRY
+            // GUIDED SNAP (screen space: attach to what the user sees)
             // --------------------------------------------------
 
-            const getSnapTargetSegments = () => {
-                const currentObjects = sceneObjectsRef.current;
-
-                const pendingDrawings =
-                    drawingRuntimeRef.current.drawings;
-
+            const getSnapTargets = () => {
+                const objects = sceneObjectsRef.current;
+                const pending = drawingRuntimeRef.current.drawings;
                 const cached = snapGeometryCacheRef.current;
 
                 if (
                     cached &&
-                    cached.sceneObjects === currentObjects &&
-                    cached.pendingDrawings === pendingDrawings
+                    cached.sceneObjects === objects &&
+                    cached.pendingDrawings === pending
                 ) {
-                    return cached.segments;
+                    return cached.targets;
                 }
 
-                // Existing scene structures, identified by their scene-object ID.
-                const committedSegments = currentObjects
-                    .filter(object =>
-                        object.visible &&
-                        object.type === "drawing" &&
-                        Boolean(object.drawingSegments?.length)
-                    )
-                    .flatMap(object =>
-                        transformDrawingSegmentsToWorld(object).map(points => ({
-                            ownerId: object.id,
-                            points,
-                        }))
-                    );
-
-                // Temporary completed strokes, identified by their drawing ID.
-                const pendingSegments = pendingDrawings.flatMap(
-                    drawing =>
-                        drawing.segments.map(points => ({
-                            ownerId: drawing.id,
-                            points,
-                        }))
-                );
-
-                const segments = [
-                    ...committedSegments,
-                    ...pendingSegments,
+                // Every visible object (drawings, solids, models)
+                // and every temporary stroke.
+                const targets = [
+                    ...objects.filter(o => o.visible).map(o => ({
+                        ownerId: o.id,
+                        segments: getOutline(o),
+                    })),
+                    ...pending.map(d => ({
+                        ownerId: d.id,
+                        segments: d.segments,
+                    })),
                 ];
 
                 snapGeometryCacheRef.current = {
-                    sceneObjects: currentObjects,
-                    pendingDrawings,
-                    segments,
+                    sceneObjects: objects,
+                    pendingDrawings: pending,
+                    targets,
                 };
 
-                return segments;
+                return targets;
             };
 
-            // --------------------------------------------------
-            // FIND THE CLOSEST POINT ON EXISTING GEOMETRY
-            // --------------------------------------------------
+            const findSnap = (source: SpatialPoint) => {
+                const screen = view?.project(source);
+                if (!view || !screen) return null;
 
+                let best: {
+                    distance: number;
+                    point: SpatialPoint;
+                    ownerId: string;
+                } | null = null;
 
-            const snapPointToStructure = (
-                source: SpatialPoint
-            ): {
-                point: SpatialPoint;
-                ownerId: string | null;
-            } => {
-                if (!guidedSnapRef.current) {
-                    return {
-                        point: { ...source },
-                        ownerId: null,
-                    };
-                }
+                for (const target of getSnapTargets()) {
+                    const hit = closestOnScreen(target.segments, screen, view);
 
-                const targets = getSnapTargetSegments();
-
-                let closestPoint: SpatialPoint | null = null;
-                let closestOwnerId: string | null = null;
-
-                let closestDistance =
-                    GUIDED_SNAP_RADIUS_METERS;
-
-                for (const target of targets) {
-                    const segment = target.points;
-
-                    for (let i = 1; i < segment.length; i++) {
-                        const a = segment[i - 1];
-                        const b = segment[i];
-
-                        const dx = b.x - a.x;
-                        const dy = b.y - a.y;
-                        const dz = b.z - a.z;
-
-                        const lengthSquared =
-                            dx * dx + dy * dy + dz * dz;
-
-                        if (lengthSquared < 0.00000001) continue;
-
-                        const t = Math.max(
-                            0,
-                            Math.min(
-                                1,
-                                (
-                                    (source.x - a.x) * dx +
-                                    (source.y - a.y) * dy +
-                                    (source.z - a.z) * dz
-                                ) / lengthSquared
-                            )
-                        );
-
-                        const candidate: SpatialPoint = {
-                            x: a.x + t * dx,
-                            y: a.y + t * dy,
-                            z: a.z + t * dz,
-                        };
-
-                        const distance = Math.hypot(
-                            source.x - candidate.x,
-                            source.y - candidate.y,
-                            source.z - candidate.z
-                        );
-
-                        if (distance < closestDistance) {
-                            closestDistance = distance;
-                            closestPoint = candidate;
-                            closestOwnerId = target.ownerId;
-                        }
+                    if (
+                        hit &&
+                        hit.distance <= SNAP_RADIUS_UNITS &&
+                        (!best || hit.distance < best.distance)
+                    ) {
+                        best = { ...hit, ownerId: target.ownerId };
                     }
                 }
 
-                return {
-                    point: closestPoint ?? { ...source },
-                    ownerId: closestOwnerId,
-                };
+                return best;
             };
 
-
-            // --------------------------------------------------
-            // SNAP STROKE ENDPOINTS
-            // --------------------------------------------------
-
-
             const getGuidedSamples = (
-                samples: SpatialPoint[]
+                samples: SpatialPoint[],
+                tool: SpatialDrawingTool
             ): {
                 samples: SpatialPoint[];
                 snapConnections: string[];
             } => {
-                const result = samples.map(point => ({ ...point }));
+                const result = samples.map(p => ({ ...p }));
 
-                const connections = new Set<string>();
-
-                if (
-                    !guidedSnapRef.current ||
-                    result.length < 2
-                ) {
-                    return {
-                        samples: result,
-                        snapConnections: [],
-                    };
+                if (!guidedSnapRef.current || result.length < 2) {
+                    return { samples: result, snapConnections: [] };
                 }
 
-                // Snap the first endpoint.
-                const startSnap = snapPointToStructure(result[0]);
+                const last = result.length - 1;
+                const start = findSnap(result[0]);
+                const end = findSnap(result[last]);
 
-                result[0] = startSnap.point;
+                const startShift = start
+                    ? start.point.z - result[0].z
+                    : end ? end.point.z - result[last].z : 0;
+                const endShift = end
+                    ? end.point.z - result[last].z
+                    : startShift;
 
-                if (startSnap.ownerId) {
-                    connections.add(startSnap.ownerId);
-                }
+                // Move the whole stroke to the targets' depth, along camera
+                // rays so that it does not move on screen.
+                result.forEach((p, i) => {
+                    const t = tool === "pen" || tool === "polyline" || tool === "line"
+                        ? i / last
+                        : 0.5;
+                    const z = p.z + startShift + (endShift - startShift) * t;
+                    const k = z / p.z;
+                    result[i] = { x: p.x * k, y: p.y * k, z };
+                });
 
-                // Snap the last endpoint.
-                const lastIndex = result.length - 1;
-
-                const endSnap = snapPointToStructure(
-                    result[lastIndex]
-                );
-
-                result[lastIndex] = endSnap.point;
-
-                if (endSnap.ownerId) {
-                    connections.add(endSnap.ownerId);
-                }
+                if (start) result[0] = start.point;
+                if (end) result[last] = end.point;
 
                 return {
                     samples: result,
-                    snapConnections: [...connections],
+                    snapConnections: [...new Set(
+                        [start?.ownerId, end?.ownerId].filter(
+                            (id): id is string => Boolean(id)
+                        )
+                    )],
                 };
             };
 
+            const selectForGroup = (ids: string[]) => {
+                groupSelectionRef.current = ids;
+                setGroupSelection(ids);
+            };
 
+            const changeGroupMode = (enabled: boolean) => {
+                groupModeRef.current = enabled;
+                setGroupMode(enabled);
+                selectForGroup([]);
+            };
 
             const changeMode = (nextMode: boolean) => {
                 drawingModeRef.current = nextMode;
@@ -351,6 +312,8 @@ export function useSpatialDrawing(
                         // Clear only after successful conversion.
                         drawingRuntimeRef.current.drawings = [];
                     }
+
+                    pendingHistoryRef.current = [];
                 }
 
                 // Every new Drawing Mode starts with a fresh tool selection.
@@ -365,6 +328,13 @@ export function useSpatialDrawing(
                 setIsDrawing(false);
             };
 
+            const pushHistory = () => {
+                pendingHistoryRef.current = [
+                    ...pendingHistoryRef.current,
+                    drawingRuntimeRef.current.drawings,
+                ].slice(-MAX_DRAWING_HISTORY);
+            };
+
             const finishStroke = () => {
                 const tool = activeToolRef.current;
 
@@ -374,7 +344,7 @@ export function useSpatialDrawing(
                     activeSamplesRef.current.length >= 2
                 ) {
                     const guidedResult =
-                        getGuidedSamples(activeSamplesRef.current);
+                        getGuidedSamples(activeSamplesRef.current, tool);
 
                     const drawing = buildSpatialDrawing(
                         tool,
@@ -388,6 +358,8 @@ export function useSpatialDrawing(
                             guidedResult.snapConnections;
 
                         drawing.thickness = 0.003;
+
+                        pushHistory();
 
                         drawingRuntimeRef.current.drawings = [
                             ...drawingRuntimeRef.current.drawings,
@@ -404,55 +376,36 @@ export function useSpatialDrawing(
                 setIsDrawing(false);
             };
 
+            // Erases what is under the pointer on screen: temporary strokes
+            // and drawings already saved to the scene.
             const eraseNearestDrawing = (
                 erasePoint: SpatialPoint
             ) => {
-                const drawings =
-                    drawingRuntimeRef.current.drawings;
+                const screen = view?.project(erasePoint);
+                if (!view || !screen) return;
 
-                let nearestIndex = -1;
-                let nearestDistance = Infinity;
+                const drawings = drawingRuntimeRef.current.drawings;
 
-                drawings.forEach((drawing, drawingIndex) => {
-                    drawing.segments.forEach((segment) => {
-                        if (segment.length === 1) {
-                            const distance = Math.hypot(
-                                erasePoint.x - segment[0].x,
-                                erasePoint.y - segment[0].y,
-                                erasePoint.z - segment[0].z
-                            );
+                for (const drawing of drawings) {
+                    const hit = closestOnScreen(drawing.segments, screen, view);
 
-                            if (distance < nearestDistance) {
-                                nearestDistance = distance;
-                                nearestIndex = drawingIndex;
-                            }
+                    if (hit && hit.distance <= ERASE_RADIUS_UNITS) {
+                        pushHistory();
+                        drawingRuntimeRef.current.drawings =
+                            drawings.filter(d => d !== drawing);
+                        return;
+                    }
+                }
 
-                            return;
-                        }
+                for (const object of sceneObjectsRef.current) {
+                    if (!object.visible || object.type !== "drawing") continue;
 
-                        for (let i = 1; i < segment.length; i++) {
-                            const distance = drawingPointDistance(
-                                erasePoint,
-                                segment[i - 1],
-                                segment[i]
-                            );
+                    const hit = closestOnScreen(getOutline(object), screen, view);
 
-                            if (distance < nearestDistance) {
-                                nearestDistance = distance;
-                                nearestIndex = drawingIndex;
-                            }
-                        }
-                    });
-                });
-
-                if (
-                    nearestIndex >= 0 &&
-                    nearestDistance <= ERASE_RADIUS
-                ) {
-                    drawingRuntimeRef.current.drawings =
-                        drawings.filter(
-                            (_, index) => index !== nearestIndex
-                        );
+                    if (hit && hit.distance <= ERASE_RADIUS_UNITS) {
+                        actionsRef.current.erase(object.id, hit.segment);
+                        return;
+                    }
                 }
             };
 
@@ -469,9 +422,18 @@ export function useSpatialDrawing(
 
                     if (distance < MIN_POINT_DISTANCE) return;
 
-                    // Reject large one-frame tracking jumps.
-                    if (distance > MAX_POINT_DISTANCE) return;
+                    // Reject brief tracking jumps. A position that persists is
+                    // real movement; otherwise the stroke would freeze for good.
+                    if (
+                        distance > MAX_POINT_DISTANCE &&
+                        rejectedJumpsRef.current < MAX_REJECTED_JUMPS
+                    ) {
+                        rejectedJumpsRef.current += 1;
+                        return;
+                    }
                 }
+
+                rejectedJumpsRef.current = 0;
 
                 samples.push({ ...nextPoint });
 
@@ -479,7 +441,7 @@ export function useSpatialDrawing(
 
                 if (!tool || tool === "eraser") return;
 
-                const guidedResult = getGuidedSamples(samples);
+                const guidedResult = getGuidedSamples(samples, tool);
 
                 const active = buildSpatialDrawing(
                     tool,
@@ -503,6 +465,18 @@ export function useSpatialDrawing(
             // --------------------------------------------------
 
             if (!hand || hand.length < 21) {
+                if (
+                    timestamp - lastHandSeenAtRef.current <
+                    HAND_LOST_GRACE_MS
+                ) {
+                    return (
+                        drawingModeRef.current ||
+                        groupModeRef.current ||
+                        paletteOpenRef.current ||
+                        suppressUntilOpenRef.current
+                    );
+                }
+
                 if (pinch.active) {
                     finishStroke();
                 }
@@ -519,10 +493,13 @@ export function useSpatialDrawing(
 
                 return (
                     drawingModeRef.current ||
+                    groupModeRef.current ||
                     selectedToolRef.current !== null ||
                     paletteOpenRef.current
                 );
             }
+
+            lastHandSeenAtRef.current = timestamp;
 
             // --------------------------------------------------
             // POINTER POSITION
@@ -544,32 +521,24 @@ export function useSpatialDrawing(
             const uiY =
                 midpointY * DRAWING_UI_LAYOUT.viewBoxHeight;
 
-            if (
-                timestamp - lastPointerUpdateRef.current >= 66
-            ) {
-                setPointer({
-                    x: displayX,
-                    y: midpointY,
-                });
-
-                lastPointerUpdateRef.current = timestamp;
-            }
-
             // --------------------------------------------------
             // PINCH DETECTION
             // --------------------------------------------------
 
+            const aspect = view?.aspect ?? 16 / 9;
+            const square = hand.map(p => ({ ...p, y: p.y / aspect }));
+
             const rawRatio =
                 Math.hypot(
-                    hand[4].x - hand[8].x,
-                    hand[4].y - hand[8].y
-                ) / getHandScale(hand);
+                    square[4].x - square[8].x,
+                    square[4].y - square[8].y
+                ) / getHandScale(square);
 
             const smoothedRatio =
                 pinch.ratio === null
                     ? rawRatio
                     : pinch.ratio +
-                    0.45 * (rawRatio - pinch.ratio);
+                    0.6 * (rawRatio - pinch.ratio);
 
             pinch.ratio = smoothedRatio;
 
@@ -617,6 +586,26 @@ export function useSpatialDrawing(
             }
 
 
+            if (
+                pinchStarted ||
+                pinchEnded ||
+                timestamp - lastPointerUpdateRef.current >= 40
+            ) {
+                setPointer({
+                    x: displayX,
+                    y: midpointY,
+                    pinching: pinch.active,
+                    // 0 = fingers open, 1 = close enough to pinch.
+                    strength: Math.max(0, Math.min(1,
+                        (0.9 - smoothedRatio) / (0.9 - DRAW_PINCH_START))),
+                    snapped: guidedSnapRef.current &&
+                        drawingModeRef.current &&
+                        Boolean(point && findSnap(point)),
+                });
+
+                lastPointerUpdateRef.current = timestamp;
+            }
+
             // --------------------------------------------------
             // MODE AND TOOL SELECTION
             // --------------------------------------------------
@@ -631,7 +620,24 @@ export function useSpatialDrawing(
                     DRAWING_UI_LAYOUT.modeToggle
                 );
 
-                if (onModeToggle) {
+                const onGroupToggle = isInsideDrawingRect(
+                    uiX, uiY, DRAWING_UI_LAYOUT.groupToggle
+                );
+
+                if (onGroupToggle) {
+                    finishStroke();
+
+                    // Grouping works on saved objects, so leave Drawing Mode.
+                    if (drawingModeRef.current) changeMode(false);
+
+                    changeGroupMode(!groupModeRef.current);
+
+                    suppressUntilOpenRef.current = true;
+                    modeTransitionPendingRef.current = true;
+                    handledUiAction = true;
+                } else if (onModeToggle) {
+                    changeGroupMode(false);
+
                     // Finalize any unfinished stroke before changing mode.
                     finishStroke();
 
@@ -641,6 +647,40 @@ export function useSpatialDrawing(
                     suppressUntilOpenRef.current = true;
                     modeTransitionPendingRef.current = true;
 
+                    handledUiAction = true;
+                } else if (groupModeRef.current) {
+                    const selection = groupSelectionRef.current;
+                    const inside = (rect: typeof DRAWING_UI_LAYOUT.mergeButton) =>
+                        isInsideDrawingRect(uiX, uiY, rect);
+
+                    if (inside(DRAWING_UI_LAYOUT.mergeButton)) {
+                        if (selection.length >= 2) {
+                            actionsRef.current.group(selection);
+                            changeGroupMode(false);
+                        }
+                    } else if (inside(DRAWING_UI_LAYOUT.ungroupButton)) {
+                        actionsRef.current.ungroup(selection);
+                        selectForGroup([]);
+                    } else if (view) {
+                        const objects = sceneObjectsRef.current;
+                        const hit = pickObject(
+                            objects, { x: displayX, y: midpointY }, view
+                        );
+
+                        if (hit) {
+                            // A pinch toggles the object and its whole group.
+                            const ids = objects
+                                .filter(o => o.id === hit.id ||
+                                    (hit.groupId && o.groupId === hit.groupId))
+                                .map(o => o.id);
+
+                            selectForGroup(selection.includes(hit.id)
+                                ? selection.filter(id => !ids.includes(id))
+                                : [...selection, ...ids]);
+                        }
+                    }
+
+                    suppressUntilOpenRef.current = true;
                     handledUiAction = true;
                 } else if (drawingModeRef.current) {
                     // Guided Snap can be toggled independently of the tool palette.
@@ -691,6 +731,7 @@ export function useSpatialDrawing(
                             selectedToolRef.current;
 
                         activeSamplesRef.current = [];
+                        rejectedJumpsRef.current = 0;
 
                         activeStrokeIdRef.current =
                             `drawing-${Date.now()}-${++idCounterRef.current}`;
@@ -698,6 +739,7 @@ export function useSpatialDrawing(
                         if (activeToolRef.current === "eraser") {
                             if (point) {
                                 eraseNearestDrawing(point);
+                                lastEraseAtRef.current = timestamp;
                             }
 
                             setIsDrawing(true);
@@ -719,6 +761,8 @@ export function useSpatialDrawing(
 
             if (
                 pinch.active &&
+                // Fingers opening: do not record the release movement.
+                pinch.releaseAt === null &&
                 !handledUiAction &&
                 !suppressUntilOpenRef.current &&
                 activeToolRef.current
@@ -756,6 +800,7 @@ export function useSpatialDrawing(
             // When drawing mode is active, consume normal object gestures.
             return (
                 drawingModeRef.current ||
+                groupModeRef.current ||
                 paletteOpenRef.current ||
                 suppressUntilOpenRef.current ||
                 modeTransitionPendingRef.current ||
@@ -777,7 +822,7 @@ export function useSpatialDrawing(
 
             drawingRuntimeRef.current.active = null;
 
-            pinchRef.current.active = false;
+            // The pinch stays active so it cannot restart until released.
             pinchRef.current.candidateAt = null;
             pinchRef.current.releaseAt = null;
 
@@ -788,14 +833,12 @@ export function useSpatialDrawing(
             return true;
         }
 
-        // Otherwise remove the most recently completed temporary stroke.
-        const completed =
-            drawingRuntimeRef.current.drawings;
+        // Otherwise revert the last stroke addition or erase.
+        const previous = pendingHistoryRef.current.pop();
 
-        if (completed.length === 0) return false;
+        if (!previous) return false;
 
-        drawingRuntimeRef.current.drawings =
-            completed.slice(0, -1);
+        drawingRuntimeRef.current.drawings = previous;
 
         return true;
     }, []);
@@ -803,6 +846,8 @@ export function useSpatialDrawing(
 
     return {
         drawingMode,
+        groupMode,
+        groupSelection,
         guidedSnap,
         selectedTool,
         paletteOpen,

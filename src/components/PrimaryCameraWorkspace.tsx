@@ -42,6 +42,8 @@ type PrimaryCameraWorkspaceProps = {
   sceneObjects: SpatialSceneObject[];
   drawingRuntimeRef: import("react").MutableRefObject<SpatialDrawingRuntime>;
   drawingMode: boolean;
+  groupMode: boolean;
+  groupSelection: string[];
   guidedSnap: boolean;
   drawingTool: SpatialDrawingTool | null;
   drawingPaletteOpen: boolean;
@@ -60,7 +62,7 @@ export function PrimaryCameraWorkspace({ cameraImageWidth, cameraAspectRatio, st
   drawingTool,
   drawingPaletteOpen,
   drawingActive,
-  drawingPointer, drawingMode, error }: PrimaryCameraWorkspaceProps) {
+  drawingPointer, drawingMode, groupMode, groupSelection, error }: PrimaryCameraWorkspaceProps) {
 
   const monocularCalibrationMatches =
     monocularCalibration !== null &&
@@ -354,7 +356,14 @@ export function PrimaryCameraWorkspace({ cameraImageWidth, cameraAspectRatio, st
           calibrationImageHeight={activeCalibrationHeight}
           objects={sceneObjects}
           selectedObjectId={selectedSceneObject?.id ?? null}
-          hoveredObjectIds={hoveredObjectIds}
+          hoveredObjectIds={sceneObjects
+            // Highlight picked objects and every member of a hovered group.
+            .filter(o => groupSelection.includes(o.id) ||
+              hoveredObjectIds.includes(o.id) ||
+              (o.groupId && sceneObjects.some(other => other.groupId === o.groupId &&
+                (hoveredObjectIds.includes(other.id) ||
+                  other.id === grabbedObjectInfo?.objectId))))
+            .map(o => o.id)}
           grabbedObjectId={grabbedObjectInfo?.objectId ?? null}
         />
 
@@ -363,6 +372,8 @@ export function PrimaryCameraWorkspace({ cameraImageWidth, cameraAspectRatio, st
         <DrawingControlsOverlay
           cameraActive={status === "running"}
           drawingMode={drawingMode}
+          groupMode={groupMode}
+          groupCount={groupSelection.length}
           guidedSnap={guidedSnap}
           selectedTool={drawingTool}
           paletteOpen={drawingPaletteOpen}

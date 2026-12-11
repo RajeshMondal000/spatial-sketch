@@ -1386,7 +1386,7 @@ export default function SpatialAROverlay({
         // --------------------------------------------------
 
         interface DrawingVisual {
-            lines: THREE.Line[];
+            lines: THREE.Mesh[];
             revision: number;
         }
 
@@ -1395,20 +1395,20 @@ export default function SpatialAROverlay({
 
         const createDrawingLine = (
             points: Array<{ x: number; y: number; z: number }>,
-            color: string
+            color: string,
+            thickness: number
         ) => {
-            const geometry = new THREE.BufferGeometry().setFromPoints(
+            // Same tube geometry as committed objects, so a stroke keeps
+            // its thickness before and after leaving Drawing Mode.
+            const geometry = createDrawingTubeGeometry(
                 points.map(
                     point =>
-                        new THREE.Vector3(
-                            -point.x,
-                            -point.y,
-                            point.z
-                        )
-                )
-            );
+                        new THREE.Vector3(-point.x, -point.y, point.z)
+                ),
+                thickness
+            )!;
 
-            const material = new THREE.LineBasicMaterial({
+            const material = new THREE.MeshBasicMaterial({
                 color,
                 transparent: true,
                 opacity: 0.96,
@@ -1416,7 +1416,7 @@ export default function SpatialAROverlay({
                 depthWrite: false,
             });
 
-            const line = new THREE.Line(
+            const line = new THREE.Mesh(
                 geometry,
                 material
             );
@@ -1477,7 +1477,8 @@ export default function SpatialAROverlay({
                         lines: segments.map(segment =>
                             createDrawingLine(
                                 segment,
-                                drawing.color
+                                drawing.color,
+                                drawing.thickness
                             )
                         ),
                         revision: drawing.revision,
@@ -1496,17 +1497,13 @@ export default function SpatialAROverlay({
 
                         line.geometry.dispose();
 
-                        line.geometry =
-                            new THREE.BufferGeometry().setFromPoints(
-                                segment.map(
-                                    point =>
-                                        new THREE.Vector3(
-                                            -point.x,
-                                            -point.y,
-                                            point.z
-                                        )
-                                )
-                            );
+                        line.geometry = createDrawingTubeGeometry(
+                            segment.map(
+                                point =>
+                                    new THREE.Vector3(-point.x, -point.y, point.z)
+                            ),
+                            drawing.thickness
+                        )!;
                     });
 
                     visual.revision = drawing.revision;

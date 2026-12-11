@@ -10,6 +10,8 @@ import {
 interface DrawingControlsOverlayProps {
     cameraActive: boolean;
     drawingMode: boolean;
+    groupMode: boolean;
+    groupCount: number;
     guidedSnap: boolean;
     selectedTool: SpatialDrawingTool | null;
     paletteOpen: boolean;
@@ -20,6 +22,8 @@ interface DrawingControlsOverlayProps {
 export default function DrawingControlsOverlay({
     cameraActive,
     drawingMode,
+    groupMode,
+    groupCount,
     guidedSnap,
     selectedTool,
     paletteOpen,
@@ -188,6 +192,58 @@ export default function DrawingControlsOverlay({
                 </g>
             )}
 
+            {/* Gesture grouping panel */}
+            {[
+                {
+                    rect: DRAWING_UI_LAYOUT.groupToggle,
+                    title: groupMode ? "GROUP ON" : "GROUP",
+                    note: groupMode ? `${groupCount} SELECTED` : "PINCH TO SELECT",
+                    on: groupMode,
+                },
+                ...(groupMode ? [
+                    {
+                        rect: DRAWING_UI_LAYOUT.mergeButton,
+                        title: "MERGE",
+                        note: groupCount >= 2 ? "PINCH TO JOIN" : "SELECT 2+",
+                        on: groupCount >= 2,
+                    },
+                    {
+                        rect: DRAWING_UI_LAYOUT.ungroupButton,
+                        title: "UNGROUP",
+                        note: "SELECTED",
+                        on: false,
+                    },
+                ] : []),
+            ].map(({ rect, title, note, on }) => (
+                <g key={rect.y} textAnchor="middle">
+                    <rect {...rect} rx={9} fillOpacity={0.97}
+                        fill={on ? "#123d32" : "#172438"}
+                        stroke={on ? "#22c55e" : "#47708f"}
+                        strokeWidth={on ? 2.5 : 1.5} />
+                    <text x={rect.x + rect.width / 2} y={rect.y + 23}
+                        fill={on ? "#bbf7d0" : "#bae6fd"} fontSize={13} fontWeight="900">
+                        {title}
+                    </text>
+                    <text x={rect.x + rect.width / 2} y={rect.y + 42}
+                        fill="#94a3b8" fontSize={9}>
+                        {note}
+                    </text>
+                </g>
+            ))}
+
+            {/* Status banner */}
+            {(groupMode || isDrawing) && (
+                <g textAnchor="middle">
+                    <rect x={300} y={14} width={400} height={38} rx={19}
+                        fill={isDrawing ? "#7f1d1d" : "#123d32"} fillOpacity={0.92} />
+                    <text x={500} y={39} fill="#fff" fontSize={16} fontWeight="900">
+                        {isDrawing
+                            ? `● ${selectedTool === "eraser" ? "ERASING" : "DRAWING"}`
+                            : "GROUP MODE ON · pinch objects, then MERGE"}
+                    </text>
+                </g>
+            )}
+
             {/* Expanded tool palette */}
 
             {drawingMode && paletteOpen && DRAWING_TOOLS.map(
@@ -238,23 +294,29 @@ export default function DrawingControlsOverlay({
             {/* Right-hand pinch pointer */}
 
             {pointer && (
-                <g>
+                <g
+                    transform={`translate(${pointer.x * DRAWING_UI_LAYOUT.viewBoxWidth} ${pointer.y * DRAWING_UI_LAYOUT.viewBoxHeight})`}
+                >
+                    {/* Ring closes in as the fingers approach a pinch. */}
                     <circle
-                        cx={pointer.x * DRAWING_UI_LAYOUT.viewBoxWidth}
-                        cy={pointer.y * DRAWING_UI_LAYOUT.viewBoxHeight}
-                        r={9}
-                        stroke="#22d3ee"
-                        strokeWidth={2.5}
-                        fill="#22d3ee"
-                        fillOpacity={0.15}
+                        r={pointer.pinching ? 13 : 28 - 18 * (pointer.strength ?? 0)}
+                        stroke={isDrawing ? "#ef4444" : pointer.pinching ? "#22c55e" : "#22d3ee"}
+                        strokeWidth={pointer.pinching ? 4 : 2}
+                        fill={isDrawing ? "#ef4444" : "#22d3ee"}
+                        fillOpacity={pointer.pinching ? 0.35 : 0.08}
                     />
+                    <circle r={4} fill={pointer.pinching ? "#fff" : "#67e8f9"} />
 
-                    <circle
-                        cx={pointer.x * DRAWING_UI_LAYOUT.viewBoxWidth}
-                        cy={pointer.y * DRAWING_UI_LAYOUT.viewBoxHeight}
-                        r={3}
-                        fill="#67e8f9"
-                    />
+                    {pointer.snapped && (
+                        <>
+                            <rect x={-18} y={-18} width={36} height={36} fill="none"
+                                stroke="#facc15" strokeWidth={3} />
+                            <text y={34} textAnchor="middle" fill="#facc15"
+                                fontSize={11} fontWeight="900">
+                                SNAP
+                            </text>
+                        </>
+                    )}
                 </g>
             )}
         </svg>

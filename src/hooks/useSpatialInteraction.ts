@@ -1,3 +1,4 @@
+import { constrainScene } from "../vision/sceneInteraction";
 import {
   useCallback,
   useRef,
@@ -618,14 +619,17 @@ export function useSpatialInteraction({
             (nextPosition.z - currentObject.position.z),
         };
 
-        const updated = sceneObjectsRef.current.map(
-          (object) =>
-            object.id === id
-              ? {
-                ...object,
-                position: smoothedPosition,
-              }
-              : object
+        const updated = constrainScene(
+          sceneObjectsRef.current,
+          sceneObjectsRef.current.map(
+            (object) =>
+              object.id === id
+                ? {
+                  ...object,
+                  position: smoothedPosition,
+                }
+                : object
+          )
         );
 
         sceneObjectsRef.current = updated;
@@ -1529,7 +1533,7 @@ export function useSpatialInteraction({
           (rotationTarget.z - selectedObject.rotation.z),
       };
 
-      const updatedObjects = sceneObjectsRef.current.map(
+      const movedObjects = sceneObjectsRef.current.map(
         (object) => {
           if (object.id !== gesture.targetObjectId) {
             return object;
@@ -1560,6 +1564,11 @@ export function useSpatialInteraction({
             rotation: smoothedRotation,
           };
         }
+      );
+
+      const updatedObjects = constrainScene(
+        sceneObjectsRef.current,
+        movedObjects
       );
 
       sceneObjectsRef.current = updatedObjects;

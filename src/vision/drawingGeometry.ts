@@ -19,6 +19,22 @@ class DrawingPolylineCurve
         this.points = points;
     }
 
+    // TubeGeometry normally samples by arc length, which skips vertices and
+    // cuts the corners off rectangles and triangles. Sample by vertex instead.
+    getPointAt(
+        u: number,
+        target = new THREE.Vector3()
+    ): THREE.Vector3 {
+        return this.getPoint(u, target);
+    }
+
+    getTangentAt(
+        u: number,
+        target = new THREE.Vector3()
+    ): THREE.Vector3 {
+        return this.getTangent(u, target);
+    }
+
     getPoint(
         t: number,
         target = new THREE.Vector3()
@@ -69,7 +85,9 @@ export function createDrawingTubeGeometry(
     // to keep GPU resource use reasonable.
     const tubularSegments = Math.min(
         2000,
-        Math.max(8, (points.length - 1) * 2)
+        // A whole number of steps per edge, so every vertex is sampled.
+        (points.length - 1) *
+        Math.max(2, Math.ceil(8 / (points.length - 1)))
     );
 
     return new THREE.TubeGeometry(

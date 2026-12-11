@@ -66,6 +66,9 @@ export interface SpatialSceneObject {
 
     drawingTool?: string;
 
+    // Objects sharing a groupId behave as one object.
+    groupId?: string;
+
     personLayerMode?: PersonLayerMode;
 }
 

@@ -592,6 +592,9 @@ function App() {
     addSceneObject,
     addDrawingObjects,
     groupDrawingObjects,
+    groupObjects,
+    ungroupObjects,
+    eraseDrawingSegment,
     duplicateSceneObject,
     deleteSelectedSceneObject,
     clearSceneObjects,
@@ -673,9 +676,12 @@ function App() {
     undoLastDrawing,
 
     handleDrawingFrame,
+    groupMode,
+    groupSelection,
   } = useSpatialDrawing(
     addDrawingObjects,
-    sceneObjectsRef
+    sceneObjectsRef,
+    { group: groupObjects, ungroup: ungroupObjects, erase: eraseDrawingSegment }
   );
 
   const handleUndo = useCallback(() => {
@@ -1347,6 +1353,8 @@ function App() {
           drawingPaletteOpen={drawingPaletteOpen}
           drawingActive={drawingActive}
           drawingPointer={drawingPointer}
+          groupMode={groupMode}
+          groupSelection={groupSelection}
           cameraAspectRatio={cameraAspectRatio}
           status={status} debug={debug} grabbedObjectInfo={grabbedObjectInfo}
           hoveredSceneObjects={hoveredSceneObjects} startCamera={startCamera}

@@ -1,3 +1,4 @@
+import { constrainScene } from "../vision/sceneInteraction";
 import {
   useCallback,
   useRef,
@@ -202,7 +203,10 @@ export function useSceneObjects({
     recordUndoSnapshot(
       `${id}:${Object.keys(patch).sort().join(":")}`
     );
-    const updated = objectsRef.current.map(object => object.id === id ? { ...object, ...patch } : object);
+    const updated = constrainScene(
+      objectsRef.current,
+      objectsRef.current.map(object => object.id === id ? { ...object, ...patch } : object)
+    );
     objectsRef.current = updated;
     setObjects(updated);
   }, [
@@ -368,13 +372,7 @@ export function useSceneObjects({
 
         const connected =
           component.existing.length > 0 ||
-          component.pending.length > 1 ||
-          component.pending.some(
-            drawing =>
-              (drawing.snapConnections?.length ?? 0) > 0
-          );
-
-        recordUndoSnapshot();
+          component.pending.length > 1;
 
         const worldSegments: SpatialPoint[][] = [];
         const colors: string[] = [];
@@ -442,6 +440,8 @@ export function useSceneObjects({
             : `${component.pending[0].tool.charAt(0).toUpperCase()}${component.pending[0].tool.slice(1)} Drawing`,
           [...existing, ...created]
         );
+
+        structure.groupId = component.existing.find(o => o.groupId)?.groupId;
 
         structure.drawingThickness =
           component.pending[0].thickness ?? 0.003;
@@ -544,6 +544,8 @@ export function useSceneObjects({
 
       if (worldSegments.length === 0) return;
 
+      recordUndoSnapshot();
+
       // Build one new object containing all selected geometry.
       const groupedObject = createSpatialDrawingObject(
         "group",
@@ -609,6 +611,60 @@ export function useSceneObjects({
 
 
 
+  // Gesture grouping: any object types, geometry stays editable.
+  const groupObjects = useCallback((ids: string[]) => {
+    const picked = objectsRef.current.filter(object => ids.includes(object.id));
+    if (picked.length < 2) return;
+
+    recordUndoSnapshot();
+    const groupId = createSpatialObjectId();
+    const next = objectsRef.current.map(object =>
+      ids.includes(object.id) ? { ...object, groupId } : object
+    );
+    objectsRef.current = next;
+    setObjects(next);
+    setInteractionMessage(`${picked.length} objects now act as one.`);
+  }, [objectsRef, setObjects, setInteractionMessage, recordUndoSnapshot]);
+
+  const ungroupObjects = useCallback((ids: string[]) => {
+    if (!objectsRef.current.some(o => ids.includes(o.id) && o.groupId)) return;
+
+    recordUndoSnapshot();
+    const next = objectsRef.current.map(object =>
+      ids.includes(object.id) ? { ...object, groupId: undefined } : object
+    );
+    objectsRef.current = next;
+    setObjects(next);
+    setInteractionMessage("Objects ungrouped.");
+  }, [objectsRef, setObjects, setInteractionMessage, recordUndoSnapshot]);
+
+  const eraseDrawingSegment = useCallback((id: string, index: number) => {
+    const target = objectsRef.current.find(object => object.id === id);
+    if (!target?.drawingSegments) return;
+
+    recordUndoSnapshot();
+    // Merged structures lose one stroke; single shapes are removed whole.
+    const partial =
+      (target.drawingTool === "structure" || target.drawingTool === "group") &&
+      target.drawingSegments.length > 1;
+    const keep = <T,>(list?: T[]) => list?.filter((_, i) => i !== index);
+    const next = partial
+      ? objectsRef.current.map(object => object.id === id
+        ? {
+          ...object,
+          // New id so renderers rebuild the geometry.
+          id: createSpatialObjectId(),
+          drawingSegments: keep(object.drawingSegments),
+          drawingSegmentColors: keep(object.drawingSegmentColors),
+          drawingSegmentThicknesses: keep(object.drawingSegmentThicknesses),
+        }
+        : object)
+      : objectsRef.current.filter(object => object.id !== id);
+    objectsRef.current = next;
+    setObjects(next);
+    setInteractionMessage("Erased.");
+  }, [objectsRef, setObjects, setInteractionMessage, recordUndoSnapshot]);
+
   const duplicateSceneObject = useCallback(() => {
     const existing = objectsRef.current;
 
@@ -623,6 +679,7 @@ export function useSceneObjects({
     const duplicate: SpatialSceneObject = {
       ...selected,
       id: createSpatialObjectId(),
+      groupId: undefined,
       name: `${selected.name} Copy`,
       position: { ...selected.position },
       rotation: { ...selected.rotation },
@@ -676,7 +733,11 @@ export function useSceneObjects({
     if (!selectedId) return;
 
     recordUndoSnapshot();
-    const next = objectsRef.current.filter(object => object.id !== selectedId);
+    // A group is deleted as one object.
+    const groupId = objectsRef.current.find(object => object.id === selectedId)?.groupId;
+    const next = objectsRef.current.filter(
+      object => object.id !== selectedId && !(groupId && object.groupId === groupId)
+    );
     objectsRef.current = next;
     setObjects(next);
     const nextSelectedId = next[0]?.id ?? null;
@@ -789,6 +850,9 @@ export function useSceneObjects({
     addSceneObject,
     addDrawingObjects,
     groupDrawingObjects,
+    groupObjects,
+    ungroupObjects,
+    eraseDrawingSegment,
 
     duplicateSceneObject,
     deleteSelectedSceneObject,

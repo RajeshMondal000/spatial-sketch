@@ -1,3 +1,4 @@
+import type { ScreenProjector } from "../vision/sceneInteraction";
 import { useCallback, useRef, type Dispatch, type MutableRefObject, type RefObject, type SetStateAction } from "react";
 import type { HandLandmarker, NormalizedLandmark } from "@mediapipe/tasks-vision";
 import type { DebugData, GrabbedObjectInfo, ObjectGestureState, Status, WidthReading } from "../types/app.types";
@@ -45,7 +46,8 @@ type PrimaryCameraOptions = {
   handleDrawingFrame: (
     hand: NormalizedLandmark[] | null,
     point: SpatialPoint | null,
-    timestamp: number
+    timestamp: number,
+    view: ScreenProjector | null
   ) => boolean;
   handleSceneGesture: (
     point: SpatialPoint | null,
@@ -159,6 +161,7 @@ export function usePrimaryCamera({
   // slow steps (permission prompt, video start, model load). If Stop was
   // pressed (or Start pressed twice) meanwhile, the old session used to keep
   // going: leaking the stream/landmarker and even re-enabling "running".
+  const pointerLockRef = useRef<{ x: number; y: number; time: number; mismatches: number } | null>(null);
   const runIdRef = useRef(0);
 
   const stopCamera = useCallback(() => {
@@ -633,22 +636,61 @@ export function usePrimaryCamera({
           // 3D DRAWING INPUT
           // --------------------------------------------------
 
-          // Drawing is controlled by the user's anatomical right hand.
-          // Keep the existing camera-X sorting for other gesture systems.
+          // The pointer belongs to the anatomical right hand only. Once found
+          // it is followed by wrist position, so handedness flicker or a
+          // second hand cannot steal it.
+          const lock = pointerLockRef.current;
+          const locked = lock && now - lock.time < 600 ? lock : null;
+          const wristDistance = (i: number) => Math.hypot(
+            detectedHands[i][0].x - locked!.x,
+            detectedHands[i][0].y - locked!.y
+          );
+          const indices = detectedHands.map((_, i) => i);
+          const labelledRight = indices
+            .filter((i) => detectedHandEntries[i].handedness === "Right")
+            // The right hand is on the left of the unmirrored image.
+            .sort((a, b) => detectedHands[a][0].x - detectedHands[b][0].x)[0];
 
-          const detectedRightHandIndex =
-            detectedHandEntries.findIndex(
-              (entry) => entry.handedness === "Right"
-            );
+          let drawingHandIndex = -1;
 
-          // When only one hand is present, use it as a fallback
-          // in case the handedness classifier has no result.
-          const drawingHandIndex =
-            detectedRightHandIndex >= 0
-              ? detectedRightHandIndex
-              : detectedHandEntries.length === 1
-                ? 0
-                : -1;
+          if (locked) {
+            const nearest = [...indices].sort(
+              (a, b) => wristDistance(a) - wristDistance(b)
+            )[0];
+
+            if (nearest !== undefined && wristDistance(nearest) < 0.2) {
+              drawingHandIndex = nearest;
+            }
+          } else {
+            drawingHandIndex = labelledRight ??
+              (detectedHandEntries.length === 1 &&
+                detectedHandEntries[0].handedness === null ? 0 : -1);
+          }
+
+          // Correct a lock that stays on a hand labelled "Left".
+          let mismatches = 0;
+
+          if (
+            locked &&
+            labelledRight !== undefined &&
+            detectedHandEntries[drawingHandIndex]?.handedness === "Left"
+          ) {
+            mismatches = locked.mismatches + 1;
+
+            if (mismatches > 10) {
+              drawingHandIndex = labelledRight;
+              mismatches = 0;
+            }
+          }
+
+          if (drawingHandIndex >= 0) {
+            pointerLockRef.current = {
+              x: detectedHands[drawingHandIndex][0].x,
+              y: detectedHands[drawingHandIndex][0].y,
+              time: now,
+              mismatches,
+            };
+          }
 
           const drawingHand =
             drawingHandIndex >= 0
@@ -690,6 +732,21 @@ export function usePrimaryCamera({
             })
             : null;
 
+          // Projects workspace points onto the mirrored display.
+          const viewWidth = video.videoWidth;
+          const viewHeight = video.videoHeight;
+          const viewFx = activeIntrinsics?.fx ?? focalLengthPxRef.current ??
+            viewWidth / (2 * Math.tan((horizontalFovDeg * Math.PI) / 360));
+          const view = {
+            aspect: viewWidth / viewHeight,
+            project: (p: SpatialPoint) => p.z <= 0.001 ? null : {
+              x: 1 - ((activeIntrinsics?.cx ?? viewWidth / 2) -
+                viewFx * p.x / p.z) / viewWidth,
+              y: ((activeIntrinsics?.cy ?? viewHeight / 2) -
+                (activeIntrinsics?.fy ?? viewFx) * p.y / p.z) / viewHeight,
+            },
+          };
+
           // Returns true whenever the drawing toolbar or a drawing
           // tool is active. Normal object gestures are then blocked.
 
@@ -698,7 +755,8 @@ export function usePrimaryCamera({
               ? handleDrawingFrame(
                 drawingHand,
                 drawingPoint,
-                now
+                now,
+                view
               )
               : false;
 
