@@ -69,6 +69,9 @@ export interface SpatialSceneObject {
     // Objects sharing a groupId behave as one object.
     groupId?: string;
 
+    // Source stroke of each segment, so a merged structure can be split.
+    drawingSegmentParts?: string[];
+
     personLayerMode?: PersonLayerMode;
 }
 

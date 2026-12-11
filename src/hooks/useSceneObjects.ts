@@ -377,6 +377,7 @@ export function useSceneObjects({
         const worldSegments: SpatialPoint[][] = [];
         const colors: string[] = [];
         const thicknesses: number[] = [];
+        const parts: string[] = [];
 
         // Existing structures must be transformed back
         // into workspace coordinates before merging.
@@ -388,6 +389,7 @@ export function useSceneObjects({
             if (segment.length < 2) return;
 
             worldSegments.push(segment);
+            parts.push(object.drawingSegmentParts?.[index] ?? object.id);
 
             colors.push(
               object.drawingSegmentColors?.[index] ??
@@ -414,6 +416,7 @@ export function useSceneObjects({
             );
 
             colors.push(drawing.color);
+            parts.push(drawing.id);
 
             thicknesses.push(
               drawing.thickness ?? 0.003
@@ -442,6 +445,8 @@ export function useSceneObjects({
         );
 
         structure.groupId = component.existing.find(o => o.groupId)?.groupId;
+
+        structure.drawingSegmentParts = parts;
 
         structure.drawingThickness =
           component.pending[0].thickness ?? 0.003;
@@ -516,6 +521,7 @@ export function useSceneObjects({
       const worldSegments: SpatialPoint[][] = [];
       const worldSegmentColors: string[] = [];
       const worldSegmentThicknesses: number[] = [];
+      const worldSegmentParts: string[] = [];
 
       // Convert all selected drawings into workspace coordinates.
       // This also supports grouping an existing grouped structure
@@ -528,6 +534,7 @@ export function useSceneObjects({
           if (segment.length < 2) return;
 
           worldSegments.push(segment);
+          worldSegmentParts.push(object.drawingSegmentParts?.[index] ?? object.id);
 
           worldSegmentColors.push(
             object.drawingSegmentColors?.[index] ??
@@ -559,6 +566,8 @@ export function useSceneObjects({
         "Structure",
         existing
       );
+
+      groupedObject.drawingSegmentParts = worldSegmentParts;
 
       groupedObject.drawingThickness =
         selectedDrawings[0].drawingThickness ?? 0.003;
@@ -626,17 +635,60 @@ export function useSceneObjects({
     setInteractionMessage(`${picked.length} objects now act as one.`);
   }, [objectsRef, setObjects, setInteractionMessage, recordUndoSnapshot]);
 
+  // Releases gesture groups first; otherwise splits merged drawing
+  // structures back into their strokes. Returns false if neither applies.
   const ungroupObjects = useCallback((ids: string[]) => {
-    if (!objectsRef.current.some(o => ids.includes(o.id) && o.groupId)) return;
+    const picked = objectsRef.current.filter(object => ids.includes(object.id));
+    const partOf = (object: SpatialSceneObject, index: number) =>
+      object.drawingSegmentParts?.[index] ??
+      (object.drawingTool === "structure" || object.drawingTool === "group"
+        ? String(index)
+        : object.id);
+    const partsOf = (object: SpatialSceneObject) =>
+      [...new Set((object.drawingSegments ?? []).map((_, i) => partOf(object, i)))];
+
+    const grouped = picked.some(object => object.groupId);
+    const splittable = picked.filter(object => partsOf(object).length > 1);
+    if (!grouped && splittable.length === 0) return false;
 
     recordUndoSnapshot();
-    const next = objectsRef.current.map(object =>
-      ids.includes(object.id) ? { ...object, groupId: undefined } : object
-    );
+    let next: SpatialSceneObject[];
+
+    if (grouped) {
+      next = objectsRef.current.map(object =>
+        ids.includes(object.id) ? { ...object, groupId: undefined } : object
+      );
+    } else {
+      next = objectsRef.current.filter(object => !splittable.includes(object));
+
+      for (const object of splittable) {
+        const world = transformDrawingSegmentsToWorld(object);
+
+        for (const part of partsOf(object)) {
+          const indices = world.map((_, i) => i).filter(i => partOf(object, i) === part);
+          const stroke = createSpatialDrawingObject(
+            "pen",
+            indices.map(i => world[i]),
+            object.color,
+            indices.map(i => object.drawingSegmentColors?.[i] ?? object.color),
+            indices.map(i => object.drawingSegmentThicknesses?.[i] ?? 0.003)
+          );
+          stroke.name = createUniqueName("Stroke", next);
+          stroke.drawingSegmentParts = indices.map(() => part);
+          next.push(stroke);
+        }
+      }
+    }
+
     objectsRef.current = next;
     setObjects(next);
+    if (!next.some(object => object.id === selectedIdRef.current)) {
+      selectedIdRef.current = null;
+      setSelectedId(null);
+    }
     setInteractionMessage("Objects ungrouped.");
-  }, [objectsRef, setObjects, setInteractionMessage, recordUndoSnapshot]);
+    return true;
+  }, [objectsRef, selectedIdRef, setObjects, setSelectedId, setInteractionMessage, recordUndoSnapshot]);
 
   const eraseDrawingSegment = useCallback((id: string, index: number) => {
     const target = objectsRef.current.find(object => object.id === id);
@@ -657,6 +709,7 @@ export function useSceneObjects({
           drawingSegments: keep(object.drawingSegments),
           drawingSegmentColors: keep(object.drawingSegmentColors),
           drawingSegmentThicknesses: keep(object.drawingSegmentThicknesses),
+          drawingSegmentParts: keep(object.drawingSegmentParts),
         }
         : object)
       : objectsRef.current.filter(object => object.id !== id);

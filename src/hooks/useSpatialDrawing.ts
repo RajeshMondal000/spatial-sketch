@@ -58,7 +58,7 @@ export function useSpatialDrawing(
     sceneObjectsRef: MutableRefObject<SpatialSceneObject[]>,
     actions: {
         group: (ids: string[]) => void;
-        ungroup: (ids: string[]) => void;
+        ungroup: (ids: string[]) => boolean;
         erase: (objectId: string, segmentIndex: number) => void;
     }
 ) {
@@ -69,6 +69,8 @@ export function useSpatialDrawing(
     const groupModeRef = useRef(false);
     const [groupSelection, setGroupSelection] = useState<string[]>([]);
     const groupSelectionRef = useRef<string[]>([]);
+    const ungroupModeRef = useRef(false);
+    const noticeRef = useRef({ text: "", until: 0 });
 
     const [selectedTool, setSelectedTool] =
         useState<SpatialDrawingTool | null>(null);
@@ -292,6 +294,7 @@ export function useSpatialDrawing(
             const changeGroupMode = (enabled: boolean) => {
                 groupModeRef.current = enabled;
                 setGroupMode(enabled);
+                ungroupModeRef.current = false;
                 selectForGroup([]);
             };
 
@@ -594,6 +597,10 @@ export function useSpatialDrawing(
                 setPointer({
                     x: displayX,
                     y: midpointY,
+                    ungroup: ungroupModeRef.current,
+                    notice: timestamp < noticeRef.current.until
+                        ? noticeRef.current.text
+                        : "",
                     pinching: pinch.active,
                     // 0 = fingers open, 1 = close enough to pinch.
                     strength: Math.max(0, Math.min(1,
@@ -620,20 +627,40 @@ export function useSpatialDrawing(
                     DRAWING_UI_LAYOUT.modeToggle
                 );
 
-                const onGroupToggle = isInsideDrawingRect(
+                const notify = (text: string) => {
+                    noticeRef.current = { text, until: timestamp + 1800 };
+                };
+
+                // Tools / Guided Snap leave group mode and act normally.
+                if (groupModeRef.current && (
+                    isInsideDrawingRect(uiX, uiY, DRAWING_UI_LAYOUT.toolsToggle) ||
+                    isInsideDrawingRect(uiX, uiY, DRAWING_UI_LAYOUT.guidedToggle)
+                )) {
+                    changeGroupMode(false);
+                }
+
+                const onGroupToggle = drawingModeRef.current && isInsideDrawingRect(
                     uiX, uiY, DRAWING_UI_LAYOUT.groupToggle
                 );
 
                 if (onGroupToggle) {
                     finishStroke();
 
-                    // Grouping works on saved objects, so leave Drawing Mode.
-                    if (drawingModeRef.current) changeMode(false);
+                    // Grouping works on saved objects: save the new strokes
+                    // first, without leaving Drawing Mode.
+                    const pending = drawingRuntimeRef.current.drawings;
+
+                    if (pending.length > 0) {
+                        onDrawingsCommit(pending);
+                        drawingRuntimeRef.current.drawings = [];
+                        pendingHistoryRef.current = [];
+                    }
+
+                    setMenu(false);
 
                     changeGroupMode(!groupModeRef.current);
 
                     suppressUntilOpenRef.current = true;
-                    modeTransitionPendingRef.current = true;
                     handledUiAction = true;
                 } else if (onModeToggle) {
                     changeGroupMode(false);
@@ -656,10 +683,13 @@ export function useSpatialDrawing(
                     if (inside(DRAWING_UI_LAYOUT.mergeButton)) {
                         if (selection.length >= 2) {
                             actionsRef.current.group(selection);
-                            changeGroupMode(false);
+                            selectForGroup([]);
+                            notify("✓ GROUPED");
+                        } else {
+                            notify("SELECT AT LEAST 2 OBJECTS");
                         }
                     } else if (inside(DRAWING_UI_LAYOUT.ungroupButton)) {
-                        actionsRef.current.ungroup(selection);
+                        ungroupModeRef.current = !ungroupModeRef.current;
                         selectForGroup([]);
                     } else if (view) {
                         const objects = sceneObjectsRef.current;
@@ -667,7 +697,16 @@ export function useSpatialDrawing(
                             objects, { x: displayX, y: midpointY }, view
                         );
 
-                        if (hit) {
+                        if (hit && ungroupModeRef.current) {
+                            const ids = objects
+                                .filter(o => o.id === hit.id ||
+                                    (hit.groupId && o.groupId === hit.groupId))
+                                .map(o => o.id);
+
+                            notify(actionsRef.current.ungroup(ids)
+                                ? "✓ UNGROUPED"
+                                : "THIS OBJECT IS NOT GROUPED");
+                        } else if (hit) {
                             // A pinch toggles the object and its whole group.
                             const ids = objects
                                 .filter(o => o.id === hit.id ||

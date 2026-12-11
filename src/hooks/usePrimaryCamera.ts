@@ -465,15 +465,14 @@ export function usePrimaryCamera({
             ...(result?.landmarks ?? []),
           ]
             .map((landmarks, originalIndex) => {
-              // The model receives the original, unmirrored video frame.
-              // Correct the handedness labels for this input orientation.
+              // The model's label already matches the physical hand here.
               const modelHandedness =
                 result?.handedness?.[originalIndex]?.[0]?.categoryName;
 
               const physicalHandedness =
-                modelHandedness === "Left"
+                modelHandedness === "Right"
                   ? "Right"
-                  : modelHandedness === "Right"
+                  : modelHandedness === "Left"
                     ? "Left"
                     : null;
 

@@ -24,6 +24,8 @@ export type DrawingPointer = {
     pinching?: boolean;
     strength?: number;
     snapped?: boolean;
+    ungroup?: boolean;
+    notice?: string;
 } | null;
 
 export interface DrawingRect {

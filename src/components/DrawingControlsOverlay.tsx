@@ -32,6 +32,17 @@ export default function DrawingControlsOverlay({
 }: DrawingControlsOverlayProps) {
     if (!cameraActive) return null;
 
+    const ungrouping = groupMode && Boolean(pointer?.ungroup);
+    const banner = isDrawing
+        ? { color: "#7f1d1d", text: `● ${selectedTool === "eraser" ? "ERASING" : "DRAWING"}` }
+        : pointer?.notice
+            ? { color: "#1e3a8a", text: pointer.notice }
+            : ungrouping
+                ? { color: "#9a3412", text: "UNGROUP MODE ON · pinch a group to split it" }
+                : groupMode
+                    ? { color: "#123d32", text: "GROUP MODE ON · pinch objects, then MERGE" }
+                    : null;
+
     const mode = DRAWING_UI_LAYOUT.modeToggle;
     const tools = DRAWING_UI_LAYOUT.toolsToggle;
     const guided = DRAWING_UI_LAYOUT.guidedToggle;
@@ -194,12 +205,12 @@ export default function DrawingControlsOverlay({
 
             {/* Gesture grouping panel */}
             {[
-                {
+                ...(drawingMode ? [{
                     rect: DRAWING_UI_LAYOUT.groupToggle,
                     title: groupMode ? "GROUP ON" : "GROUP",
                     note: groupMode ? `${groupCount} SELECTED` : "PINCH TO SELECT",
                     on: groupMode,
-                },
+                }] : []),
                 ...(groupMode ? [
                     {
                         rect: DRAWING_UI_LAYOUT.mergeButton,
@@ -209,9 +220,9 @@ export default function DrawingControlsOverlay({
                     },
                     {
                         rect: DRAWING_UI_LAYOUT.ungroupButton,
-                        title: "UNGROUP",
-                        note: "SELECTED",
-                        on: false,
+                        title: ungrouping ? "UNGROUP ON" : "UNGROUP",
+                        note: ungrouping ? "PINCH A GROUP" : "PINCH TO ENABLE",
+                        on: ungrouping,
                     },
                 ] : []),
             ].map(({ rect, title, note, on }) => (
@@ -232,14 +243,12 @@ export default function DrawingControlsOverlay({
             ))}
 
             {/* Status banner */}
-            {(groupMode || isDrawing) && (
+            {banner && (
                 <g textAnchor="middle">
-                    <rect x={300} y={14} width={400} height={38} rx={19}
-                        fill={isDrawing ? "#7f1d1d" : "#123d32"} fillOpacity={0.92} />
-                    <text x={500} y={39} fill="#fff" fontSize={16} fontWeight="900">
-                        {isDrawing
-                            ? `● ${selectedTool === "eraser" ? "ERASING" : "DRAWING"}`
-                            : "GROUP MODE ON · pinch objects, then MERGE"}
+                    <rect x={270} y={14} width={460} height={38} rx={19}
+                        fill={banner.color} fillOpacity={0.94} />
+                    <text x={500} y={39} fill="#fff" fontSize={15} fontWeight="900">
+                        {banner.text}
                     </text>
                 </g>
             )}
