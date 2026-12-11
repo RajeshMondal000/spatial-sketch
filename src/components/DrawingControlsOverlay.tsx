@@ -4,6 +4,7 @@ import {
     DRAWING_UI_LAYOUT,
     getDrawingToolBounds,
     type DrawingPointer,
+    type HandRing,
     type SpatialDrawingTool,
 } from "../vision/spatialDrawing";
 
@@ -17,6 +18,7 @@ interface DrawingControlsOverlayProps {
     paletteOpen: boolean;
     isDrawing: boolean;
     pointer: DrawingPointer;
+    handRings: HandRing[];
 }
 
 export default function DrawingControlsOverlay({
@@ -29,6 +31,7 @@ export default function DrawingControlsOverlay({
     paletteOpen,
     isDrawing,
     pointer,
+    handRings,
 }: DrawingControlsOverlayProps) {
     if (!cameraActive) return null;
 
@@ -317,7 +320,23 @@ export default function DrawingControlsOverlay({
 
             {/* Right-hand pinch pointer */}
 
-            {pointer && (
+            {!drawingMode && !groupMode && !paletteOpen && handRings.map((ring, i) => (
+                <g
+                    key={i}
+                    transform={`translate(${ring.x * DRAWING_UI_LAYOUT.viewBoxWidth} ${ring.y * DRAWING_UI_LAYOUT.viewBoxHeight})`}
+                >
+                    <circle
+                        r={ring.pinching ? 13 : 28 - 18 * ring.strength}
+                        stroke={ring.pinching ? "#22c55e" : "#22d3ee"}
+                        strokeWidth={ring.pinching ? 4 : 2}
+                        fill={ring.pinching ? "#22c55e" : "#22d3ee"}
+                        fillOpacity={ring.pinching ? 0.35 : 0.08}
+                    />
+                    <circle r={4} fill={ring.pinching ? "#fff" : "#67e8f9"} />
+                </g>
+            ))}
+
+            {(drawingMode || groupMode || paletteOpen) && pointer && (
                 <g
                     transform={`translate(${pointer.x * DRAWING_UI_LAYOUT.viewBoxWidth} ${pointer.y * DRAWING_UI_LAYOUT.viewBoxHeight})`}
                 >

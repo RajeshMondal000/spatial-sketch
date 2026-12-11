@@ -1,3 +1,4 @@
+import type { HandRing } from "./vision/spatialDrawing";
 import {
   useCallback,
   useEffect,
@@ -193,6 +194,7 @@ function App() {
   const filteredDepthRef = useRef<number | null>(null);
 
   const [status, setStatus] = useState<Status>("idle");
+  const [handRings, setHandRings] = useState<HandRing[]>([]);
   const [error, setError] = useState("");
 
   // Camera discovery and device selection are isolated from the render loop.
@@ -959,6 +961,7 @@ function App() {
 
 
   const { startCamera, stopCamera } = usePrimaryCamera({
+    setHandRings,
     handSkeletonsRef,
     backgroundPixelsRef, calculateBackgroundDifference, calibrationRef, filteredDepthRef,
     focalLengthPxRef,
@@ -1374,6 +1377,7 @@ function App() {
           drawingPaletteOpen={drawingPaletteOpen}
           drawingActive={drawingActive}
           drawingPointer={drawingPointer}
+          handRings={handRings}
           groupMode={groupMode}
           groupSelection={groupSelection}
           cameraAspectRatio={cameraAspectRatio}

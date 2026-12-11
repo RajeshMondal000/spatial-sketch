@@ -4,7 +4,8 @@ import type { HandLandmarker, NormalizedLandmark } from "@mediapipe/tasks-vision
 import type { DebugData, GrabbedObjectInfo, ObjectGestureState, Status, WidthReading } from "../types/app.types";
 import { createObjectGestureState } from "../types/app.types";
 import { INITIAL_DEBUG } from "../config/appConfig";
-import { buildHandSkeleton, drawHand, estimateTrackedHandPoint, type WorldHandLandmark } from "../utils/handGeometry";
+import type { HandRing } from "../vision/spatialDrawing";
+import { buildHandSkeleton, drawHand, estimateTrackedHandPoint, getHandScale, type WorldHandLandmark } from "../utils/handGeometry";
 import { detachCameraVideo, attachCameraStream, requestCameraStream, stopCameraStream } from "../utils/cameraResources";
 import {
   estimateDepthCm,
@@ -43,6 +44,7 @@ type PrimaryCameraOptions = {
   handSpatialFiltersRef: MutableRefObject<OneEuroFilter3D[]>;
   monocularCalibrationRef: MutableRefObject<MonocularCalibration | null>;
   calibratedTrackingRef: MutableRefObject<boolean>;
+  setHandRings: (rings: HandRing[]) => void;
   handleDrawingFrame: (
     hand: NormalizedLandmark[] | null,
     point: SpatialPoint | null,
@@ -113,6 +115,7 @@ export function usePrimaryCamera({
   handSpatialFiltersRef,
   monocularCalibrationRef,
   handleDrawingFrame,
+  setHandRings,
   handleSceneGesture,
   handleTwoHandGesture,
   horizontalFovDeg,
@@ -164,6 +167,7 @@ export function usePrimaryCamera({
   // slow steps (permission prompt, video start, model load). If Stop was
   // pressed (or Start pressed twice) meanwhile, the old session used to keep
   // going: leaking the stream/landmarker and even re-enabling "running".
+  const handRingsAtRef = useRef(0);
   const pointerLockRef = useRef<{ x: number; y: number; time: number; mismatches: number } | null>(null);
   const runIdRef = useRef(0);
 
@@ -766,6 +770,27 @@ export function usePrimaryCamera({
             },
           };
 
+          // Pinch rings for every detected hand.
+          if (now - handRingsAtRef.current >= 40) {
+            handRingsAtRef.current = now;
+            const ringAspect = video.videoWidth / video.videoHeight;
+
+            setHandRings(
+              detectedHands.map((h) => {
+                const sq = h.map((p) => ({ ...p, y: p.y / ringAspect }));
+                const ratio = Math.hypot(sq[4].x - sq[8].x, sq[4].y - sq[8].y) /
+                  getHandScale(sq);
+
+                return {
+                  x: 1 - (h[4].x + h[8].x) / 2,
+                  y: (h[4].y + h[8].y) / 2,
+                  strength: Math.max(0, Math.min(1, (0.9 - ratio) / 0.56)),
+                  pinching: ratio < 0.34,
+                };
+              })
+            );
+          }
+
           // Returns true whenever the drawing toolbar or a drawing
           // tool is active. Normal object gestures are then blocked.
 
@@ -1160,6 +1185,7 @@ export function usePrimaryCamera({
     handSpatialFiltersRef,
     monocularCalibrationRef,
     handleDrawingFrame,
+    setHandRings,
     handleSceneGesture,
     handleTwoHandGesture,
     horizontalFovDeg,

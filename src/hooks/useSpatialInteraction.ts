@@ -73,7 +73,21 @@ type RotationControlState = {
   // accumulated rotation target (degrees).
   speeds: RotationVector;
   gains: RotationVector;
-  target: RotationVector;
+  quat: THREE.Quaternion;
+};
+
+const DEG_ = THREE.MathUtils.degToRad;
+
+const quatFromStored = (r: RotationVector) =>
+  new THREE.Quaternion().setFromEuler(
+    new THREE.Euler(DEG_(r.x), DEG_(-r.y), DEG_(-r.z), "XYZ")
+  );
+
+const storedFromQuat = (q: THREE.Quaternion): RotationVector => {
+  const e = new THREE.Euler().setFromQuaternion(q, "XYZ");
+  const d = THREE.MathUtils.radToDeg;
+
+  return { x: d(e.x), y: -d(e.y), z: -d(e.z) };
 };
 
 const createRotationControl = (
@@ -87,7 +101,7 @@ const createRotationControl = (
   lastYawDeg: 0,
   speeds: { x: 0, y: 0, z: 0 },
   gains: { x: 1, y: 1, z: 1 },
-  target: { ...rotation },
+  quat: quatFromStored(rotation),
 });
 
 // Pinch detection thresholds.
@@ -1453,10 +1467,29 @@ export function useSpatialInteraction({
             : ROTATION_SECONDARY_AXIS_GAIN;
 
         control.gains[axis] += gainAlpha * (desiredGain - control.gains[axis]);
-        control.target[axis] += deltas[axis] * control.gains[axis];
       }
 
-      const rotationTarget: RotationVector = { ...control.target };
+      // Rotate about fixed screen axes through the object centre,
+      // independent of the object's current orientation.
+      const worldDelta = new THREE.Quaternion()
+        .setFromAxisAngle(
+          new THREE.Vector3(1, 0, 0),
+          DEG_(deltas.x * control.gains.x)
+        )
+        .premultiply(
+          new THREE.Quaternion().setFromAxisAngle(
+            new THREE.Vector3(0, 1, 0),
+            DEG_(-deltas.y * control.gains.y)
+          )
+        )
+        .premultiply(
+          new THREE.Quaternion().setFromAxisAngle(
+            new THREE.Vector3(0, 0, 1),
+            DEG_(-deltas.z * control.gains.z)
+          )
+        );
+
+      control.quat.premultiply(worldDelta).normalize();
 
       // TRANSLATION:
       // Move the midpoint onto the object's existing depth plane.
@@ -1520,27 +1553,13 @@ export function useSpatialInteraction({
 
       // Restore the previous independent axis smoothing.
       const rotationAlpha = getSmoothingAlpha(0.09);
-      const horizontalRotationAlpha = getSmoothingAlpha(0.12);
 
-      const smoothedRotation = {
-        // X: Preserve the existing working vertical rotation.
-        x:
-          selectedObject.rotation.x +
-          rotationAlpha *
-          (rotationTarget.x - selectedObject.rotation.x),
-
-        // Y: Restore the original horizontal rotation smoothing.
-        y:
-          selectedObject.rotation.y +
-          horizontalRotationAlpha *
-          (rotationTarget.y - selectedObject.rotation.y),
-
-        // Z: Smooth the direct screen-space rotation independently.
-        z:
-          selectedObject.rotation.z +
-          rotationAlpha *
-          (rotationTarget.z - selectedObject.rotation.z),
-      };
+      const smoothedRotation = storedFromQuat(
+        quatFromStored(selectedObject.rotation).slerp(
+          control.quat,
+          rotationAlpha
+        )
+      );
 
       const movedObjects = sceneObjectsRef.current.map(
         (object) => {

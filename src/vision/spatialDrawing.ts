@@ -18,6 +18,8 @@ export const DRAWING_TOOLS = [
 export type SpatialDrawingTool =
     typeof DRAWING_TOOLS[number]["id"];
 
+export type HandRing = { x: number; y: number; strength: number; pinching: boolean };
+
 export type DrawingPointer = {
     x: number;
     y: number;

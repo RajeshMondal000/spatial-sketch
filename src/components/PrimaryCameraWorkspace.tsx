@@ -11,6 +11,7 @@ import type {
   SpatialDrawingRuntime,
   SpatialDrawingTool,
   DrawingPointer,
+  HandRing,
 } from "../vision/spatialDrawing";
 
 import DrawingControlsOverlay
@@ -49,6 +50,7 @@ type PrimaryCameraWorkspaceProps = {
   drawingPaletteOpen: boolean;
   drawingActive: boolean;
   drawingPointer: DrawingPointer;
+  handRings: HandRing[];
   selectedSceneObject: SpatialSceneObject;
   hoveredObjectIds: string[];
   experimentalFeatures: ExperimentalFeatures;
@@ -65,7 +67,7 @@ export function PrimaryCameraWorkspace({ cameraImageWidth, cameraAspectRatio, st
   drawingTool,
   drawingPaletteOpen,
   drawingActive,
-  drawingPointer, drawingMode, groupMode, groupSelection, error, workspaceMode, setWorkspaceMode, handSkeletonsRef }: PrimaryCameraWorkspaceProps) {
+  drawingPointer, handRings, drawingMode, groupMode, groupSelection, error, workspaceMode, setWorkspaceMode, handSkeletonsRef }: PrimaryCameraWorkspaceProps) {
   const isVirtual = workspaceMode === "virtual";
 
   const monocularCalibrationMatches =
@@ -403,6 +405,7 @@ export function PrimaryCameraWorkspace({ cameraImageWidth, cameraAspectRatio, st
           paletteOpen={drawingPaletteOpen}
           isDrawing={drawingActive}
           pointer={drawingPointer}
+          handRings={handRings}
         />
 
         {status !== "running" && (

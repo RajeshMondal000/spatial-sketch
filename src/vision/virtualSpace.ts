@@ -129,18 +129,18 @@ export function createVirtualRoom(): THREE.Group {
     };
 
     // Floor
-    const floor = surface(width, depth, 0x0f1e33, 0.95);
+    const floor = surface(width, depth, 0x16304f, 0.95);
     floor.rotation.x = Math.PI / 2;
     floor.position.set(0, floorY, centerZ);
-    const floorGrid = grid(Math.max(width, depth), 24, 0x2b5d8a);
+    const floorGrid = grid(Math.max(width, depth), 24, 0x4a8fc7);
     floorGrid.scale.set(width / Math.max(width, depth), 1, depth / Math.max(width, depth));
     floorGrid.position.set(0, floorY - 0.001, centerZ);
     room.add(floor, floorGrid);
 
     // Back wall
-    const back = surface(width, height, 0x0b1626, 0.9);
+    const back = surface(width, height, 0x12233b, 0.9);
     back.position.set(0, midY, r.maxZ);
-    const backGrid = grid(1, 12, 0x1e3a5f);
+    const backGrid = grid(1, 12, 0x3b6ea5);
     backGrid.rotation.x = Math.PI / 2;
     backGrid.scale.set(width, 1, height);
     backGrid.position.set(0, midY, r.maxZ - 0.001);
@@ -148,10 +148,10 @@ export function createVirtualRoom(): THREE.Group {
 
     // Side walls
     for (const x of [r.minX, r.maxX]) {
-        const wall = surface(depth, height, 0x0d1a2d, 0.9);
+        const wall = surface(depth, height, 0x152842, 0.9);
         wall.rotation.y = Math.PI / 2;
         wall.position.set(-x, midY, centerZ);
-        const wallGrid = grid(1, 12, 0x1e3a5f);
+        const wallGrid = grid(1, 12, 0x3b6ea5);
         wallGrid.rotation.z = Math.PI / 2;
         wallGrid.scale.set(height, 1, depth);
         wallGrid.position.set(-x, midY, centerZ);
@@ -169,6 +169,16 @@ export function createVirtualRoom(): THREE.Group {
             marker
         ));
     }
+
+    // Bright boundary edges: all room edges.
+    const edgeMaterial = new THREE.LineBasicMaterial({ color: 0x38bdf8 });
+    const edges = new THREE.LineSegments(
+        new THREE.EdgesGeometry(new THREE.BoxGeometry(width, height, depth)),
+        edgeMaterial
+    );
+    edges.position.set(0, midY, centerZ);
+    edges.renderOrder = 1;
+    room.add(edges);
 
     const axes = new THREE.AxesHelper(0.15);
     axes.position.set(0, floorY - 0.003, r.minZ + 0.2);
