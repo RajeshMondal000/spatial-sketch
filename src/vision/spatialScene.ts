@@ -72,6 +72,10 @@ export interface SpatialSceneObject {
     // Source stroke of each segment, so a merged structure can be split.
     drawingSegmentParts?: string[];
 
+    // Bumped whenever drawing geometry changes in place (e.g. partial erase),
+    // so renderers rebuild without changing the object's identity.
+    geometryRevision?: number;
+
     personLayerMode?: PersonLayerMode;
 }
 

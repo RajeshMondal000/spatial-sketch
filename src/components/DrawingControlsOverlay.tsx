@@ -242,6 +242,21 @@ export default function DrawingControlsOverlay({
                 </g>
             ))}
 
+            {/* Undo / Redo (Drawing Mode only) */}
+            {drawingMode && [
+                { rect: DRAWING_UI_LAYOUT.undoButton, icon: "↶", label: "UNDO" },
+                { rect: DRAWING_UI_LAYOUT.redoButton, icon: "↷", label: "REDO" },
+            ].map(({ rect, icon, label }) => (
+                <g key={label} textAnchor="middle">
+                    <rect {...rect} rx={9} fillOpacity={0.97}
+                        fill="#172438" stroke="#47708f" strokeWidth={1.5} />
+                    <text x={rect.x + rect.width / 2} y={rect.y + 26}
+                        fill="#bae6fd" fontSize={20} fontWeight="900">{icon}</text>
+                    <text x={rect.x + rect.width / 2} y={rect.y + 43}
+                        fill="#94a3b8" fontSize={9}>{label}</text>
+                </g>
+            ))}
+
             {/* Status banner */}
             {banner && (
                 <g textAnchor="middle">

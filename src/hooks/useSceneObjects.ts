@@ -101,6 +101,10 @@ export function useSceneObjects({
 
   const [canUndo, setCanUndo] = useState(false);
 
+  // Redo history; cleared by any new change.
+  const redoStackRef = useRef<SpatialSceneObject[][]>([]);
+  const [canRedo, setCanRedo] = useState(false);
+
   const lastUndoActionRef = useRef<{
     key: string;
     timestamp: number;
@@ -134,6 +138,8 @@ export function useSceneObjects({
       }
 
       setCanUndo(true);
+      redoStackRef.current = [];
+      setCanRedo(false);
 
       lastUndoActionRef.current = coalesceKey
         ? { key: coalesceKey, timestamp: now }
@@ -142,10 +148,14 @@ export function useSceneObjects({
     [objectsRef]
   );
 
-  const undoSceneChange = useCallback(() => {
-    const previous = undoStackRef.current.pop();
+  const applyHistory = useCallback((direction: "undo" | "redo") => {
+    const from = direction === "undo" ? undoStackRef : redoStackRef;
+    const to = direction === "undo" ? redoStackRef : undoStackRef;
+    const previous = from.current.pop();
 
     if (!previous) return false;
+
+    to.current.push(objectsRef.current.map(cloneSceneObjectSnapshot));
 
     const restored = previous.map(
       cloneSceneObjectSnapshot
@@ -181,10 +191,13 @@ export function useSceneObjects({
     setGrabFeedback(null);
 
     setCanUndo(undoStackRef.current.length > 0);
+    setCanRedo(redoStackRef.current.length > 0);
 
     lastUndoActionRef.current = null;
 
-    setInteractionMessage("Undid the previous scene operation.");
+    setInteractionMessage(direction === "undo"
+      ? "Undid the previous scene operation."
+      : "Redid the scene operation.");
 
     return true;
   }, [
@@ -198,6 +211,9 @@ export function useSceneObjects({
     setGrabFeedback,
     setInteractionMessage,
   ]);
+
+  const undoSceneChange = useCallback(() => applyHistory("undo"), [applyHistory]);
+  const redoSceneChange = useCallback(() => applyHistory("redo"), [applyHistory]);
 
   const updateSceneObject = useCallback((id: string, patch: Partial<SpatialSceneObject>) => {
     recordUndoSnapshot(
@@ -488,6 +504,7 @@ export function useSceneObjects({
       setObjects,
       setSelectedId,
       setInteractionMessage,
+      recordUndoSnapshot,
     ]
   );
 
@@ -615,6 +632,7 @@ export function useSceneObjects({
       setHoveredIdsByHand,
       setGrabFeedback,
       setInteractionMessage,
+      recordUndoSnapshot,
     ]
   );
 
@@ -704,8 +722,9 @@ export function useSceneObjects({
       ? objectsRef.current.map(object => object.id === id
         ? {
           ...object,
-          // New id so renderers rebuild the geometry.
-          id: createSpatialObjectId(),
+          // FIX: keep the id (selection/hover/gesture refs stay valid);
+          // a revision bump makes renderers rebuild the geometry.
+          geometryRevision: (object.geometryRevision ?? 0) + 1,
           drawingSegments: keep(object.drawingSegments),
           drawingSegmentColors: keep(object.drawingSegmentColors),
           drawingSegmentThicknesses: keep(object.drawingSegmentThicknesses),
@@ -715,8 +734,29 @@ export function useSceneObjects({
       : objectsRef.current.filter(object => object.id !== id);
     objectsRef.current = next;
     setObjects(next);
+
+    // FIX: a removed object must not stay selected, hovered or grabbed.
+    if (!partial) {
+      if (selectedIdRef.current === id) {
+        selectedIdRef.current = null;
+        setSelectedId(null);
+      }
+      gestureStateRef.current = gestureStateRef.current.map(gesture =>
+        gesture.grabbedObjectId === id ? createObjectGestureState() : gesture
+      ) as [ObjectGestureState, ObjectGestureState];
+      const hovered = hoveredIdsByHandRef.current;
+      if (hovered[0] === id || hovered[1] === id) {
+        const nextHovered: [string | null, string | null] = [
+          hovered[0] === id ? null : hovered[0],
+          hovered[1] === id ? null : hovered[1],
+        ];
+        hoveredIdsByHandRef.current = nextHovered;
+        setHoveredIdsByHand(nextHovered);
+      }
+      setGrabFeedback(null);
+    }
     setInteractionMessage("Erased.");
-  }, [objectsRef, setObjects, setInteractionMessage, recordUndoSnapshot]);
+  }, [objectsRef, selectedIdRef, gestureStateRef, hoveredIdsByHandRef, setObjects, setSelectedId, setHoveredIdsByHand, setGrabFeedback, setInteractionMessage, recordUndoSnapshot]);
 
   const duplicateSceneObject = useCallback(() => {
     const existing = objectsRef.current;
@@ -779,6 +819,7 @@ export function useSceneObjects({
     setObjects,
     setSelectedId,
     setInteractionMessage,
+    recordUndoSnapshot,
   ]);
 
   const deleteSelectedSceneObject = useCallback(() => {
@@ -828,6 +869,7 @@ export function useSceneObjects({
     setSelectedId,
     setHoveredIdsByHand,
     setGrabFeedback,
+    recordUndoSnapshot,
   ]);
 
   const clearSceneObjects = useCallback(() => {
@@ -844,7 +886,7 @@ export function useSceneObjects({
     setGrabFeedback(null);
     gestureStateRef.current = [createObjectGestureState(), createObjectGestureState()];
     setInteractionMessage("Scene cleared. Create a new object to begin.");
-  }, [objectsRef, selectedIdRef, hoveredIdsByHandRef, gestureStateRef, setObjects, setSelectedId, setHoveredIdsByHand, setGrabFeedback, setInteractionMessage]);
+  }, [objectsRef, selectedIdRef, hoveredIdsByHandRef, gestureStateRef, setObjects, setSelectedId, setHoveredIdsByHand, setGrabFeedback, setInteractionMessage, recordUndoSnapshot]);
 
   const handleModelImport = useCallback(async (event: ChangeEvent<HTMLInputElement>) => {
     const input = event.currentTarget;
@@ -897,7 +939,7 @@ export function useSceneObjects({
       setModelImportBusy(false);
       input.value = "";
     }
-  }, [objectsRef, selectedIdRef, setObjects, setSelectedId, setInteractionMessage, setModelImportBusy, setModelImportMessage]);
+  }, [objectsRef, selectedIdRef, setObjects, setSelectedId, setInteractionMessage, setModelImportBusy, setModelImportMessage, recordUndoSnapshot]);
 
   return {
     addSceneObject,
@@ -915,6 +957,8 @@ export function useSceneObjects({
 
     canUndo,
     undoSceneChange,
+    canRedo,
+    redoSceneChange,
     recordUndoSnapshot,
   };
 }

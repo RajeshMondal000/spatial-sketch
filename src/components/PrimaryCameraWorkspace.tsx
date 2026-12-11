@@ -1,4 +1,4 @@
-import type { Status, DebugData, GrabbedObjectInfo } from "../types/app.types";
+import type { Status, DebugData, GrabbedObjectInfo, WorkspaceMode } from "../types/app.types";
 import type { SpatialSceneObject } from "../vision/spatialScene";
 import type { SpatialPoint } from "../vision/spatialMapping";
 import type { StereoCalibration } from "../vision/stereoReconstruction";
@@ -56,13 +56,17 @@ type PrimaryCameraWorkspaceProps = {
   monocularCalibration: MonocularCalibration | null;
   primaryActiveDeviceId: string;
   error: string;
+  workspaceMode: WorkspaceMode;
+  setWorkspaceMode: (mode: WorkspaceMode) => void;
+  handSkeletonsRef: import("react").MutableRefObject<Array<SpatialPoint[] | null>>;
 };
 
 export function PrimaryCameraWorkspace({ cameraImageWidth, cameraAspectRatio, status, debug, grabbedObjectInfo, hoveredSceneObjects, startCamera, stopCamera, settingsOpen, setSettingsOpen, videoRef, depthFrameRef, personDepthRef, landmarkCanvasRef, activeSpatialPoint, calibratedFocalLengthPx, stereoCalibration, sceneObjects, selectedSceneObject, hoveredObjectIds, experimentalFeatures, monocularCalibration, primaryActiveDeviceId, drawingRuntimeRef, guidedSnap,
   drawingTool,
   drawingPaletteOpen,
   drawingActive,
-  drawingPointer, drawingMode, groupMode, groupSelection, error }: PrimaryCameraWorkspaceProps) {
+  drawingPointer, drawingMode, groupMode, groupSelection, error, workspaceMode, setWorkspaceMode, handSkeletonsRef }: PrimaryCameraWorkspaceProps) {
+  const isVirtual = workspaceMode === "virtual";
 
   const monocularCalibrationMatches =
     monocularCalibration !== null &&
@@ -247,6 +251,20 @@ export function PrimaryCameraWorkspace({ cameraImageWidth, cameraAspectRatio, st
             </div>
           )}
 
+          {/* Workspace mode: the camera keeps running in both; Virtual only hides the image. */}
+          <button
+            type="button"
+            className="secondary-button"
+            aria-pressed={isVirtual}
+            title="Switch between the webcam view and a virtual room"
+            onClick={(event) => {
+              event.stopPropagation();
+              setWorkspaceMode(isVirtual ? "camera" : "virtual");
+            }}
+            style={{ padding: "9px 13px" }}
+          >
+            {isVirtual ? "Camera Mode" : "Virtual Space"}
+          </button>
           <button
             type="button"
             className="primary-button"
@@ -275,7 +293,7 @@ export function PrimaryCameraWorkspace({ cameraImageWidth, cameraAspectRatio, st
       </div>
 
       <div
-        className="camera-stage"
+        className={`camera-stage${isVirtual ? " virtual-mode" : ""}`}
         onClick={() => {
           if (settingsOpen) setSettingsOpen(false);
         }}
@@ -288,7 +306,9 @@ export function PrimaryCameraWorkspace({ cameraImageWidth, cameraAspectRatio, st
           aspectRatio: "auto",
           border: 0,
           borderRadius: 0,
-          background: "#03070d",
+          background: isVirtual
+            ? "radial-gradient(ellipse at 50% 35%, #12233d 0%, #070d18 70%)"
+            : "#03070d",
           overflow: "hidden",
         }}
       >
@@ -307,7 +327,8 @@ export function PrimaryCameraWorkspace({ cameraImageWidth, cameraAspectRatio, st
             width: "100%",
             height: "100%",
             objectFit: "contain",
-            opacity: 1,
+            // Virtual Space: still playing (MediaPipe needs frames), just not shown.
+            opacity: isVirtual ? 0 : 1,
             visibility: "visible",
             zIndex: 0,
             background: "transparent",
@@ -327,7 +348,8 @@ export function PrimaryCameraWorkspace({ cameraImageWidth, cameraAspectRatio, st
             height: "100%",
             objectFit: "contain",
             background: "transparent",
-            opacity: 1,
+            // The 3D skeleton replaces the 2D landmark overlay in Virtual Space.
+            opacity: isVirtual ? 0 : 1,
             zIndex: 3,
             pointerEvents: "none",
           }}
@@ -365,6 +387,8 @@ export function PrimaryCameraWorkspace({ cameraImageWidth, cameraAspectRatio, st
                   other.id === grabbedObjectInfo?.objectId))))
             .map(o => o.id)}
           grabbedObjectId={grabbedObjectInfo?.objectId ?? null}
+          workspaceMode={workspaceMode}
+          handSkeletonsRef={handSkeletonsRef}
         />
 
         {/* Gesture-controlled 3D drawing toolbar */}

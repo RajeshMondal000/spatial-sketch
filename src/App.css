@@ -2574,3 +2574,9 @@ body {
   font-size: 11px;
   color: #94a3b8;
 }
+/* Virtual Space: the video keeps playing for hand tracking but is never shown. */
+.primary-camera-panel .camera-stage.virtual-mode>video.camera-video,
+.primary-camera-panel .camera-stage.virtual-mode>canvas.landmark-canvas {
+  opacity: 0 !important;
+  visibility: hidden !important;
+}

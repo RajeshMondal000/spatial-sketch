@@ -60,6 +60,8 @@ export function useSpatialDrawing(
         group: (ids: string[]) => void;
         ungroup: (ids: string[]) => boolean;
         erase: (objectId: string, segmentIndex: number) => void;
+        undo: () => boolean;
+        redo: () => boolean;
     }
 ) {
     const actionsRef = useRef(actions);
@@ -659,6 +661,37 @@ export function useSpatialDrawing(
                     setMenu(false);
 
                     changeGroupMode(!groupModeRef.current);
+
+                    suppressUntilOpenRef.current = true;
+                    handledUiAction = true;
+                } else if (
+                    drawingModeRef.current && (
+                        isInsideDrawingRect(uiX, uiY, DRAWING_UI_LAYOUT.undoButton) ||
+                        isInsideDrawingRect(uiX, uiY, DRAWING_UI_LAYOUT.redoButton)
+                    )
+                ) {
+                    // Undo / Redo: save pending strokes one by one so each stroke
+                    // is its own history step, then step the scene history.
+                    finishStroke();
+
+                    const pending = drawingRuntimeRef.current.drawings;
+
+                    if (pending.length > 0) {
+                        pending.forEach(drawing => onDrawingsCommit([drawing]));
+                        drawingRuntimeRef.current.drawings = [];
+                        pendingHistoryRef.current = [];
+                    }
+
+                    const isUndo = isInsideDrawingRect(
+                        uiX, uiY, DRAWING_UI_LAYOUT.undoButton
+                    );
+                    const done = isUndo
+                        ? actionsRef.current.undo()
+                        : actionsRef.current.redo();
+
+                    notify(done
+                        ? (isUndo ? "↶ UNDONE" : "↷ REDONE")
+                        : (isUndo ? "NOTHING TO UNDO" : "NOTHING TO REDO"));
 
                     suppressUntilOpenRef.current = true;
                     handledUiAction = true;

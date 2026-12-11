@@ -72,7 +72,8 @@ import type {
   CameraStreamMetrics,
   StereoRuntimeDiagnostics,
 } from "./types/app.types";
-import { createObjectGestureState } from "./types/app.types";
+import { createObjectGestureState, type WorkspaceMode } from "./types/app.types";
+import { constrainObjectsToRoom } from "./vision/virtualSpace";
 import {
   STORAGE_KEY,
   PALM_SPAN_STORAGE_KEY,
@@ -309,6 +310,12 @@ function App() {
   const [spatialInputMode, setSpatialInputMode] =
     useState<"monocular" | "stereo">("monocular");
 
+  // Rendering environment, independent of spatialInputMode (tracking source).
+  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>("camera");
+  const handSkeletonsRef = useRef<Array<SpatialPoint[] | null>>([null, null]);
+  const workspaceModeRef = useRef(workspaceMode);
+  workspaceModeRef.current = workspaceMode;
+
   // Main studio overlays. Camera 2 keeps tracking when its preview is hidden.
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [showSecondaryWindow, setShowSecondaryWindow] = useState(false);
@@ -503,6 +510,17 @@ function App() {
   // Refs used by the real-time tracking loop.
   const sceneObjectsRef = useRef(sceneObjects);
 
+  // Virtual Space: pull anything outside the room (new drawings, imports,
+  // objects placed in Camera Mode) back inside.
+  useEffect(() => {
+    if (workspaceMode !== "virtual") return;
+    const contained = constrainObjectsToRoom(sceneObjectsRef.current);
+    if (contained !== sceneObjectsRef.current) {
+      sceneObjectsRef.current = contained;
+      setSceneObjects(contained);
+    }
+  }, [workspaceMode, sceneObjects]);
+
   const selectedSceneObjectIdRef =
     useRef(selectedSceneObjectId);
 
@@ -602,6 +620,7 @@ function App() {
     updateSceneObject,
     canUndo: canUndoScene,
     undoSceneChange,
+    redoSceneChange,
     recordUndoSnapshot,
   } = useSceneObjects({
     objectsRef: sceneObjectsRef,
@@ -650,6 +669,7 @@ function App() {
     setGrabFeedback,
     setInteractionMessage,
     setSceneObjects,
+    workspaceModeRef,
     setSelectedSceneObjectId,
     setTwoHandActive,
     setTwoHandStatus,
@@ -681,7 +701,7 @@ function App() {
   } = useSpatialDrawing(
     addDrawingObjects,
     sceneObjectsRef,
-    { group: groupObjects, ungroup: ungroupObjects, erase: eraseDrawingSegment }
+    { group: groupObjects, ungroup: ungroupObjects, erase: eraseDrawingSegment, undo: undoSceneChange, redo: redoSceneChange }
   );
 
   const handleUndo = useCallback(() => {
@@ -939,6 +959,7 @@ function App() {
 
 
   const { startCamera, stopCamera } = usePrimaryCamera({
+    handSkeletonsRef,
     backgroundPixelsRef, calculateBackgroundDifference, calibrationRef, filteredDepthRef,
     focalLengthPxRef,
     handSpatialFiltersRef,
@@ -1367,7 +1388,10 @@ function App() {
           depthFrameRef={depthFrameRef}
           monocularCalibration={monocularCalibration}
           primaryActiveDeviceId={primaryActiveDeviceId}
-          personDepthRef={personDepthRef} />
+          personDepthRef={personDepthRef}
+          workspaceMode={workspaceMode}
+          setWorkspaceMode={setWorkspaceMode}
+          handSkeletonsRef={handSkeletonsRef} />
 
         {/* Optional Camera 2 preview. Its stream and inference keep running when hidden. */}
         <FloatingWindow
@@ -1489,6 +1513,7 @@ function App() {
               grabbedObjectId={grabbedObjectInfo?.objectId ?? null}
               handPoints={spatialHandPositions}
               personDepthRef={personDepthRef}
+              active={showSpatialWindow}
             />
           </div>
         </FloatingWindow>

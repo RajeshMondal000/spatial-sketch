@@ -1,4 +1,6 @@
 import { constrainScene } from "../vision/sceneInteraction";
+import { constrainObjectsToRoom } from "../vision/virtualSpace";
+import type { WorkspaceMode } from "../types/app.types";
 import {
   useCallback,
   useRef,
@@ -132,6 +134,8 @@ type GestureOptions = {
   setGrabFeedback: (next: GrabbedObjectInfo | null) => void;
   setInteractionMessage: Dispatch<SetStateAction<string>>;
   setSceneObjects: Dispatch<SetStateAction<SpatialSceneObject[]>>;
+  // Virtual Space keeps objects inside the room.
+  workspaceModeRef?: MutableRefObject<WorkspaceMode>;
   setSelectedSceneObjectId: Dispatch<SetStateAction<string | null>>;
   setTwoHandActive: Dispatch<SetStateAction<boolean>>;
   setTwoHandStatus: Dispatch<SetStateAction<string>>;
@@ -153,6 +157,7 @@ export function useSpatialInteraction({
   setGrabFeedback,
   setInteractionMessage,
   setSceneObjects,
+  workspaceModeRef,
   setSelectedSceneObjectId,
   setTwoHandActive,
   setTwoHandStatus,
@@ -632,8 +637,11 @@ export function useSpatialInteraction({
           )
         );
 
-        sceneObjectsRef.current = updated;
-        setSceneObjects(updated);
+        const contained = workspaceModeRef?.current === "virtual"
+          ? constrainObjectsToRoom(updated)
+          : updated;
+        sceneObjectsRef.current = contained;
+        setSceneObjects(contained);
 
         gesture.lastMoveAt = timestamp;
       }
@@ -649,6 +657,7 @@ export function useSpatialInteraction({
       setGrabFeedback,
       setInteractionMessage,
       setSceneObjects,
+      workspaceModeRef,
       setSelectedSceneObjectId,
       stereoCalibrationRef,
       videoRef,
@@ -1571,8 +1580,11 @@ export function useSpatialInteraction({
         movedObjects
       );
 
-      sceneObjectsRef.current = updatedObjects;
-      setSceneObjects(updatedObjects);
+      const contained = workspaceModeRef?.current === "virtual"
+        ? constrainObjectsToRoom(updatedObjects)
+        : updatedObjects;
+      sceneObjectsRef.current = contained;
+      setSceneObjects(contained);
 
       gesture.lastUpdateAt = timestamp;
 
@@ -1589,6 +1601,7 @@ export function useSpatialInteraction({
       setGrabFeedback,
       setInteractionMessage,
       setSceneObjects,
+      workspaceModeRef,
       setSelectedSceneObjectId,
       setTwoHandActive,
       setTwoHandStatus,

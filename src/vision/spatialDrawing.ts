@@ -68,6 +68,10 @@ export const DRAWING_UI_LAYOUT = {
     mergeButton: { x: 866, y: 320, width: 110, height: 52 },
     ungroupButton: { x: 866, y: 380, width: 110, height: 52 },
 
+    // Scene history, Drawing Mode only, below the grouping panel.
+    undoButton: { x: 866, y: 442, width: 53, height: 52 },
+    redoButton: { x: 923, y: 442, width: 53, height: 52 },
+
     // Tool palette expands towards the left.
     menu: {
         x: 458,

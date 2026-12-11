@@ -39,6 +39,9 @@ interface SpatialPreviewProps {
     personDepthRef: React.MutableRefObject<
         PersonDepthEstimate | null
     >;
+
+    // When false the render loop idles (window hidden).
+    active?: boolean;
 }
 
 interface PreviewObjects {
@@ -113,6 +116,8 @@ function getDrawingGeometryKey(
     object: SpatialSceneObject
 ): string {
     return [
+        object.geometryRevision ?? 0,
+        object.drawingSegments?.length ?? 0,
         object.drawingThickness ?? 0.003,
         ...(object.drawingSegmentThicknesses ?? []),
     ].join("|");
@@ -584,7 +589,10 @@ export default function SpatialPreview({
     grabbedObjectId,
     handPoints,
     personDepthRef,
+    active = true,
 }: SpatialPreviewProps) {
+    const activeRef = useRef(active);
+    activeRef.current = active;
     const mountRef = useRef<HTMLDivElement>(null);
     const objectsRef = useRef<PreviewObjects | null>(null);
 
@@ -901,6 +909,9 @@ export default function SpatialPreview({
 
         const animate = () => {
             animationId = requestAnimationFrame(animate);
+
+            // FIX: skip all scene sync and GPU work while the window is hidden.
+            if (!activeRef.current) return;
 
             const runtime = objectsRef.current;
 

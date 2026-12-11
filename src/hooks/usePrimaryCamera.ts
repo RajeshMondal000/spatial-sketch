@@ -4,7 +4,7 @@ import type { HandLandmarker, NormalizedLandmark } from "@mediapipe/tasks-vision
 import type { DebugData, GrabbedObjectInfo, ObjectGestureState, Status, WidthReading } from "../types/app.types";
 import { createObjectGestureState } from "../types/app.types";
 import { INITIAL_DEBUG } from "../config/appConfig";
-import { drawHand, estimateTrackedHandPoint, type WorldHandLandmark } from "../utils/handGeometry";
+import { buildHandSkeleton, drawHand, estimateTrackedHandPoint, type WorldHandLandmark } from "../utils/handGeometry";
 import { detachCameraVideo, attachCameraStream, requestCameraStream, stopCameraStream } from "../utils/cameraResources";
 import {
   estimateDepthCm,
@@ -83,6 +83,8 @@ type PrimaryCameraOptions = {
   setPrimaryCameraLabel: Dispatch<SetStateAction<string>>;
   setPrimaryReportedFps: Dispatch<SetStateAction<number | null>>;
   setSpatialHandPositions: Dispatch<SetStateAction<SpatialHandPosition[]>>;
+  // Per-frame 21-joint skeletons for the Virtual Space renderer.
+  handSkeletonsRef?: MutableRefObject<Array<SpatialPoint[] | null>>;
   setSpatialPoint: Dispatch<SetStateAction<SpatialPoint | null>>;
   setStatus: Dispatch<SetStateAction<Status>>;
   setStereoSpatialPoint: Dispatch<SetStateAction<SpatialPoint | null>>;
@@ -139,6 +141,7 @@ export function usePrimaryCamera({
   setPrimaryCameraLabel,
   setPrimaryReportedFps,
   setSpatialHandPositions,
+  handSkeletonsRef,
   setSpatialPoint,
   setStatus,
   setStereoSpatialPoint,
@@ -231,6 +234,7 @@ export function usePrimaryCamera({
     hoveredObjectIdsByHandRef.current = [null, null];
     setHoveredObjectIdsByHand([null, null]);
     setSpatialHandPositions([]);
+    if (handSkeletonsRef) handSkeletonsRef.current = [null, null];
     handSpatialFiltersRef.current.forEach(
       (filter) => filter.reset()
     );
@@ -621,6 +625,22 @@ export function usePrimaryCamera({
                 detectedWorldHands[index]
               )
             );
+
+          // Full hand skeletons, written every frame (no React re-render).
+          if (handSkeletonsRef) {
+            handSkeletonsRef.current = [0, 1].map((index) =>
+              buildHandSkeleton(
+                detectedHands[index],
+                detectedWorldHands[index],
+                handSpatialPoints[index],
+                video.videoWidth,
+                video.videoHeight,
+                activeIntrinsics?.fx ?? focalLengthPxRef.current,
+                horizontalFovDeg,
+                activeIntrinsics
+              )
+            );
+          }
 
           // Reset filters when the corresponding hand disappears.
           if (!detectedHands[0]) {

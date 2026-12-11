@@ -23,6 +23,8 @@ import type {
 
 import type { ExperimentalFeatures } from "../config/experimentalFeatures";
 import type { MutableRefObject } from "react";
+import type { WorkspaceMode } from "../types/app.types";
+import { createHandSkeletons, createVirtualRoom, disposeObject3D } from "./virtualSpace";
 import type {
     DepthFrame,
     PersonDepthEstimate,
@@ -57,6 +59,9 @@ interface SpatialAROverlayProps {
     personDepthRef: MutableRefObject<PersonDepthEstimate | null>;
     cameraDistortion?: number[] | null;
 
+    // Virtual Space hides the webcam and shows a virtual room + 3D hand skeletons.
+    workspaceMode?: WorkspaceMode;
+    handSkeletonsRef?: MutableRefObject<Array<SpatialPoint[] | null>>;
 }
 
 interface ObjectVisual {
@@ -442,6 +447,8 @@ function getDrawingGeometryKey(
     object: SpatialSceneObject
 ): string {
     return [
+        object.geometryRevision ?? 0,
+        object.drawingSegments?.length ?? 0,
         object.drawingThickness ?? 0.003,
         ...(object.drawingSegmentThicknesses ?? []),
     ].join("|");
@@ -807,13 +814,19 @@ export default function SpatialAROverlay({
     depthFrameRef,
     personDepthRef,
     cameraDistortion = null,
+    workspaceMode = "camera",
+    handSkeletonsRef,
 }: SpatialAROverlayProps) {
     const hostRef = useRef<HTMLDivElement>(null);
 
-
+    // Person occlusion is meaningless when the camera image is hidden.
     const personOcclusionEnabled =
+        workspaceMode === "camera" &&
         experimentalFeatures.enabled &&
         experimentalFeatures.personOcclusion;
+
+    const workspaceModeRef = useRef(workspaceMode);
+    workspaceModeRef.current = workspaceMode;
 
 
     const segmentationStatusRef = useRef<
@@ -1322,6 +1335,19 @@ export default function SpatialAROverlay({
         cameraSpace.add(behindPersonGroup);
         cameraSpace.add(frontPersonGroup);
 
+        // Virtual Space (see virtualSpace.ts): room in the behind layer so
+        // objects draw over it; skeletons in the front layer.
+        const virtualRoom = createVirtualRoom();
+        virtualRoom.visible = false;
+        behindPersonGroup.add(virtualRoom);
+        const handSkeletons = createHandSkeletons(frontPersonGroup);
+
+        const syncVirtualSpace = () => {
+            const virtual = workspaceModeRef.current === "virtual";
+            virtualRoom.visible = virtual;
+            handSkeletons.sync(handSkeletonsRef?.current ?? [], virtual);
+        };
+
         const camera = new THREE.Camera();
 
         configureProjection(
@@ -1388,7 +1414,15 @@ export default function SpatialAROverlay({
         interface DrawingVisual {
             lines: THREE.Mesh[];
             revision: number;
+            // Per line: index where the rebuilt tail starts, plus frozen chunks.
+            tails: { start: number; frozen: THREE.Mesh[]; first?: SpatialPoint; pivot?: SpatialPoint }[];
         }
+
+        // Points per frozen chunk of a growing stroke. Only the tail after the
+        // last chunk is rebuilt per update, so cost no longer grows with length.
+        const ACTIVE_CHUNK_POINTS = 48;
+        const toDrawingVector = (point: { x: number; y: number; z: number }) =>
+            new THREE.Vector3(-point.x, -point.y, point.z);
 
         const drawingVisuals =
             new Map<string, DrawingVisual>();
@@ -1432,6 +1466,11 @@ export default function SpatialAROverlay({
         const disposeDrawingVisual = (
             visual: DrawingVisual
         ) => {
+            visual.tails.forEach(tail => tail.frozen.forEach(chunk => {
+                chunk.parent?.remove(chunk);
+                chunk.geometry.dispose(); // material is shared with the line
+            }));
+
             visual.lines.forEach(line => {
                 line.parent?.remove(line);
                 line.geometry.dispose();
@@ -1482,6 +1521,7 @@ export default function SpatialAROverlay({
                             )
                         ),
                         revision: drawing.revision,
+                        tails: segments.map(() => ({ start: 0, frozen: [] })),
                     };
 
                     drawingVisuals.set(drawing.id, visual);
@@ -1494,16 +1534,56 @@ export default function SpatialAROverlay({
                 if (visual.revision !== drawing.revision) {
                     segments.forEach((segment, index) => {
                         const line = visual!.lines[index];
+                        const tail = visual!.tails[index];
 
-                        line.geometry.dispose();
+                        // FIX: shapes (circle, ellipse, ...) regenerate every point on each
+                        // update, so frozen chunks are only reused while the stroke's
+                        // prefix is unchanged; otherwise rebuild (was drawing arcs).
+                        const same = (a?: SpatialPoint, b?: SpatialPoint) =>
+                            Boolean(a && b && a.x === b.x && a.y === b.y && a.z === b.z);
+                        if (
+                            segment.length < tail.start + 2 ||
+                            (tail.start > 0 && (
+                                !same(segment[0], tail.first) ||
+                                !same(segment[tail.start], tail.pivot)
+                            ))
+                        ) {
+                            tail.frozen.forEach(chunk => {
+                                chunk.parent?.remove(chunk);
+                                chunk.geometry.dispose();
+                            });
+                            tail.frozen = [];
+                            tail.start = 0;
+                        }
 
-                        line.geometry = createDrawingTubeGeometry(
-                            segment.map(
-                                point =>
-                                    new THREE.Vector3(-point.x, -point.y, point.z)
-                            ),
+                        // PERF: freeze full chunks once; they are never rebuilt.
+                        while (segment.length - tail.start > ACTIVE_CHUNK_POINTS + 1) {
+                            const end = tail.start + ACTIVE_CHUNK_POINTS;
+                            const geometry = createDrawingTubeGeometry(
+                                segment.slice(tail.start, end + 1).map(toDrawingVector),
+                                drawing.thickness
+                            );
+                            if (geometry) {
+                                const chunk = new THREE.Mesh(geometry, line.material);
+                                chunk.frustumCulled = false;
+                                chunk.renderOrder = line.renderOrder;
+                                line.parent?.add(chunk);
+                                tail.frozen.push(chunk);
+                            }
+                            tail.start = end;
+                            tail.first = { ...segment[0] };
+                            tail.pivot = { ...segment[end] };
+                        }
+
+                        const tailGeometry = createDrawingTubeGeometry(
+                            segment.slice(tail.start).map(toDrawingVector),
                             drawing.thickness
-                        )!;
+                        );
+
+                        if (tailGeometry) {
+                            line.geometry.dispose();
+                            line.geometry = tailGeometry;
+                        }
                     });
 
                     visual.revision = drawing.revision;
@@ -1857,6 +1937,8 @@ export default function SpatialAROverlay({
 
             syncSceneObjects();
 
+            syncVirtualSpace();
+
             // Synchronize persistent and currently active 3D drawings.
             syncDrawingVisuals();
 
@@ -1965,6 +2047,10 @@ export default function SpatialAROverlay({
 
             cancelAnimationFrame(animationId);
             observer.disconnect();
+
+            // Dispose Virtual Space resources.
+            disposeObject3D(virtualRoom);
+            handSkeletons.dispose();
 
             for (const visual of visuals.values()) {
                 visual.root.parent?.remove(visual.root);

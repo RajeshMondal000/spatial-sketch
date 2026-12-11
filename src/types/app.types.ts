@@ -67,3 +67,6 @@ export interface StereoThresholds {
   minDepthMm: number;
   maxDepthMm: number;
 }
+
+// Camera Mode shows the webcam image; Virtual Space hides it (tracking still runs).
+export type WorkspaceMode = "camera" | "virtual";

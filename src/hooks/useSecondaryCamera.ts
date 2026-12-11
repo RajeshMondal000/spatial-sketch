@@ -1,4 +1,4 @@
-import { useCallback, type Dispatch, type MutableRefObject, type RefObject, type SetStateAction } from "react";
+import { useCallback, useRef, type Dispatch, type MutableRefObject, type RefObject, type SetStateAction } from "react";
 import type { HandLandmarker } from "@mediapipe/tasks-vision";
 import { drawHand } from "../utils/handGeometry";
 import {
@@ -64,7 +64,12 @@ export function useSecondaryCamera({
   updateStereoPoint,
   initialCameraMetrics,
 }: SecondaryCameraOptions) {
+  // FIX: session guard. Each start/stop bumps this so an in-flight startup
+  // (permission, video attach, MediaPipe init) aborts if Camera 2 was stopped.
+  const sessionRef = useRef(0);
+
   const stopSecondaryCamera = useCallback(() => {
+    sessionRef.current++;
     if (secondaryRafRef.current !== null) {
       cancelAnimationFrame(secondaryRafRef.current);
       secondaryRafRef.current = null;
@@ -116,6 +121,10 @@ export function useSecondaryCamera({
   const startSecondaryCamera = useCallback(async () => {
     if (secondaryStatus === "starting" || secondaryStatus === "running") return;
 
+    const session = ++sessionRef.current;
+    const cancelled = () => sessionRef.current !== session;
+    let pendingStream: MediaStream | null = null;
+
     try {
       setSecondaryError("");
 
@@ -142,6 +151,12 @@ export function useSecondaryCamera({
         },
       });
 
+      if (cancelled()) {
+        stopCameraStream(stream);
+        return;
+      }
+
+      pendingStream = stream;
       secondaryStreamRef.current = stream;
 
       const video = await attachCameraStream(
@@ -150,11 +165,23 @@ export function useSecondaryCamera({
         "Secondary video element not found.",
       );
 
+      if (cancelled()) {
+        stopCameraStream(stream);
+        return;
+      }
+
       const track = stream.getVideoTracks()[0];
       const settings = track.getSettings();
 
       // Camera 2 prefers CPU to avoid competing with Camera 1 GPU inference.
       const initialized = await createHandLandmarker("CPU");
+
+      if (cancelled()) {
+        initialized.landmarker.close();
+        stopCameraStream(stream);
+        return;
+      }
+
       secondaryLandmarkerRef.current = initialized.landmarker;
       setSecondaryDelegate(initialized.delegate);
 
@@ -292,6 +319,11 @@ export function useSecondaryCamera({
       console.log("Secondary settings:", settings);
       console.log("Secondary inference delegate:", initialized.delegate);
     } catch (cause) {
+      if (cancelled()) {
+        // Stopped mid-startup: release anything still held, report nothing.
+        stopCameraStream(pendingStream);
+        return;
+      }
       stopSecondaryCamera();
       const message = cause instanceof Error ? cause.message : String(cause);
       setSecondaryError(message);
