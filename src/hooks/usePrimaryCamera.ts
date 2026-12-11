@@ -29,6 +29,7 @@ import type { SpatialHandPosition } from "../vision/SpatialPreview";
 import type { TwoHandGestureState } from "./useSpatialInteraction";
 
 import type { MonocularCalibration } from "../vision/monocularCalibration";
+import { updateSceneControlsFrame } from "../vision/sceneRotation";
 
 import {
   scaleCameraIntrinsics,
@@ -811,7 +812,16 @@ export function usePrimaryCamera({
           // Do not allow two-hand object manipulation to conflict
           // with the drawing system.
 
-          const twoHandGestureActive = drawingModeActive
+          // Lock / scene-rotation buttons and the scene yaw drag. While the
+          // scene is rotated or being rotated, object gestures pause.
+          const sceneControlsBusy = updateSceneControlsFrame(
+            detectedHands,
+            video
+          );
+          const objectInteractionBlocked =
+            drawingModeActive || sceneControlsBusy;
+
+          const twoHandGestureActive = objectInteractionBlocked
             ? false
             : handleTwoHandGesture(
               detectedHands[0] ?? null,
@@ -829,7 +839,7 @@ export function usePrimaryCamera({
           if (
             spatialInputModeRef.current === "monocular" &&
             !twoHandGestureActive &&
-            !drawingModeActive
+            !objectInteractionBlocked
           ) {
             const handIndices = [0, 1] as const;
 

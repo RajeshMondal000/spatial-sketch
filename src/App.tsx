@@ -75,6 +75,8 @@ import type {
 } from "./types/app.types";
 import { createObjectGestureState, type WorkspaceMode } from "./types/app.types";
 import { constrainObjectsToRoom } from "./vision/virtualSpace";
+import { useObjectLock } from "./hooks/useObjectLock";
+import SceneControlsBar from "./components/SceneControlsBar";
 import {
   STORAGE_KEY,
   PALM_SPAN_STORAGE_KEY,
@@ -660,6 +662,13 @@ function App() {
 
 
 
+
+  useObjectLock({
+    sceneObjectsRef,
+    setSceneObjects,
+    selectedSceneObjectId,
+    setInteractionMessage,
+  });
 
   const { handleSceneGesture, handleTwoHandGesture } = useSpatialInteraction({
     focalLengthPxRef,
@@ -1492,6 +1501,8 @@ function App() {
         </FloatingWindow>
 
         {/* Optional draggable 3D viewport. Hidden without unmounting, so its trail is retained. */}
+        <SceneControlsBar />
+
         <FloatingWindow
           title="3D spatial workspace"
           visible={showSpatialWindow}

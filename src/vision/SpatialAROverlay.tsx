@@ -25,6 +25,8 @@ import type { ExperimentalFeatures } from "../config/experimentalFeatures";
 import type { MutableRefObject } from "react";
 import type { WorkspaceMode } from "../types/app.types";
 import { createHandSkeletons, createVirtualRoom, disposeObject3D } from "./virtualSpace";
+import { getSceneControls } from "../state/sceneControls";
+import { createRotationAxisIndicator } from "./rotationAxisIndicator";
 import type {
     DepthFrame,
     PersonDepthEstimate,
@@ -1348,6 +1350,25 @@ export default function SpatialAROverlay({
             handSkeletons.sync(handSkeletonsRef?.current ?? [], virtual);
         };
 
+        // Scene rotation (yaw only) around the room centre, plus the
+        // dotted rotation-axis indicator.
+        const ROOM_CENTER_Z = 1.4;
+        let smoothedYaw = 0;
+        const applySceneRotation = () => {
+            smoothedYaw += (getSceneControls().yaw - smoothedYaw) * 0.25;
+            const theta = THREE.MathUtils.degToRad(smoothedYaw);
+            for (const group of [behindPersonGroup, frontPersonGroup]) {
+                group.rotation.y = theta;
+                group.position.set(
+                    -ROOM_CENTER_Z * Math.sin(theta),
+                    0,
+                    ROOM_CENTER_Z * (1 - Math.cos(theta))
+                );
+            }
+            scene.updateMatrixWorld(true);
+        };
+        const axisIndicator = createRotationAxisIndicator(scene);
+
         const camera = new THREE.Camera();
 
         configureProjection(
@@ -1827,6 +1848,19 @@ export default function SpatialAROverlay({
 
                 const isInteractive = selected || hovered || grabbed;
 
+                // Locked objects keep a coloured bounding box.
+                if (object.locked && !grabbed) {
+                    const objectLayerForLock =
+                        object.personLayer === "front" ? "front" : "behind";
+                    visual.outline.visible =
+                        object.visible && objectLayerForLock === layer;
+                    if (visual.outline.visible) {
+                        visual.outline.update();
+                        visual.outline.material.color.set("#f43f5e");
+                    }
+                    continue;
+                }
+
                 const objectLayer =
                     object.personLayer === "front"
                         ? "front"
@@ -1935,9 +1969,13 @@ export default function SpatialAROverlay({
                 marker.visible = false;
             }
 
+            applySceneRotation();
+
             syncSceneObjects();
 
             syncVirtualSpace();
+
+            axisIndicator.track(objectsRef.current, visuals, performance.now());
 
             // Synchronize persistent and currently active 3D drawings.
             syncDrawingVisuals();
@@ -1959,6 +1997,7 @@ export default function SpatialAROverlay({
                 frontPersonGroup.visible = layer === "front";
 
                 updateOutlinePass(layer);
+                axisIndicator.setLayer(layer);
 
                 // Pass 1: Render the 3D scene into a GPU texture.
                 renderer.setRenderTarget(distortionTarget);
@@ -2050,6 +2089,7 @@ export default function SpatialAROverlay({
 
             // Dispose Virtual Space resources.
             disposeObject3D(virtualRoom);
+            axisIndicator.dispose();
             handSkeletons.dispose();
 
             for (const visual of visuals.values()) {

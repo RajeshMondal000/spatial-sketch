@@ -216,6 +216,8 @@ export function useSceneObjects({
   const redoSceneChange = useCallback(() => applyHistory("redo"), [applyHistory]);
 
   const updateSceneObject = useCallback((id: string, patch: Partial<SpatialSceneObject>) => {
+    // Locked objects ignore edits until unlocked.
+    if (objectsRef.current.find(object => object.id === id)?.locked && !("locked" in patch)) return;
     recordUndoSnapshot(
       `${id}:${Object.keys(patch).sort().join(":")}`
     );
@@ -825,6 +827,7 @@ export function useSceneObjects({
   const deleteSelectedSceneObject = useCallback(() => {
     const selectedId = selectedIdRef.current;
     if (!selectedId) return;
+    if (objectsRef.current.find(object => object.id === selectedId)?.locked) return;
 
     recordUndoSnapshot();
     // A group is deleted as one object.

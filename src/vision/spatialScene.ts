@@ -40,6 +40,9 @@ export interface SpatialSceneObject {
     color: string;
     visible: boolean;
 
+    // Locked objects cannot be moved, rotated, scaled or deleted.
+    locked?: boolean;
+
     // Controls whether a virtual object appears behind or in front
     // of the person segmentation layer.
     personLayer?: PersonLayer;

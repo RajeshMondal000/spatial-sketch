@@ -186,3 +186,5 @@ cython_debug/
 
 
 camera_intrinsics.json
+
+*.zip

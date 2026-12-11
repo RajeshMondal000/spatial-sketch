@@ -403,17 +403,19 @@ function syncPreviewSceneObjects(
         }
         visual.outline.visible =
             object.visible &&
-            (isSelected || isHovered || isGrabbed);
+            (isSelected || isHovered || isGrabbed || Boolean(object.locked));
 
         if (visual.outline.visible) {
             const outlineMaterial = visual.outline.material;
 
             outlineMaterial.color.set(
-                isGrabbed
-                    ? "#22c55e"
-                    : isHovered
-                        ? "#a3e635"
-                        : "#facc15"
+                object.locked
+                    ? "#f43f5e"
+                    : isGrabbed
+                        ? "#22c55e"
+                        : isHovered
+                            ? "#a3e635"
+                            : "#facc15"
             );
 
             visual.outline.update();

@@ -1,5 +1,6 @@
 import { constrainScene } from "../vision/sceneInteraction";
 import { constrainObjectsToRoom } from "../vision/virtualSpace";
+import { getSceneControls, pickForLock } from "../state/sceneControls";
 import type { WorkspaceMode } from "../types/app.types";
 import {
   useCallback,
@@ -187,6 +188,15 @@ export function useSpatialInteraction({
   // they need a much larger speed coefficient (beta) than the default,
   // which is tuned for metres. Slow hand = strong smoothing (no jitter),
   // fast hand = light smoothing (no lag while dragging).
+  // Hand-continuity state: used to freeze objects when tracking glitches.
+  const lastWristRef = useRef<
+    ({ x: number; y: number; at: number } | null)[]
+  >([null, null]);
+  const regrabBlockRef = useRef<boolean[]>([false, false]);
+  const lastTwoHandCentersRef = useRef<
+    { x: number; y: number }[] | null
+  >(null);
+
   const pointerFiltersRef = useRef([
     new OneEuroFilter3D({ minCutoff: 1.5, beta: 4 }),
     new OneEuroFilter3D({ minCutoff: 1.5, beta: 4 }),
@@ -252,6 +262,7 @@ export function useSpatialInteraction({
       // Depth is no longer required for object acquisition.
       if (!landmarks || landmarks.length < 21) {
         pointerFiltersRef.current[handIndex].reset();
+        lastWristRef.current[handIndex] = null;
         lastHitRef.current[handIndex] = null;
         pinchRatioFiltersRef.current[handIndex] = null;
         pinchCandidateSinceRef.current[handIndex] = null;
@@ -298,6 +309,51 @@ export function useSpatialInteraction({
           0.35 * (rawPinchRatio - previousRatio);
 
       pinchRatioFiltersRef.current[handIndex] = smoothedPinchRatio;
+
+      // FIX: object snapping when a hand drops out. Hand slots shift when
+      // one hand is lost (the survivor moves to slot 0), so a held object
+      // used to be dragged toward the other hand's position. If the wrist
+      // jumps or tracking pauses, freeze the object where it is and
+      // require the fingers to open before grabbing again.
+      const wrist = landmarks[0];
+      const prevWrist = lastWristRef.current[handIndex];
+      lastWristRef.current[handIndex] = {
+        x: wrist.x,
+        y: wrist.y,
+        at: timestamp,
+      };
+
+      const releaseFrozen = (message: string) => {
+        gesture.pinching = false;
+        gesture.grabbedObjectId = null;
+        gesture.offset = null;
+        pointerFiltersRef.current[handIndex].reset();
+        pinchRatioFiltersRef.current[handIndex] = null;
+        pinchCandidateSinceRef.current[handIndex] = null;
+        releaseCandidateSinceRef.current[handIndex] = null;
+        lastHitRef.current[handIndex] = null;
+        regrabBlockRef.current[handIndex] = true;
+        setGrabFeedback(null);
+        setInteractionMessage(message);
+      };
+
+      if (
+        gesture.pinching &&
+        prevWrist &&
+        (timestamp - prevWrist.at > 250 ||
+          Math.hypot(wrist.x - prevWrist.x, wrist.y - prevWrist.y) > 0.25)
+      ) {
+        releaseFrozen("Hand tracking interrupted · object held in place.");
+        return;
+      }
+
+      if (regrabBlockRef.current[handIndex]) {
+        if (smoothedPinchRatio > SINGLE_HAND_RELEASE_PINCH_RATIO) {
+          regrabBlockRef.current[handIndex] = false;
+        } else {
+          return;
+        }
+      }
 
       let pinching = gesture.pinching;
 
@@ -423,8 +479,12 @@ export function useSpatialInteraction({
 
       // Continuously check projected X/Y overlap.
       // No hand-depth versus object-depth comparison occurs.
+      // Locked objects are skipped, except while picking one to (un)lock.
+      const lockMode = getSceneControls().lockMode;
       const hit = findSpatialObjectAtImagePoint({
-        objects: sceneObjectsRef.current,
+        objects: lockMode
+          ? sceneObjectsRef.current
+          : sceneObjectsRef.current.filter((o) => !o.locked),
 
         normalizedX: indexTip.x,
         normalizedY: indexTip.y,
@@ -501,6 +561,15 @@ export function useSpatialInteraction({
         const nearestObject = grabTarget;
 
         lastHitRef.current[handIndex] = null;
+
+        // Lock mode: this pinch (un)locks the object instead of grabbing.
+        if (lockMode) {
+          releaseFrozen("");
+          pickForLock(nearestObject.id);
+          return;
+        }
+
+        if (nearestObject.locked) return;
         recordUndoSnapshot();
 
         gesture.grabbedObjectId = nearestObject.id;
@@ -584,6 +653,15 @@ export function useSpatialInteraction({
           );
 
         if (!currentObject) return;
+
+        // Locked objects never move, and a momentary loss of the hand's
+        // depth point must not re-project the offset (that caused jumps).
+        if (
+          currentObject.locked ||
+          (gestureDepthModeRef.current === "tracked" && !point)
+        ) {
+          return;
+        }
 
         let nextPosition: SpatialPoint;
 
@@ -853,6 +931,7 @@ export function useSpatialInteraction({
         secondHand.length < 21
       ) {
         twoHandPinchRatioRef.current = [null, null];
+        lastTwoHandCentersRef.current = null;
 
         if (gesture.active) {
           const selectedObject = sceneObjectsRef.current.find(
@@ -911,6 +990,38 @@ export function useSpatialInteraction({
 
       const first = getHandMetrics(firstHand, 0);
       const second = getHandMetrics(secondHand, 1);
+
+      // FIX: hand order can swap or a hand can be re-detected elsewhere,
+      // which made the held object jump. Freeze it in place instead.
+      const previousCenters = lastTwoHandCentersRef.current;
+      lastTwoHandCentersRef.current = [first.center, second.center];
+
+      if (gesture.active && previousCenters) {
+        const moved =
+          Math.hypot(
+            first.center.x - previousCenters[0].x,
+            first.center.y - previousCenters[0].y
+          ) +
+          Math.hypot(
+            second.center.x - previousCenters[1].x,
+            second.center.y - previousCenters[1].y
+          );
+
+        if (moved > 0.3) {
+          gesture.active = false;
+          setTwoHandActive(false);
+          gesture.targetObjectId = null;
+          gesture.positionOffset = null;
+          gesture.suppressSingleUntilOpen = true;
+          objectGestureRef.current = [
+            createObjectGestureState(),
+            createObjectGestureState(),
+          ];
+          setGrabFeedback(null);
+          reportStatus("Hand tracking interrupted · object held in place.");
+          return true;
+        }
+      }
 
       const handMetrics = [first, second] as const;
 
@@ -1076,7 +1187,8 @@ export function useSpatialInteraction({
           return true;
         }
 
-        const objects = sceneObjectsRef.current;
+        // Locked objects cannot be transformed.
+        const objects = sceneObjectsRef.current.filter((o) => !o.locked);
 
         // IMPROVEMENT: transform the object the hands are actually holding.
         // The old code always used the previously selected object, so
