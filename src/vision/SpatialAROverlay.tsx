@@ -92,6 +92,7 @@ interface ObjectVisual {
 
     modelRoot?: THREE.Object3D;
     outline?: THREE.BoxHelper;
+    lockedState?: boolean;
 }
 
 
@@ -356,6 +357,70 @@ function cloneModelScene(
     });
 
     return clone;
+}
+
+type SavedModelMaterialAppearance = {
+    color: THREE.Color | null;
+    emissive: THREE.Color | null;
+    emissiveIntensity: number | null;
+};
+
+const SAVED_MODEL_APPEARANCE_KEY =
+    "spatialSketchUnlockedAppearance";
+
+function applyModelLockAppearance(
+    modelRoot: THREE.Object3D,
+    locked: boolean
+) {
+    modelRoot.traverse((child) => {
+        if (!(child instanceof THREE.Mesh)) return;
+
+        const materials = Array.isArray(child.material)
+            ? child.material
+            : [child.material];
+
+        materials.forEach((material) => {
+            const color =
+                "color" in material &&
+                material.color instanceof THREE.Color
+                    ? material.color
+                    : null;
+            const standardMaterial =
+                material instanceof THREE.MeshStandardMaterial
+                    ? material
+                    : null;
+            let saved = material.userData[
+                SAVED_MODEL_APPEARANCE_KEY
+            ] as SavedModelMaterialAppearance | undefined;
+
+            if (!saved) {
+                saved = {
+                    color: color?.clone() ?? null,
+                    emissive: standardMaterial?.emissive.clone() ?? null,
+                    emissiveIntensity:
+                        standardMaterial?.emissiveIntensity ?? null,
+                };
+                material.userData[SAVED_MODEL_APPEARANCE_KEY] = saved;
+            }
+
+            if (locked) {
+                color?.set("#ef4444");
+                standardMaterial?.emissive.set("#7f1d1d");
+                if (standardMaterial) {
+                    standardMaterial.emissiveIntensity = 0.5;
+                }
+            } else {
+                if (color && saved.color) {
+                    color.copy(saved.color);
+                }
+                if (standardMaterial && saved.emissive) {
+                    standardMaterial.emissive.copy(saved.emissive);
+                    standardMaterial.emissiveIntensity =
+                        saved.emissiveIntensity ?? 0;
+                }
+            }
+        });
+    });
 }
 
 
@@ -1668,6 +1733,17 @@ export default function SpatialAROverlay({
                     }
                 }
 
+                if (
+                    visual.modelRoot &&
+                    visual.lockedState !== Boolean(object.locked)
+                ) {
+                    applyModelLockAppearance(
+                        visual.modelRoot,
+                        Boolean(object.locked)
+                    );
+                    visual.lockedState = Boolean(object.locked);
+                }
+
                 // Automatically classify the object relative to the tracked person depth.
                 if (object.personLayerMode !== "manual") {
                     const estimate = personDepthRef.current;
@@ -1716,8 +1792,10 @@ export default function SpatialAROverlay({
                 const grabbed =
                     object.id === grabbedObjectIdRef.current;
 
-                const interactionColor = grabbed
-                    ? "#22c55e"
+                const interactionColor = object.locked
+                    ? "#ef4444"
+                    : grabbed
+                        ? "#22c55e"
                     : hovered
                         ? "#a3e635"
                         : selected
@@ -1753,16 +1831,20 @@ export default function SpatialAROverlay({
 
 
                 if (visual.bodyMaterials) {
-                    const emissiveColor = grabbed
-                        ? "#22c55e"
+                    const emissiveColor = object.locked
+                        ? "#7f1d1d"
+                        : grabbed
+                            ? "#22c55e"
                         : hovered
                             ? "#84cc16"
                             : selected
                                 ? "#eab308"
                                 : "#000000";
 
-                    const emissiveIntensity = grabbed
-                        ? 0.42
+                    const emissiveIntensity = object.locked
+                        ? 0.5
+                        : grabbed
+                            ? 0.42
                         : hovered
                             ? 0.25
                             : selected
@@ -1771,11 +1853,9 @@ export default function SpatialAROverlay({
 
                     visual.bodyMaterials.forEach((material) => {
                         if (material instanceof THREE.MeshStandardMaterial) {
-                            // Non-cube primitives follow their configured colour.
-                            // Cube face textures retain their six distinct colours.
-                            if (object.type !== "cube") {
-                                material.color.set(object.color);
-                            }
+                            material.color.set(
+                                object.locked ? "#ef4444" : object.color
+                            );
 
                             material.emissive.set(emissiveColor);
                             material.emissiveIntensity = emissiveIntensity;
@@ -1787,7 +1867,7 @@ export default function SpatialAROverlay({
                     visual.edgeMaterial.color.set(interactionColor);
 
                     visual.edgeMaterial.opacity =
-                        grabbed ? 1 : hovered ? 1 : selected ? 1 : 0.85;
+                        object.locked || grabbed || hovered || selected ? 1 : 0.85;
                 }
 
                 // Highlight all segments when a drawing is selected,
@@ -1799,7 +1879,7 @@ export default function SpatialAROverlay({
                             object.color;
 
                         material.color.set(
-                            selected || hovered || grabbed
+                            object.locked || selected || hovered || grabbed
                                 ? interactionColor
                                 : originalColor
                         );
@@ -1812,7 +1892,7 @@ export default function SpatialAROverlay({
 
                     visual.outline.visible =
                         object.visible &&
-                        (selected || hovered || grabbed);
+                        (object.locked || selected || hovered || grabbed);
 
                     if (visual.outline.visible) {
                         visual.outline.update();

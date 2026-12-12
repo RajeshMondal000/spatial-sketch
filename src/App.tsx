@@ -432,6 +432,33 @@ function App() {
   const [interactionMessage, setInteractionMessage] =
     useState("Pinch near an object to grab and move it.");
 
+  const [lockedObjectNotice, setLockedObjectNotice] =
+    useState<string | null>(null);
+  const lockedNoticeTimerRef = useRef<number | null>(null);
+
+  const notifyLockedObject = useCallback((objectName: string) => {
+    setLockedObjectNotice(
+      `${objectName} is locked. Use UNLOCK to edit it.`
+    );
+
+    if (lockedNoticeTimerRef.current !== null) {
+      window.clearTimeout(lockedNoticeTimerRef.current);
+    }
+
+    lockedNoticeTimerRef.current = window.setTimeout(() => {
+      setLockedObjectNotice(null);
+      lockedNoticeTimerRef.current = null;
+    }, 2300);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (lockedNoticeTimerRef.current !== null) {
+        window.clearTimeout(lockedNoticeTimerRef.current);
+      }
+    };
+  }, []);
+
   // Visible feedback for successful object grabbing.
   const [grabbedObjectInfo, setGrabbedObjectInfo] =
     useState<GrabbedObjectInfo | null>(null);
@@ -691,6 +718,7 @@ function App() {
     twoHandGestureRef,
     twoHandStatusRef,
     recordUndoSnapshot,
+    onLockedObjectAttempt: notifyLockedObject,
     videoRef,
   });
 
@@ -1346,6 +1374,7 @@ function App() {
           groupSelection={groupSelection}
           cameraAspectRatio={cameraAspectRatio}
           status={status} debug={debug} grabbedObjectInfo={grabbedObjectInfo}
+          lockedObjectNotice={lockedObjectNotice}
           hoveredSceneObjects={hoveredSceneObjects} startCamera={startCamera}
           stopCamera={stopCamera} settingsOpen={settingsOpen}
           videoRef={videoRef} landmarkCanvasRef={landmarkCanvasRef} activeSpatialPoint={activeSpatialPoint}

@@ -12,7 +12,12 @@ const DEAD_ZONE = 0.004; // normalized image width
 const MAX_JUMP = 0.08;
 let capturedNow = false;
 export const isSceneControlCaptured = () => capturedNow;
-const CONTROL_IDS: SceneControlId[] = ["sc-lock", "sc-rotate", "sc-reset"];
+const CONTROL_IDS: SceneControlId[] = [
+  "sc-lock",
+  "sc-unlock",
+  "sc-rotate",
+  "sc-reset",
+];
 
 type Hand = NormalizedLandmark[] | null | undefined;
 

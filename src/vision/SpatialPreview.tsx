@@ -76,6 +76,72 @@ interface PreviewSceneObjectVisual {
     dispose: () => void;
     drawingMaterials?: THREE.MeshBasicMaterial[];
     drawingGeometryKey?: string;
+    primitiveMaterials?: THREE.Material[];
+    lockedState?: boolean;
+}
+
+type SavedPreviewMaterialAppearance = {
+    color: THREE.Color | null;
+    emissive: THREE.Color | null;
+    emissiveIntensity: number | null;
+};
+
+const SAVED_PREVIEW_APPEARANCE_KEY =
+    "spatialSketchUnlockedAppearance";
+
+function applyPreviewModelLockAppearance(
+    modelRoot: THREE.Object3D,
+    locked: boolean
+) {
+    modelRoot.traverse((child) => {
+        if (!(child instanceof THREE.Mesh)) return;
+
+        const materials = Array.isArray(child.material)
+            ? child.material
+            : [child.material];
+
+        materials.forEach((material) => {
+            const color =
+                "color" in material &&
+                material.color instanceof THREE.Color
+                    ? material.color
+                    : null;
+            const standardMaterial =
+                material instanceof THREE.MeshStandardMaterial
+                    ? material
+                    : null;
+            let saved = material.userData[
+                SAVED_PREVIEW_APPEARANCE_KEY
+            ] as SavedPreviewMaterialAppearance | undefined;
+
+            if (!saved) {
+                saved = {
+                    color: color?.clone() ?? null,
+                    emissive: standardMaterial?.emissive.clone() ?? null,
+                    emissiveIntensity:
+                        standardMaterial?.emissiveIntensity ?? null,
+                };
+                material.userData[SAVED_PREVIEW_APPEARANCE_KEY] = saved;
+            }
+
+            if (locked) {
+                color?.set("#ef4444");
+                standardMaterial?.emissive.set("#7f1d1d");
+                if (standardMaterial) {
+                    standardMaterial.emissiveIntensity = 0.5;
+                }
+            } else {
+                if (color && saved.color) {
+                    color.copy(saved.color);
+                }
+                if (standardMaterial && saved.emissive) {
+                    standardMaterial.emissive.copy(saved.emissive);
+                    standardMaterial.emissiveIntensity =
+                        saved.emissiveIntensity ?? 0;
+                }
+            }
+        });
+    });
 }
 
 
@@ -134,6 +200,7 @@ function createPreviewObjectVisual(
     const ownedGeometries: THREE.BufferGeometry[] = [];
     const ownedMaterials: THREE.Material[] = [];
     const drawingMaterials: THREE.MeshBasicMaterial[] = [];
+    let primitiveMaterials: THREE.Material[] | undefined;
 
 
     if (
@@ -252,6 +319,7 @@ function createPreviewObjectVisual(
 
         ownedGeometries.push(edgesGeometry);
         ownedMaterials.push(edgesMaterial);
+        primitiveMaterials = [bodyMaterial, edgesMaterial];
 
         root.add(edges);
     }
@@ -276,6 +344,7 @@ function createPreviewObjectVisual(
             object.type === "drawing"
                 ? getDrawingGeometryKey(object)
                 : undefined,
+        primitiveMaterials,
 
         dispose: () => {
             ownedGeometries.forEach(geometry =>
@@ -345,6 +414,17 @@ function syncPreviewSceneObjects(
             scene.add(visual.outline);
         }
 
+        if (
+            object.type === "model" &&
+            visual.lockedState !== Boolean(object.locked)
+        ) {
+            applyPreviewModelLockAppearance(
+                visual.root,
+                Boolean(object.locked)
+            );
+        }
+        visual.lockedState = Boolean(object.locked);
+
         const sceneYaw = getEffectiveSceneYaw();
         const placed = sceneToCamera(object.position, sceneYaw);
         visual.root.position.set(placed.x, placed.y, placed.z);
@@ -388,8 +468,10 @@ function syncPreviewSceneObjects(
         const isHovered =
             hoveredObjectIds.includes(object.id);
 
-        const interactionColor = isGrabbed
-            ? "#22c55e"
+        const interactionColor = object.locked
+            ? "#ef4444"
+            : isGrabbed
+                ? "#22c55e"
             : isHovered
                 ? "#a3e635"
                 : isSelected
@@ -403,12 +485,22 @@ function syncPreviewSceneObjects(
                     object.color;
 
                 material.color.set(
-                    isSelected || isHovered || isGrabbed
+                    object.locked || isSelected || isHovered || isGrabbed
                         ? interactionColor
                         : originalColor
                 );
             });
         }
+        visual.primitiveMaterials?.forEach((material) => {
+            if (
+                material instanceof THREE.MeshStandardMaterial ||
+                material instanceof THREE.LineBasicMaterial
+            ) {
+                material.color.set(
+                    object.locked ? "#ef4444" : object.color
+                );
+            }
+        });
         visual.outline.visible =
             object.visible &&
             (isSelected || isHovered || isGrabbed || Boolean(object.locked));

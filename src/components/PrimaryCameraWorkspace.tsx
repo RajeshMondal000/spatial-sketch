@@ -40,6 +40,7 @@ type PrimaryCameraWorkspaceProps = {
   calibratedFocalLengthPx: number | null;
   stereoCalibration: StereoCalibration | null;
   sceneObjects: SpatialSceneObject[];
+  lockedObjectNotice: string | null;
   drawingRuntimeRef: import("react").MutableRefObject<SpatialDrawingRuntime>;
   drawingMode: boolean;
   groupMode: boolean;
@@ -62,7 +63,7 @@ type PrimaryCameraWorkspaceProps = {
   handSkeletonsRef: import("react").MutableRefObject<Array<SpatialPoint[] | null>>;
 };
 
-export function PrimaryCameraWorkspace({ cameraImageWidth, cameraAspectRatio, status, grabbedObjectInfo, hoveredSceneObjects, startCamera, settingsOpen, videoRef, depthFrameRef, personDepthRef, landmarkCanvasRef, activeSpatialPoint, calibratedFocalLengthPx, stereoCalibration, sceneObjects, selectedSceneObject, hoveredObjectIds, experimentalFeatures, monocularCalibration, primaryActiveDeviceId, drawingRuntimeRef, guidedSnap,
+export function PrimaryCameraWorkspace({ cameraImageWidth, cameraAspectRatio, status, grabbedObjectInfo, lockedObjectNotice, hoveredSceneObjects, startCamera, settingsOpen, videoRef, depthFrameRef, personDepthRef, landmarkCanvasRef, activeSpatialPoint, calibratedFocalLengthPx, stereoCalibration, sceneObjects, selectedSceneObject, hoveredObjectIds, experimentalFeatures, monocularCalibration, primaryActiveDeviceId, drawingRuntimeRef, guidedSnap,
   drawingTool,
   drawingPaletteOpen,
   drawingActive,
@@ -347,6 +348,8 @@ export function PrimaryCameraWorkspace({ cameraImageWidth, cameraAspectRatio, st
           isDrawing={drawingActive}
           pointer={drawingPointer}
           handRings={handRings}
+          hasLockedObjects={sceneObjects.some((object) => object.locked)}
+          lockedObjectNotice={lockedObjectNotice}
         />
 
         {status !== "running" && (

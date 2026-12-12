@@ -145,6 +145,7 @@ type GestureOptions = {
   objectGestureRef: MutableRefObject<[ObjectGestureState, ObjectGestureState]>;
   sceneObjectsRef: MutableRefObject<SpatialSceneObject[]>;
   recordUndoSnapshot: () => void;
+  onLockedObjectAttempt: (objectName: string) => void;
   selectedSceneObjectIdRef: MutableRefObject<string | null>;
   setGrabFeedback: (next: GrabbedObjectInfo | null) => void;
   setInteractionMessage: Dispatch<SetStateAction<string>>;
@@ -168,6 +169,7 @@ export function useSpatialInteraction({
   horizontalFovDeg,
   objectGestureRef,
   sceneObjectsRef,
+  onLockedObjectAttempt,
   selectedSceneObjectIdRef,
   setGrabFeedback,
   setInteractionMessage,
@@ -499,6 +501,25 @@ export function useSpatialInteraction({
         cameraIntrinsics: activeIntrinsics,
       });
 
+      const lockedHit = !lockMode
+        ? findSpatialObjectAtImagePoint({
+          objects: sceneObjectsRef.current.filter(
+            (object) =>
+              object.locked &&
+              object.visible &&
+              isWithinDepthReach(object, point)
+          ),
+          normalizedX: indexTip.x,
+          normalizedY: indexTip.y,
+          imageWidth: width,
+          imageHeight: height,
+          focalLengthPx: focalLengthPxRef.current,
+          horizontalFovDeg,
+          cameraMatrix: matrix ?? null,
+          cameraIntrinsics: activeIntrinsics,
+        })
+        : null;
+
       // IMPROVEMENT: grab-target memory (see lastHitRef).
       if (hit && !gesture.pinching) {
         lastHitRef.current[handIndex] = {
@@ -550,6 +571,13 @@ export function useSpatialInteraction({
         gesture.pinching = true;
       }
 
+      if (pinchStarted && !lockMode && lockedHit) {
+        onLockedObjectAttempt(lockedHit.object.name);
+        setInteractionMessage(
+          `${lockedHit.object.name} is locked. Use UNLOCK to edit it.`
+        );
+      }
+
       // Keep trying to acquire an object while the pinch is
       // held. This prevents a missed first frame from blocking
       // the entire grab attempt.
@@ -570,7 +598,13 @@ export function useSpatialInteraction({
           return;
         }
 
-        if (nearestObject.locked) return;
+        if (nearestObject.locked) {
+          onLockedObjectAttempt(nearestObject.name);
+          setInteractionMessage(
+            `${nearestObject.name} is locked. Use UNLOCK to edit it.`
+          );
+          return;
+        }
         recordUndoSnapshot();
 
         gesture.grabbedObjectId = nearestObject.id;
@@ -597,7 +631,7 @@ export function useSpatialInteraction({
           objectName: nearestObject.name,
           mode: "one-hand",
         });
-      } else if (pinchStarted && !grabTarget) {
+      } else if (pinchStarted && !grabTarget && !lockedHit) {
         setInteractionMessage(
           point
             ? "Nothing in reach. Line up with an object, then move your hand nearer or farther to match its depth."
@@ -648,10 +682,19 @@ export function useSpatialInteraction({
 
         // Locked objects never move, and a momentary loss of the hand's
         // depth point must not re-project the offset (that caused jumps).
-        if (
-          currentObject.locked ||
-          (gestureDepthModeRef.current === "tracked" && !point)
-        ) {
+        if (currentObject.locked) {
+          onLockedObjectAttempt(currentObject.name);
+          setInteractionMessage(
+            `${currentObject.name} is locked. Use UNLOCK to edit it.`
+          );
+          gesture.grabbedObjectId = null;
+          gesture.offset = null;
+          lastHitRef.current[handIndex] = null;
+          setGrabFeedback(null);
+          return;
+        }
+
+        if (gestureDepthModeRef.current === "tracked" && !point) {
           return;
         }
 
@@ -739,6 +782,7 @@ export function useSpatialInteraction({
       stereoCalibrationRef,
       videoRef,
       recordUndoSnapshot,
+      onLockedObjectAttempt,
     ]
   );
 
@@ -758,6 +802,25 @@ export function useSpatialInteraction({
           twoHandStatusRef.current = message;
           setTwoHandStatus(message);
         }
+      };
+
+      const stopLockedTwoHand = (
+        selectedObject: SpatialSceneObject
+      ) => {
+        const message =
+          `${selectedObject.name} is locked. Use UNLOCK to edit it.`;
+
+        onLockedObjectAttempt(selectedObject.name);
+        gesture.active = false;
+        setTwoHandActive(false);
+        gesture.targetObjectId = null;
+        gesture.positionOffset = null;
+        gesture.suppressSingleUntilOpen = true;
+        setGrabFeedback(null);
+        setInteractionMessage(message);
+        reportStatus(message);
+
+        return true;
       };
 
       const resetOneHandGesture = () => {
@@ -928,6 +991,10 @@ export function useSpatialInteraction({
             (object) => object.id === gesture.targetObjectId
           );
 
+          if (selectedObject?.locked) {
+            return stopLockedTwoHand(selectedObject);
+          }
+
           const remainingHand = (firstHand?.length ?? 0) >= 21
             ? firstHand
             : (secondHand?.length ?? 0) >= 21
@@ -1075,6 +1142,10 @@ export function useSpatialInteraction({
         );
 
         if (selectedObject) {
+          if (selectedObject.locked) {
+            return stopLockedTwoHand(selectedObject);
+          }
+
           // Continue with whichever hand is still pinching.
           if (first.pinchRatio < TWO_HAND_CONTINUE_PINCH_RATIO) {
             continueWithOneHand(
@@ -1177,8 +1248,10 @@ export function useSpatialInteraction({
           return true;
         }
 
-        // Locked objects cannot be transformed.
-        const objects = sceneObjectsRef.current.filter((o) => !o.locked);
+        const visibleObjects = sceneObjectsRef.current.filter(
+          (object) => object.visible
+        );
+        const objects = visibleObjects.filter((object) => !object.locked);
 
         // IMPROVEMENT: transform the object the hands are actually holding.
         // The old code always used the previously selected object, so
@@ -1195,10 +1268,11 @@ export function useSpatialInteraction({
         ];
 
         let heldObject: SpatialSceneObject | null = null;
+        let lockedTarget: SpatialSceneObject | null = null;
 
         for (const probe of targetProbePoints) {
           const probeHit = findSpatialObjectAtImagePoint({
-            objects,
+            objects: visibleObjects,
             normalizedX: probe.x,
             normalizedY: probe.y,
             imageWidth: width,
@@ -1211,9 +1285,24 @@ export function useSpatialInteraction({
           });
 
           if (probeHit) {
-            heldObject = probeHit.object;
+            if (probeHit.object.locked) {
+              lockedTarget = probeHit.object;
+            } else {
+              heldObject = probeHit.object;
+            }
             break;
           }
+        }
+
+        if (lockedTarget) {
+          const message =
+            `${lockedTarget.name} is locked. Use UNLOCK to edit it.`;
+
+          onLockedObjectAttempt(lockedTarget.name);
+          setInteractionMessage(message);
+          reportStatus(message);
+
+          return true;
         }
 
         const selected =
@@ -1372,6 +1461,10 @@ export function useSpatialInteraction({
         reportStatus("Selected object no longer exists.");
 
         return true;
+      }
+
+      if (selectedObject.locked) {
+        return stopLockedTwoHand(selectedObject);
       }
 
       // SCALE:
@@ -1730,6 +1823,7 @@ export function useSpatialInteraction({
       twoHandGestureRef,
       twoHandStatusRef,
       videoRef,
+      onLockedObjectAttempt,
     ]
   );
 

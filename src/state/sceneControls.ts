@@ -44,16 +44,30 @@ export function isSceneRotated() {
   return Math.min(n, 360 - n) > 2;
 }
 
-export type SceneControlId = "sc-lock" | "sc-rotate" | "sc-reset";
+export type SceneControlId =
+  | "sc-lock"
+  | "sc-rotate"
+  | "sc-reset"
+  | "sc-unlock";
 
 export function activateSceneControl(id: SceneControlId) {
   if (id === "sc-lock") {
-    setSceneControls({ lockMode: !state.lockMode, rotateMode: false });
+    setSceneControls({
+      lockMode: !state.lockMode,
+      rotateMode: false,
+    });
   } else if (id === "sc-rotate") {
-    setSceneControls({ rotateMode: !state.rotateMode, lockMode: false });
+    setSceneControls({
+      rotateMode: !state.rotateMode,
+      lockMode: false,
+    });
+  } else if (id === "sc-unlock") {
+    unlockAllHandler?.();
+    setSceneControls({ lockMode: false });
   } else {
-    // Return to the nearest front view without spinning the long way.
-    setSceneControls({ yaw: Math.round(state.yaw / 360) * 360 });
+    setSceneControls({
+      yaw: Math.round(state.yaw / 360) * 360,
+    });
   }
 }
 
@@ -61,5 +75,13 @@ export function activateSceneControl(id: SceneControlId) {
 let lockPicker: ((id: string) => void) | null = null;
 export const registerLockPicker = (fn: ((id: string) => void) | null) => {
   lockPicker = fn;
+};
+
+let unlockAllHandler: (() => void) | null = null;
+
+export const registerUnlockAll = (
+  handler: (() => void) | null
+) => {
+  unlockAllHandler = handler;
 };
 export const pickForLock = (id: string) => lockPicker?.(id);

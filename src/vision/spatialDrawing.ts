@@ -53,52 +53,52 @@ export const DRAWING_UI_LAYOUT = {
     viewBoxWidth: 1000,
     viewBoxHeight: 562.5,
 
-    // One permanent mode button.
+    // Primary controls use a consistent square target size.
     modeToggle: {
-        x: 866,
-        y: 24,
-        width: 110,
-        height: 68,
+        x: 908,
+        y: 20,
+        width: 76,
+        height: 76,
     },
 
     // Visible only when Drawing Mode is active.
     toolsToggle: {
-        x: 866,
-        y: 108,
-        width: 110,
-        height: 68,
+        x: 908,
+        y: 104,
+        width: 76,
+        height: 76,
     },
 
     // Optional Guided Snap toggle, visible in Drawing Mode.
     guidedToggle: {
-        x: 866,
-        y: 190,
-        width: 110,
-        height: 52,
+        x: 908,
+        y: 188,
+        width: 76,
+        height: 76,
     },
 
     // Gesture grouping, available in both modes.
-    groupToggle: { x: 866, y: 252, width: 110, height: 60 },
-    mergeButton: { x: 866, y: 320, width: 110, height: 52 },
-    ungroupButton: { x: 866, y: 380, width: 110, height: 52 },
+    groupToggle: { x: 908, y: 272, width: 76, height: 76 },
+    mergeButton: { x: 908, y: 356, width: 76, height: 76 },
+    ungroupButton: { x: 908, y: 440, width: 76, height: 76 },
 
     // Scene history, Drawing Mode only, below the grouping panel.
-    undoButton: { x: 866, y: 442, width: 53, height: 52 },
-    redoButton: { x: 923, y: 442, width: 53, height: 52 },
+    undoButton: { x: 16, y: 470, width: 76, height: 76 },
+    redoButton: { x: 100, y: 470, width: 76, height: 76 },
 
-    // Scene controls: second column left of the main buttons.
-    // Lock sits under the drawing-mode column; Rotate / Front view in the left corner.
-    lockButton: { x: 866, y: 502, width: 110, height: 48 },
-    lockButtonIdle: { x: 866, y: 108, width: 110, height: 48 },
-    rotateButton: { x: 24, y: 24, width: 110, height: 52 },
-    resetButton: { x: 24, y: 86, width: 110, height: 52 },
+    // Scene controls occupy a matching column on the left.
+    lockButton: { x: 16, y: 20, width: 76, height: 76 },
+    unlockButton: { x: 16, y: 104, width: 76, height: 76 },
+    lockButtonIdle: { x: 16, y: 20, width: 76, height: 76 },
+    rotateButton: { x: 16, y: 188, width: 76, height: 76 },
+    resetButton: { x: 16, y: 272, width: 76, height: 76 },
 
     // Tool palette expands towards the left.
     menu: {
-        x: 490,
-        y: 90,
-        cellWidth: 84,
-        cellHeight: 80,
+        x: 475,
+        y: 60,
+        cellWidth: 76,
+        cellHeight: 76,
         gapX: 8,
         gapY: 8,
         columns: 4,
@@ -118,7 +118,7 @@ export function getDrawingToolBounds(
     const isMesh = index >= DRAWING_TOOLS.length;
     const slot = isMesh ? index - DRAWING_TOOLS.length : index;
     const sectionOffset = isMesh
-        ? Math.ceil(DRAWING_TOOLS.length / menu.columns) * (menu.cellHeight + menu.gapY) + 24
+        ? Math.ceil(DRAWING_TOOLS.length / menu.columns) * (menu.cellHeight + menu.gapY) + 20
         : 0;
 
     const column = slot % menu.columns;

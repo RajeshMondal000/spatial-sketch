@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useRef, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 import type { SpatialSceneObject } from "../vision/spatialScene";
-import { getSceneControls, registerLockPicker, setSceneControls } from "../state/sceneControls";
+import {
+  getSceneControls,
+  registerLockPicker,
+  registerUnlockAll,
+  setSceneControls,
+} from "../state/sceneControls";
 
 type Options = {
   sceneObjectsRef: MutableRefObject<SpatialSceneObject[]>;
@@ -36,10 +41,40 @@ export function useObjectLock({
     [sceneObjectsRef, setSceneObjects, setInteractionMessage, recordUndoSnapshot]
   );
 
+  const unlockAll = useCallback(() => {
+    const lockedObjects = sceneObjectsRef.current.filter(
+      (object) => object.locked
+    );
+
+    if (lockedObjects.length === 0) return;
+
+    recordUndoSnapshot?.();
+
+    const next = sceneObjectsRef.current.map((object) => ({
+      ...object,
+      locked: false,
+    }));
+
+    sceneObjectsRef.current = next;
+    setSceneObjects(next);
+    setSceneControls({ lockMode: false });
+    setInteractionMessage(`${lockedObjects.length} object(s) unlocked.`);
+  }, [
+    sceneObjectsRef,
+    setSceneObjects,
+    setInteractionMessage,
+    recordUndoSnapshot,
+  ]);
+
   useEffect(() => {
     registerLockPicker(toggleLock);
     return () => registerLockPicker(null);
   }, [toggleLock]);
+
+  useEffect(() => {
+    registerUnlockAll(unlockAll);
+    return () => registerUnlockAll(null);
+  }, [unlockAll]);
 
   // Clicking an object in the scene list while lock mode is on also picks it.
   const previousSelection = useRef(selectedSceneObjectId);

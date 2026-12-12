@@ -21,6 +21,8 @@ interface DrawingControlsOverlayProps {
     isDrawing: boolean;
     pointer: DrawingPointer;
     handRings: HandRing[];
+    hasLockedObjects: boolean;
+    lockedObjectNotice: string | null;
 }
 
 export default function DrawingControlsOverlay({
@@ -34,20 +36,21 @@ export default function DrawingControlsOverlay({
     isDrawing,
     pointer,
     handRings,
+    hasLockedObjects,
+    lockedObjectNotice,
 }: DrawingControlsOverlayProps) {
     const sc = useSceneControls();
     if (!cameraActive) return null;
     const glow = (on: boolean) => (on ? { filter: "drop-shadow(0 0 7px #22c55e) drop-shadow(0 0 14px #22c55e88)" } : undefined);
     const sceneButtons: { id: SceneControlId; rect: { x: number; y: number; width: number; height: number }; title: string; note: string; on: boolean }[] = [
-        { id: "sc-lock", rect: drawingMode ? DRAWING_UI_LAYOUT.lockButton : DRAWING_UI_LAYOUT.lockButtonIdle, title: "LOCK", note: sc.lockMode ? "ON · PICK OBJECT" : "PINCH TO ENABLE", on: sc.lockMode },
-        { id: "sc-rotate", rect: DRAWING_UI_LAYOUT.rotateButton, title: "ROTATE", note: sc.rotateMode ? "ON · PINCH & DRAG" : "SCENE ROTATION", on: sc.rotateMode },
-        ...(isSceneRotated() ? [{ id: "sc-reset" as SceneControlId, rect: DRAWING_UI_LAYOUT.resetButton, title: "FRONT VIEW", note: "PINCH TO RESET", on: false }] : []),
+        { id: "sc-lock", rect: drawingMode ? DRAWING_UI_LAYOUT.lockButton : DRAWING_UI_LAYOUT.lockButtonIdle, title: "LOCK", note: sc.lockMode ? "ON · PICK OBJECT" : "PICK OBJECT", on: sc.lockMode },
+        ...(hasLockedObjects ? [{ id: "sc-unlock" as const, rect: DRAWING_UI_LAYOUT.unlockButton, title: "UNLOCK", note: "ALL LOCKED", on: false }] : []),
+        { id: "sc-rotate", rect: DRAWING_UI_LAYOUT.rotateButton, title: "ROTATE", note: sc.rotateMode ? "ON" : "SCENE ROTATION", on: sc.rotateMode },
+        ...(isSceneRotated() ? [{ id: "sc-reset" as SceneControlId, rect: DRAWING_UI_LAYOUT.resetButton, title: "FRONT", note: "VIEW", on: false }] : []),
     ];
 
     const ungrouping = groupMode && Boolean(pointer?.ungroup);
-    const banner = isDrawing
-        ? { color: "#7f1d1d", text: `● ${selectedTool === "eraser" ? "ERASING" : "DRAWING"}` }
-        : pointer?.notice
+    const banner = pointer?.notice
             ? { color: "#1e3a8a", text: pointer.notice }
             : ungrouping
                 ? { color: "#9a3412", text: "UNGROUP MODE ON · pinch a group to split it" }
@@ -80,7 +83,7 @@ export default function DrawingControlsOverlay({
                 y={mode.y}
                 width={mode.width}
                 height={mode.height}
-                rx={11}
+                rx={8}
                 fill={drawingMode ? "#123d32" : "#0b1220"}
                 fillOpacity={0.4}
                 style={glow(drawingMode)}
@@ -95,7 +98,7 @@ export default function DrawingControlsOverlay({
                     y={mode.y - 3}
                     width={mode.width + 6}
                     height={mode.height + 6}
-                    rx={14}
+                    rx={11}
                     fill="none"
                     stroke="#22c55e"
                     strokeOpacity={0.35}
@@ -105,10 +108,10 @@ export default function DrawingControlsOverlay({
 
             <text
                 x={mode.x + mode.width / 2}
-                y={mode.y + 21}
+                y={mode.y + 23}
                 textAnchor="middle"
                 fill="#94a3b8"
-                fontSize={10}
+                fontSize={9}
                 fontWeight="800"
             >
                 MODE
@@ -116,10 +119,10 @@ export default function DrawingControlsOverlay({
 
             <text
                 x={mode.x + mode.width / 2}
-                y={mode.y + 41}
+                y={mode.y + 43}
                 textAnchor="middle"
                 fill={drawingMode ? "#bbf7d0" : "#bae6fd"}
-                fontSize={12}
+                fontSize={11}
                 fontWeight="900"
             >
                 {drawingMode ? "DRAWING" : "OBJECT"}
@@ -127,10 +130,10 @@ export default function DrawingControlsOverlay({
 
             <text
                 x={mode.x + mode.width / 2}
-                y={mode.y + 56}
+                y={mode.y + 59}
                 textAnchor="middle"
                 fill={drawingMode ? "#86efac" : "#94a3b8"}
-                fontSize={8}
+                fontSize={7}
             >
                 {drawingMode ? "PINCH TO EXIT" : "PINCH TO DRAW"}
             </text>
@@ -144,7 +147,7 @@ export default function DrawingControlsOverlay({
                         y={tools.y}
                         width={tools.width}
                         height={tools.height}
-                        rx={10}
+                        rx={8}
                         fill="#0b1220"
                         fillOpacity={0.4}
                         style={glow(paletteOpen)}
@@ -157,7 +160,7 @@ export default function DrawingControlsOverlay({
                         y={tools.y + 27}
                         textAnchor="middle"
                         fill="#bae6fd"
-                        fontSize={16}
+                        fontSize={13}
                         fontWeight="900"
                     >
                         TOOLS
@@ -168,7 +171,7 @@ export default function DrawingControlsOverlay({
                         y={tools.y + 48}
                         textAnchor="middle"
                         fill="#94a3b8"
-                        fontSize={9}
+                        fontSize={8}
                     >
                         {paletteOpen
                             ? "SELECT A TOOL"
@@ -187,7 +190,7 @@ export default function DrawingControlsOverlay({
                         y={guided.y}
                         width={guided.width}
                         height={guided.height}
-                        rx={9}
+                        rx={8}
                         fill={guidedSnap ? "#123d32" : "#0b1220"}
                         fillOpacity={0.4}
                         style={glow(guidedSnap)}
@@ -200,7 +203,7 @@ export default function DrawingControlsOverlay({
                         y={guided.y + 21}
                         textAnchor="middle"
                         fill={guidedSnap ? "#bbf7d0" : "#bae6fd"}
-                        fontSize={11}
+                        fontSize={9}
                         fontWeight="900"
                     >
                         GUIDED SNAP
@@ -211,7 +214,7 @@ export default function DrawingControlsOverlay({
                         y={guided.y + 37}
                         textAnchor="middle"
                         fill={guidedSnap ? "#86efac" : "#94a3b8"}
-                        fontSize={9}
+                        fontSize={8}
                     >
                         {guidedSnap ? "ON · 4.5 CM" : "OFF · FREEHAND"}
                     </text>
@@ -242,17 +245,17 @@ export default function DrawingControlsOverlay({
                 ] : []),
             ].map(({ rect, title, note, on }) => (
                 <g key={rect.y} textAnchor="middle">
-                    <rect {...rect} rx={9} fillOpacity={0.4}
+                    <rect {...rect} rx={8} fillOpacity={0.4}
                         style={glow(on)}
                         fill={on ? "#123d32" : "#0b1220"}
                         stroke={on ? "#22c55e" : "#47708f"}
                         strokeWidth={on ? 2.5 : 1.5} />
-                    <text x={rect.x + rect.width / 2} y={rect.y + 23}
-                        fill={on ? "#bbf7d0" : "#bae6fd"} fontSize={13} fontWeight="900">
+                    <text x={rect.x + rect.width / 2} y={rect.y + 31}
+                        fill={on ? "#bbf7d0" : "#bae6fd"} fontSize={11} fontWeight="900">
                         {title}
                     </text>
-                    <text x={rect.x + rect.width / 2} y={rect.y + 42}
-                        fill="#94a3b8" fontSize={9}>
+                    <text x={rect.x + rect.width / 2} y={rect.y + 49}
+                        fill="#94a3b8" fontSize={7}>
                         {note}
                     </text>
                 </g>
@@ -264,21 +267,21 @@ export default function DrawingControlsOverlay({
                 { rect: DRAWING_UI_LAYOUT.redoButton, icon: "↷", label: "REDO" },
             ].map(({ rect, icon, label }) => (
                 <g key={label} textAnchor="middle">
-                    <rect {...rect} rx={9} fillOpacity={0.4}
+                    <rect {...rect} rx={8} fillOpacity={0.4}
                         fill="#0b1220" stroke="#47708f" strokeWidth={1.5} />
-                    <text x={rect.x + rect.width / 2} y={rect.y + 26}
+                    <text x={rect.x + rect.width / 2} y={rect.y + 38}
                         fill="#bae6fd" fontSize={20} fontWeight="900">{icon}</text>
-                    <text x={rect.x + rect.width / 2} y={rect.y + 43}
-                        fill="#94a3b8" fontSize={9}>{label}</text>
+                    <text x={rect.x + rect.width / 2} y={rect.y + 57}
+                        fill="#94a3b8" fontSize={8}>{label}</text>
                 </g>
             ))}
 
             {sceneButtons.map(({ id, rect, title, note, on }) => (
                 <g key={id} textAnchor="middle" style={{ pointerEvents: "auto", cursor: "pointer" }} onClick={() => activateSceneControl(id)}>
-                    <rect id={id} {...rect} rx={9} fill={on ? "#123d32" : "#0b1220"} fillOpacity={0.4}
+                    <rect id={id} {...rect} rx={8} fill={on ? "#123d32" : "#0b1220"} fillOpacity={0.4}
                         stroke={on ? "#22c55e" : "#47708f"} strokeWidth={on ? 2.5 : 1.5} style={glow(on)} />
-                    <text x={rect.x + rect.width / 2} y={rect.y + 23} fill={on ? "#bbf7d0" : "#bae6fd"} fontSize={13} fontWeight="900">{title}</text>
-                    <text x={rect.x + rect.width / 2} y={rect.y + 40} fill="#94a3b8" fontSize={8}>{note}</text>
+                    <text x={rect.x + rect.width / 2} y={rect.y + 31} fill={on ? "#bbf7d0" : "#bae6fd"} fontSize={10} fontWeight="900">{title}</text>
+                    <text x={rect.x + rect.width / 2} y={rect.y + 49} fill="#94a3b8" fontSize={7}>{note}</text>
                 </g>
             ))}
 
@@ -289,6 +292,44 @@ export default function DrawingControlsOverlay({
                         fill={banner.color} fillOpacity={0.94} />
                     <text x={500} y={39} fill="#fff" fontSize={15} fontWeight="900">
                         {banner.text}
+                    </text>
+                </g>
+            )}
+
+            {isDrawing && (
+                <text
+                    x={500}
+                    y={38}
+                    textAnchor="middle"
+                    fill="#4ade80"
+                    fontSize={18}
+                    fontWeight="900"
+                >
+                    {selectedTool === "eraser" ? "ERASING" : "DRAWING"}
+                </text>
+            )}
+
+            {lockedObjectNotice && (
+                <g textAnchor="middle">
+                    <rect
+                        x={270}
+                        y={62}
+                        width={460}
+                        height={36}
+                        rx={9}
+                        fill="#7f1d1d"
+                        fillOpacity={0.96}
+                        stroke="#fb7185"
+                        strokeWidth={1.5}
+                    />
+                    <text
+                        x={500}
+                        y={85}
+                        fill="#fff"
+                        fontSize={13}
+                        fontWeight={900}
+                    >
+                        {lockedObjectNotice}
                     </text>
                 </g>
             )}
@@ -320,7 +361,7 @@ export default function DrawingControlsOverlay({
                                 y={rect.y}
                                 width={rect.width}
                                 height={rect.height}
-                                rx={9}
+                                rx={8}
                                 fill={selected ? "#14532d" : "#0b1220"}
                                 fillOpacity={0.45}
                                 style={glow(selected)}
@@ -333,14 +374,14 @@ export default function DrawingControlsOverlay({
                                 y={rect.y + 35}
                                 textAnchor="middle"
                                 fill="#7dd3fc"
-                                fontSize={24}
+                                fontSize={22}
                             >
                                 {tool.icon}
                             </text>
 
                             <text
                                 x={rect.x + rect.width / 2}
-                                y={rect.y + 63}
+                                y={rect.y + 60}
                                 textAnchor="middle"
                                 fill={selected ? "#bbf7d0" : "#e2e8f0"}
                                 fontSize={12}
