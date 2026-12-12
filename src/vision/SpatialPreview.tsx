@@ -1,5 +1,5 @@
 
-import { getSceneControls } from "../state/sceneControls";
+import { getEffectiveSceneYaw } from "../state/sceneControls";
 import { sceneToCamera } from "./sceneTransform";
 import { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
@@ -344,7 +344,7 @@ function syncPreviewSceneObjects(
             scene.add(visual.outline);
         }
 
-        const sceneYaw = getSceneControls().yaw;
+        const sceneYaw = getEffectiveSceneYaw();
         const placed = sceneToCamera(object.position, sceneYaw);
         visual.root.position.set(placed.x, placed.y, placed.z);
 
@@ -586,7 +586,6 @@ function createPersonReference() {
 
 export default function SpatialPreview({
     point,
-    sourceLabel,
     workspaceDepthCm,
     horizontalFovDeg,
     focalLengthPx,
@@ -1150,258 +1149,31 @@ export default function SpatialPreview({
 
     return (
         <section className="spatial-preview-panel">
-            <div className="spatial-preview-heading">
-                <div>
-                    <span className="eyebrow">
-                        LIVE 3D RECONSTRUCTION · {sourceLabel}
-                    </span>
-                </div>
-
-                <div className="spatial-preview-actions">
-                    <button
-                        type="button"
-                        className="clear-workspace-button"
-                        onClick={clearWorkspace}
-                        title="Clear the accumulated fingertip movement trail"
-                    >
-                        Clear workspace
-                    </button>
-
-                    <span
-                        className={`detection-pill ${grabbedObjectId ? "active" : ""
-                            }`}
-                    >
-                        {grabbedObjectId
-                            ? "OBJECT GRABBED"
-                            : "XYZ VIEW"}
-                    </span>
-                </div>
+            <div className="spatial-stage">
+                <div ref={mountRef} className="spatial-preview-canvas" />
+                <button type="button" className="clear-workspace-button" onClick={clearWorkspace}
+                    title="Clear the fingertip movement trail">
+                    Clear
+                </button>
             </div>
 
-            <div
-                ref={mountRef}
-                className="spatial-preview-canvas"
-            />
+            {renderError && <p className="error-message">{renderError}</p>}
 
-            {renderError && (
-                <p className="error-message">{renderError}</p>
-            )}
-
-            <div className="spatial-preview-help">
-                <span><b className="axis-x">X</b> Horizontal</span>
-                <span><b className="axis-y">Y</b> Vertical</span>
-                <span><b className="axis-z">Z</b> Depth</span>
-            </div>
-
-            <p className="spatial-preview-instructions">
-                Drag to rotate · Scroll to zoom · Right-drag to pan.
-                The yellow sphere marks the camera origin.
-            </p>
-
-            <div className="spatial-coordinate-readout">
-                {/* Live hand coordinates */}
-                <div
-                    style={{
-                        display: "grid",
-                        gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
-                        gap: 9,
-                        marginTop: 12,
-                    }}
-                >
-                    {handPoints.map((hand) => (
-                        <div
-                            key={hand.id}
-                            style={{
-                                padding: 11,
-                                borderRadius: 9,
-                                background: "#151f30",
-                                border: `1px solid ${hand.color}`,
-                                minWidth: 0,
-                            }}
-                        >
-                            <div
-                                style={{
-                                    display: "flex",
-                                    alignItems: "center",
-                                    justifyContent: "space-between",
-                                    gap: 5,
-                                    marginBottom: 9,
-                                }}
-                            >
-                                <strong
-                                    style={{
-                                        fontSize: 11,
-                                        color: hand.color,
-                                    }}
-                                >
-                                    {hand.label}
-                                </strong>
-
-                                <span
-                                    style={{
-                                        width: 8,
-                                        height: 8,
-                                        borderRadius: "50%",
-                                        background: hand.color,
-                                    }}
-                                />
-                            </div>
-
-                            <div
-                                style={{
-                                    display: "grid",
-                                    gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
-                                    gap: 6,
-                                }}
-                            >
-                                {(["x", "y", "z"] as const).map((axis) => (
-                                    <div key={axis}>
-                                        <span
-                                            style={{
-                                                display: "block",
-                                                color: "#8498b2",
-                                                fontSize: 9,
-                                            }}
-                                        >
-                                            {axis.toUpperCase()}
-                                        </span>
-
-                                        <strong
-                                            style={{
-                                                display: "block",
-                                                color: "#e2e8f0",
-                                                fontSize: 11,
-                                                marginTop: 3,
-                                                fontVariantNumeric: "tabular-nums",
-                                            }}
-                                        >
-                                            {hand.point[axis].toFixed(3)}
-                                        </strong>
-                                    </div>
-                                ))}
-                            </div>
-
-                            <small
-                                style={{
-                                    display: "block",
-                                    color: "#8498b2",
-                                    fontSize: 9,
-                                    marginTop: 6,
-                                }}
-                            >
-                                Metres · Camera-relative estimate
-                            </small>
+            <div className="hand-readout">
+                {["Hand 1", "Hand 2"].map((label) => {
+                    const hand = handPoints.find((h) => h.label === label);
+                    return (
+                        <div key={label}>
+                            <strong style={{ color: hand?.color }}>{label}</strong>
+                            {(["x", "y", "z"] as const).map((axis) => (
+                                <span key={axis}>
+                                    <b className={`axis-${axis}`}>{axis.toUpperCase()}</b>
+                                    {hand ? hand.point[axis].toFixed(3) : "--"}
+                                </span>
+                            ))}
                         </div>
-                    ))}
-                </div>
-
-                {/* Scene object coordinates */}
-                <div
-                    style={{
-                        marginTop: 14,
-                        padding: 11,
-                        borderRadius: 9,
-                        background: "#151f30",
-                        border: "1px solid #293a50",
-                    }}
-                >
-                    <div
-                        style={{
-                            display: "flex",
-                            justifyContent: "space-between",
-                            alignItems: "center",
-                            marginBottom: 9,
-                        }}
-                    >
-                        <strong style={{ fontSize: 11 }}>
-                            3D Scene Coordinates
-                        </strong>
-
-                        <span style={{ color: "#8498b2", fontSize: 9 }}>
-                            {sceneObjects.length} objects
-                        </span>
-                    </div>
-
-                    <div
-                        style={{
-                            maxHeight: 130,
-                            overflowY: "auto",
-                            display: "flex",
-                            flexDirection: "column",
-                            gap: 7,
-                        }}
-                    >
-                        {sceneObjects.map((object) => {
-                            const selected = object.id === selectedObjectId;
-                            const grabbed = object.id === grabbedObjectId;
-
-                            return (
-                                <div
-                                    key={object.id}
-                                    style={{
-                                        display: "grid",
-                                        gridTemplateColumns: "minmax(70px, 1fr) repeat(3, minmax(45px, 0.7fr))",
-                                        gap: 6,
-                                        alignItems: "center",
-                                        padding: "7px 5px",
-                                        borderBottom: "1px solid #293a50",
-                                    }}
-                                >
-                                    <span
-                                        style={{
-                                            color: grabbed
-                                                ? "#4ade80"
-                                                : selected
-                                                    ? "#facc15"
-                                                    : "#cbd5e1",
-                                            fontSize: 10,
-                                            fontWeight: 700,
-                                            overflowWrap: "anywhere",
-                                        }}
-                                    >
-                                        {grabbed ? "● " : selected ? "◆ " : ""}
-                                        {object.name}
-                                    </span>
-
-                                    {(["x", "y", "z"] as const).map((axis) => (
-                                        <span
-                                            key={axis}
-                                            style={{
-                                                color: "#a9bdd5",
-                                                fontSize: 9,
-                                                fontVariantNumeric: "tabular-nums",
-                                            }}
-                                        >
-                                            {axis.toUpperCase()}{" "}
-                                            {object.position[axis].toFixed(2)}
-                                        </span>
-                                    ))}
-                                </div>
-                            );
-                        })}
-
-                        {sceneObjects.length === 0 && (
-                            <span style={{ color: "#8498b2", fontSize: 10 }}>
-                                No objects in the scene.
-                            </span>
-                        )}
-                    </div>
-                </div>
-
-                <div>
-                    <span>X</span>
-                    <strong>{point ? `${point.x.toFixed(3)} m` : "--"}</strong>
-                </div>
-
-                <div>
-                    <span>Y</span>
-                    <strong>{point ? `${point.y.toFixed(3)} m` : "--"}</strong>
-                </div>
-
-                <div>
-                    <span>Z</span>
-                    <strong>{point ? `${point.z.toFixed(3)} m` : "--"}</strong>
-                </div>
+                    );
+                })}
             </div>
         </section>
     );

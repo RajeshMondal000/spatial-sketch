@@ -323,7 +323,7 @@ function App() {
   workspaceModeRef.current = workspaceMode;
 
   // Main studio overlays. Camera 2 keeps tracking when its preview is hidden.
-  const [settingsOpen, setSettingsOpen] = useState(true);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [showSecondaryWindow, setShowSecondaryWindow] = useState(false);
   const [showSpatialWindow, setShowSpatialWindow] = useState(false);
 
@@ -458,11 +458,11 @@ function App() {
   // Single-camera depth interaction.
   // Locked is the more stable default for monocular tracking.
   const [gestureDepthMode, setGestureDepthMode] =
-    useState<"locked" | "tracked">("tracked");
+    useState<"locked" | "tracked">("locked");
 
   const gestureDepthModeRef = useRef<
     "locked" | "tracked"
-  >("tracked");
+  >("locked");
 
 
   // Two-hand transformation state.
@@ -829,6 +829,13 @@ function App() {
   const [calibration, setCalibration] =
     useState<DepthCalibration | null>(savedCalibration.calibration);
 
+  useEffect(() => {
+    if (!calibration && gestureDepthMode === "tracked") {
+      gestureDepthModeRef.current = "locked";
+      setGestureDepthMode("locked");
+    }
+  }, [calibration, gestureDepthMode]);
+
   const palmSpanValue = Number(physicalPalmSpanCm);
 
   const calibratedFocalLengthPx =
@@ -1007,6 +1014,23 @@ function App() {
   };
 
 
+  const savePhysicalPalmSpan = (value: string) => {
+    const numericValue = Number(value);
+    if (
+      value.trim() !== "" &&
+      (!Number.isFinite(numericValue) || numericValue < 3 || numericValue > 15)
+    ) {
+      return;
+    }
+
+    setPhysicalPalmSpanCm(value);
+    if (value.trim()) {
+      localStorage.setItem(PALM_SPAN_STORAGE_KEY, value);
+    } else {
+      localStorage.removeItem(PALM_SPAN_STORAGE_KEY);
+    }
+  };
+
   const handleAutomaticCalibrationComplete = (
     completedSamples: DepthSample[],
     palmSpanCm: number
@@ -1051,6 +1075,8 @@ function App() {
 
   const resetCalibration = () => {
     setSamples([]);
+    setGestureDepthMode("locked");
+    gestureDepthModeRef.current = "locked";
     setCalibration(null);
     calibrationRef.current = null;
     filteredDepthRef.current = null;
@@ -1256,128 +1282,39 @@ function App() {
       }}
     >
       {/* Minimal studio bar: camera remains the main workspace. */}
-      <header
-        style={{
-          height: 64,
-          minHeight: 64,
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 12,
-          padding: "0 18px",
-          background: "#0b1220",
-          borderBottom: "1px solid #1d2a3d",
-          zIndex: 120,
-          boxSizing: "border-box",
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", gap: 11, minWidth: 0 }}>
-          <div
-            style={{
-              width: 38,
-              height: 38,
-              display: "grid",
-              placeItems: "center",
-              borderRadius: 10,
-              background: "#12304a",
-              overflow: "hidden",
-              flexShrink: 0,
-            }}
-          >
-            <img
-              src="/logo.webp"
-              alt="SpatialSketch logo"
-              style={{
-                width: "100%",
-                height: "100%",
-                objectFit: "contain", // use "cover" if you want it to fill the square edge-to-edge
-              }}
-            />
-          </div>
-          <div style={{ minWidth: 0 }}>
-            <div style={{ fontSize: 17, fontWeight: 800, lineHeight: 1.2 }}>
-              SpatialSketch
-            </div>
-            <div style={{ color: "#8295ad", fontSize: 11, marginTop: 3 }}>
-              3D interaction studio
-            </div>
-          </div>
+      <header className="topbar">
+        <div className="brand">
+          <img src="/logo.webp" alt="" />
+          <strong>SpatialSketch</strong>
         </div>
-
-        <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, flex: "1 1 auto", justifyContent: "center" }}>
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 8, padding: "6px 10px", borderRadius: 9, background: "#111c2e", border: "1px solid #1d2a3d", whiteSpace: "nowrap" }}>
-            <span className="eyebrow">CAM 01</span>
-            <strong style={{ fontSize: 12 }}>Laptop camera</strong>
-            <span style={{ color: "#8ea2bb", fontSize: 10 }}>{cameraImageWidth} × {Math.round(cameraImageWidth / cameraAspectRatio)}</span>
+        <div className="topbar-actions">
+          <span className="camera-info">
+            Laptop camera <small>{cameraImageWidth} × {Math.round(cameraImageWidth / cameraAspectRatio)}</small>
           </span>
-          <span className={`detection-pill ${status === "running" ? "active" : ""}`}>
-            {status === "running" ? (debug.detected ? "HAND DETECTED" : "TRACKING") : status === "starting" ? "CONNECTING" : status === "error" ? "ERROR" : "OFFLINE"}
-          </span>
-          <button type="button" className="secondary-button" aria-pressed={workspaceMode === "virtual"} title="Switch between the webcam view and a virtual room"
-            onClick={() => setWorkspaceMode(workspaceMode === "virtual" ? "camera" : "virtual")} style={{ padding: "8px 10px", fontSize: 11, whiteSpace: "nowrap" }}>
+          {(["Left", "Right"] as const).map((side, i) => {
+            const on = status === "running" && debug.detected && Boolean(debug.hands[i]);
+            return (
+              <span key={side} role="status" className={`hand-sign${on ? " on" : ""}`}
+                title={`${side} hand ${on ? "tracked" : "not detected"}`} aria-label={`${side} hand ${on ? "tracked" : "not detected"}`}>
+                <i style={{ transform: i === 0 ? "scaleX(-1)" : undefined }}>✋</i>{side[0]}
+              </span>
+            );
+          })}
+          <button type="button" className="secondary-button" aria-pressed={workspaceMode === "virtual"}
+            onClick={() => setWorkspaceMode(workspaceMode === "virtual" ? "camera" : "virtual")}>
             {workspaceMode === "virtual" ? "Camera Mode" : "Virtual Space"}
           </button>
-          <button type="button" className="primary-button" onClick={() => void startCamera()} disabled={status === "starting" || status === "running"} style={{ padding: "8px 10px", fontSize: 11, whiteSpace: "nowrap" }}>
-            {status === "starting" ? "Connecting..." : "Start camera"}
+          <button type="button" className={status === "running" || status === "starting" ? "secondary-button" : "primary-button"}
+            onClick={() => { if (status === "running" || status === "starting") stopCamera(); else void startCamera(); }}>
+            {status === "running" ? "Stop camera" : status === "starting" ? "Cancel" : "Start camera"}
           </button>
-          <button type="button" className="secondary-button" onClick={() => stopCamera()} disabled={status !== "running" && status !== "starting"} style={{ padding: "8px 10px", fontSize: 11, whiteSpace: "nowrap" }}>
-            Stop
+          <button type="button" className="secondary-button" aria-pressed={showSpatialWindow}
+            onClick={() => setShowSpatialWindow((value) => !value)}>
+            {showSpatialWindow ? "Hide 3D" : "Show 3D"}
           </button>
-        </div>
-
-        <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
-          <span
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 7,
-              color: status === "running" ? "#86efac" : "#91a1b6",
-              fontSize: 10,
-              letterSpacing: 0.8,
-              marginRight: 5,
-            }}
-          >
-            <span
-              style={{
-                width: 7,
-                height: 7,
-                borderRadius: "50%",
-                background: status === "running" ? "#22c55e" : "#64748b",
-                boxShadow: status === "running" ? "0 0 10px #22c55e88" : "none",
-              }}
-            />
-            {status === "running" ? "CAMERA ACTIVE" : status === "starting" ? "CONNECTING" : "CAMERA OFFLINE"}
-          </span>
-
           <HelpDialog />
-
-          <button
-            type="button"
-            className="secondary-button"
-            aria-pressed={showSpatialWindow}
-            onClick={() => setShowSpatialWindow((value) => !value)}
-            style={{ padding: "8px 10px", fontSize: 11, whiteSpace: "nowrap" }}
-          >
-            {showSpatialWindow ? "Hide 3D" : "3D workspace"}
-          </button>
-
-          <button
-            type="button"
-            aria-label={settingsOpen ? "Close settings" : "Open settings"}
-            aria-expanded={settingsOpen}
-            onClick={() => setSettingsOpen((value) => !value)}
-            style={{
-              width: 36,
-              height: 36,
-              border: "1px solid #34465e",
-              borderRadius: 9,
-              background: settingsOpen ? "#16415c" : "#172438",
-              color: "#dbeafe",
-              cursor: "pointer",
-              fontSize: 19,
-              lineHeight: 1,
-            }}
-          >
+          <button type="button" className="secondary-button" aria-label={settingsOpen ? "Close settings" : "Open settings"}
+            aria-expanded={settingsOpen} onClick={() => setSettingsOpen((value) => !value)}>
             ⋯
           </button>
         </div>
@@ -1385,6 +1322,7 @@ function App() {
 
       {/* Main camera workspace fills the entire remaining viewport. */}
       <section
+        className="studio-main"
         style={{
           position: "relative",
           flex: "1 1 auto",
@@ -1432,6 +1370,7 @@ function App() {
           defaultHeight={310}
           placement="top-right"
           className="phone-floating-window"
+          dockOpen={settingsOpen}
         >
           <div style={{ display: "flex", flexDirection: "column", width: "100%", height: "100%", minHeight: 0, padding: 8, gap: 7, boxSizing: "border-box" }}>
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexShrink: 0 }}>
@@ -1527,6 +1466,7 @@ function App() {
           defaultHeight={500}
           placement="bottom-right"
           className="spatial-floating-window"
+          dockOpen={settingsOpen}
         >
           <div style={{ display: "flex", width: "100%", height: "100%", minWidth: 0, minHeight: 0, overflow: "auto" }}>
             <SpatialPreview
@@ -1553,62 +1493,14 @@ function App() {
 
 
         <aside
+          className={`settings-drawer${settingsOpen ? " open" : ""}`}
           aria-hidden={!settingsOpen}
+          inert={!settingsOpen}
           onClick={(event) => event.stopPropagation()}
-
-          style={{
-            position: "absolute",
-            top: 0,
-            right: 0,
-            bottom: 0,
-            width: "30%",
-            minWidth: 360,
-            zIndex: 100,
-            display: "flex",
-            flexDirection: "column",
-            minHeight: 0,
-
-            // Fully transparent drawer.
-            background: "#0b1220",
-            borderLeft: "1px solid #1d2a3d",
-
-            // No opaque shadow over the camera.
-            boxShadow: "none",
-
-            transform: settingsOpen
-              ? "translateX(0)"
-              : "translateX(102%)",
-
-            transition: "transform 220ms ease",
-            pointerEvents: settingsOpen ? "auto" : "none",
-            boxSizing: "border-box",
-          }}
         >
-          <div style={{
-            height: 54,
-            minHeight: 54,
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            padding: "0 16px",
-
-            background: "#0b1220",
-            borderBottom: "1px solid #1d2a3d",
-
-            backdropFilter: "none",
-          }}>
-            <div>
-              <div style={{ fontSize: 13, fontWeight: 800, color: "#f8fafc", textShadow: "0 1px 2px rgba(0, 0, 0, 0.9)" }}>Studio Settings</div>
-              <div style={{ color: "#dbeafe", fontSize: 10, marginTop: 3, textShadow: "0 1px 2px rgba(0, 0, 0, 0.9)" }}>Cameras · Calibration · Tracking</div>
-            </div>
-            <button
-              type="button"
-              className="secondary-button"
-              onClick={() => setSettingsOpen(false)}
-              style={{ padding: "7px 10px" }}
-            >
-              Close
-            </button>
+          <div className="settings-head">
+            <strong>Settings</strong>
+            <button type="button" className="secondary-button" onClick={() => setSettingsOpen(false)}>Close</button>
           </div>
           <div
             className="studio-settings-column"
@@ -1618,7 +1510,7 @@ function App() {
               minHeight: 0,
               overflowY: "auto",
               overflowX: "hidden",
-              padding: 12,
+              padding: "0 10px 10px",
               boxSizing: "border-box",
             }}
           >
@@ -1626,25 +1518,9 @@ function App() {
 
 
 
-            <SceneManagerPanel part="import" sceneObjects={sceneObjects} addSceneObject={addSceneObject} groupDrawingObjects={groupDrawingObjects}
-              modelFileInputRef={modelFileInputRef}
-              handleModelImport={handleModelImport}
-              modelImportBusy={modelImportBusy}
-              modelImportMessage={modelImportMessage}
-              clearSceneObjects={clearSceneObjects}
-              selectedSceneObject={selectedSceneObject}
-              selectedSceneObjectIdRef={selectedSceneObjectIdRef}
-              setSelectedSceneObjectId={setSelectedSceneObjectId}
-              updateSceneObject={updateSceneObject}
-              spatialPoint={spatialPoint} setInteractionMessage={setInteractionMessage}
-              duplicateSceneObject={duplicateSceneObject}
-              deleteSelectedSceneObject={deleteSelectedSceneObject} interactionMessage={interactionMessage}
-              gestureDepthMode={gestureDepthMode}
-              setGestureDepthMode={setGestureDepthMode} objectGestureRef={objectGestureRefs}
-              twoHandActive={twoHandActive} twoHandStatus={twoHandStatus} undoSceneChange={handleUndo}
-              canUndo={canUndoScene}
-              drawingModeActive={drawingModeActive} />
 
+
+            <SettingsGroup title="Diagnostics & Tracking">
               <div className="diagnostics-panel">
               <div className="panel-heading">
                 <div>
@@ -1736,17 +1612,19 @@ function App() {
                 <Metric
                   label="Depth Model"
                   value={
-                    calibration?.scaleAreaPxCm !== undefined
-                      ? "Width + Length"
-                      : "Width Only"
+                    !calibration
+                      ? "Not calibrated"
+                      : calibration.scaleAreaPxCm !== undefined
+                        ? "Width + Length"
+                        : "Width Only"
                   }
                   description="Active monocular depth algorithm"
                 />
 
                 <Metric
                   label="Fingertip Depth"
-                  value={pair((h) => h.filteredDepth === null ? "--" : `${format(h.filteredDepth, 1)} cm`)}
-                  description="Camera-relative palm depth used for projection"
+                  value={pair((h) => h.tipDepthCm === null ? "--" : `${format(h.tipDepthCm, 1)} cm`)}
+                  description="Estimated index-fingertip camera depth"
                 />
               </div>
 
@@ -1787,8 +1665,29 @@ function App() {
                   <span>{calibration ? "Calibrated" : "Pending"}</span>
                 </div>
               </div>
-            </div>
+              </div>
+            </SettingsGroup>
             <SettingsGroup title="Scene Objects & Movement">
+            <SceneManagerPanel part="import" sceneObjects={sceneObjects} addSceneObject={addSceneObject} groupDrawingObjects={groupDrawingObjects}
+              modelFileInputRef={modelFileInputRef}
+              handleModelImport={handleModelImport}
+              modelImportBusy={modelImportBusy}
+              modelImportMessage={modelImportMessage}
+              clearSceneObjects={clearSceneObjects}
+              selectedSceneObject={selectedSceneObject}
+              selectedSceneObjectIdRef={selectedSceneObjectIdRef}
+              setSelectedSceneObjectId={setSelectedSceneObjectId}
+              updateSceneObject={updateSceneObject}
+              spatialPoint={spatialPoint} setInteractionMessage={setInteractionMessage}
+              duplicateSceneObject={duplicateSceneObject}
+              deleteSelectedSceneObject={deleteSelectedSceneObject} interactionMessage={interactionMessage}
+              gestureDepthMode={gestureDepthMode}
+              depthCalibrated={Boolean(calibration)}
+              setGestureDepthMode={setGestureDepthMode} objectGestureRef={objectGestureRefs}
+              twoHandActive={twoHandActive} twoHandStatus={twoHandStatus} undoSceneChange={handleUndo}
+              canUndo={canUndoScene}
+              drawingModeActive={drawingModeActive} />
+
               <SceneManagerPanel part="objects" sceneObjects={sceneObjects} addSceneObject={addSceneObject} groupDrawingObjects={groupDrawingObjects}
               modelFileInputRef={modelFileInputRef}
               handleModelImport={handleModelImport}
@@ -1803,12 +1702,13 @@ function App() {
               duplicateSceneObject={duplicateSceneObject}
               deleteSelectedSceneObject={deleteSelectedSceneObject} interactionMessage={interactionMessage}
               gestureDepthMode={gestureDepthMode}
+              depthCalibrated={Boolean(calibration)}
               setGestureDepthMode={setGestureDepthMode} objectGestureRef={objectGestureRefs}
               twoHandActive={twoHandActive} twoHandStatus={twoHandStatus} undoSceneChange={handleUndo}
               canUndo={canUndoScene}
               drawingModeActive={drawingModeActive} />
             </SettingsGroup>
-            <SettingsGroup title="Palm Distance & Depth Settings">
+            <SettingsGroup title="Camera Projection">
               <section className="calibration-panel">
               <div className="calibration-heading">
                 <div>
@@ -1819,60 +1719,6 @@ function App() {
                     used to convert image coordinates into 3D positions.
                   </p>
                 </div>
-              </div>
-
-
-              <div className="calibration-field">
-                <label htmlFor="physical-palm-span">
-                  Physical palm landmark span (cm)
-                </label>
-
-                <input
-                  id="physical-palm-span"
-                  type="number"
-                  min="3"
-                  max="15"
-                  step="0.1"
-                  value={physicalPalmSpanCm}
-                  onChange={(event) => {
-                    const value = event.target.value;
-                    const numericValue = Number(value);
-
-                    if (
-                      value.trim() !== "" &&
-                      (!Number.isFinite(numericValue) ||
-                        numericValue < 3 ||
-                        numericValue > 15)
-                    ) {
-                      return;
-                    }
-
-                    setPhysicalPalmSpanCm(value);
-
-                    if (value.trim()) {
-                      localStorage.setItem(
-                        PALM_SPAN_STORAGE_KEY,
-                        value
-                      );
-                    } else {
-                      localStorage.removeItem(
-                        PALM_SPAN_STORAGE_KEY
-                      );
-                    }
-                  }}
-                  placeholder="Measure between landmarks 5 and 17"
-                />
-
-                <small>
-                  Measure the distance between the centres of the index
-                  MCP and pinky MCP joints. Do not measure the entire hand.
-                </small>
-
-                <small>
-                  {calibratedFocalLengthPx !== null
-                    ? `Calibrated focal length: ${calibratedFocalLengthPx.toFixed(1)} pixels`
-                    : "Using the approximate FOV setting until physical span is entered."}
-                </small>
               </div>
 
 
@@ -1914,8 +1760,10 @@ function App() {
               cameraActive={status === "running"}
               handDetected={debug.detected}
               recentWidthsRef={recentWidthsRef}
-              initialSamples={samples}
-              initialPalmSpanCm={physicalPalmSpanCm}
+              samples={samples}
+              onSamplesChange={setSamples}
+              palmSpanCm={physicalPalmSpanCm}
+              onPalmSpanChange={savePhysicalPalmSpan}
               onComplete={handleAutomaticCalibrationComplete}
               onReset={resetCalibration}
             />
@@ -2187,21 +2035,7 @@ function App() {
             />
             </SettingsGroup>
             <SettingsGroup title="Experimental Features">
-              <StereoRuntimePanel
-              stereoCalibration={stereoCalibration}
-              stereoCalibrationFileInputRef={stereoCalibrationFileInputRef}
-              handleStereoCalibrationFile={handleStereoCalibrationFile}
-              stereoCalibrationFileName={stereoCalibrationFileName}
-              stereoCalibrationError={stereoCalibrationError}
-              spatialInputMode={spatialInputMode}
-              setSpatialInputMode={setSpatialInputMode}
-              stereoFilterRef={stereoFilterRef}
-              spatialFilterRef={spatialFilterRef}
-              lastStereoPairKeyRef={lastStereoPairKeyRef}
-              setStereoSpatialPoint={setStereoSpatialPoint}
-              stereoSpatialPoint={stereoSpatialPoint}
-              stereoDiagnostics={stereoDiagnostics}
-            />
+
 
             <section
               className="calibration-panel"

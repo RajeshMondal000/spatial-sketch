@@ -1,5 +1,5 @@
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { MutableRefObject } from "react";
 import type { WidthReading } from "../types/app.types";
 import {
@@ -12,8 +12,10 @@ interface Props {
     cameraActive: boolean;
     handDetected: boolean;
     recentWidthsRef: MutableRefObject<WidthReading[]>;
-    initialSamples: DepthSample[];
-    initialPalmSpanCm: string;
+    samples: DepthSample[];
+    onSamplesChange: (samples: DepthSample[]) => void;
+    palmSpanCm: string;
+    onPalmSpanChange: (value: string) => void;
     onComplete: (
         samples: DepthSample[],
         palmSpanCm: number
@@ -45,13 +47,13 @@ export function PalmCalibrationWizard({
     cameraActive,
     handDetected,
     recentWidthsRef,
-    initialSamples,
-    initialPalmSpanCm,
+    samples,
+    onSamplesChange,
+    palmSpanCm,
+    onPalmSpanChange,
     onComplete,
     onReset,
 }: Props) {
-    const [samples, setSamples] = useState(initialSamples);
-    const [palmSpan, setPalmSpan] = useState(initialPalmSpanCm);
     const [distances, setDistances] =
         useState(DEFAULT_DISTANCES);
     const [collecting, setCollecting] = useState(false);
@@ -61,6 +63,12 @@ export function PalmCalibrationWizard({
     );
 
     const cancelRef = useRef<number | null>(null);
+
+    useEffect(() => () => {
+        if (cancelRef.current !== null) {
+            window.clearInterval(cancelRef.current);
+        }
+    }, []);
 
     const currentIndex = POSITIONS.findIndex(
         position => !samples.some(sample => sample.id === position.id)
@@ -81,7 +89,6 @@ export function PalmCalibrationWizard({
 
     const resetWizard = () => {
         cancelCollection();
-        setSamples([]);
         setDistances(DEFAULT_DISTANCES);
         setMessage("Calibration reset. Start again.");
         onReset();
@@ -106,7 +113,7 @@ export function PalmCalibrationWizard({
             return;
         }
 
-        const span = Number(palmSpan);
+        const span = Number(palmSpanCm);
 
         if (
             !Number.isFinite(span) ||
@@ -204,7 +211,7 @@ export function PalmCalibrationWizard({
                     POSITIONS.findIndex(p => p.id === b.id)
             );
 
-            setSamples(nextSamples);
+            onSamplesChange(nextSamples);
 
             const nextPosition = POSITIONS.find(
                 position =>
@@ -266,8 +273,8 @@ export function PalmCalibrationWizard({
                     min="3"
                     max="15"
                     step="0.1"
-                    value={palmSpan}
-                    onChange={event => setPalmSpan(event.target.value)}
+                    value={palmSpanCm}
+                    onChange={event => onPalmSpanChange(event.target.value)}
                     placeholder="Measure landmarks 5–17"
                     disabled={collecting}
                 />

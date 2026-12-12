@@ -25,13 +25,14 @@ type SceneManagerPanelProps = {
   deleteSelectedSceneObject: () => void;
   interactionMessage: string;
   gestureDepthMode: "locked" | "tracked";
+  depthCalibrated: boolean;
   setGestureDepthMode: import("react").Dispatch<import("react").SetStateAction<"locked" | "tracked">>;
   objectGestureRef: import("react").RefObject<[ObjectGestureState, ObjectGestureState]>;
   twoHandActive: boolean;
   twoHandStatus: string;
 };
 
-export function SceneManagerPanel({ part, sceneObjects, modelFileInputRef, handleModelImport, modelImportBusy, modelImportMessage, clearSceneObjects, selectedSceneObject, selectedSceneObjectIdRef, setSelectedSceneObjectId, updateSceneObject, spatialPoint, setInteractionMessage, duplicateSceneObject, deleteSelectedSceneObject, interactionMessage, gestureDepthMode, setGestureDepthMode, objectGestureRef, twoHandActive, twoHandStatus, groupDrawingObjects, canUndo, drawingModeActive, undoSceneChange }: SceneManagerPanelProps & { part: "import" | "objects" }) {
+export function SceneManagerPanel({ part, sceneObjects, addSceneObject, modelFileInputRef, handleModelImport, modelImportBusy, modelImportMessage, clearSceneObjects, selectedSceneObject, selectedSceneObjectIdRef, setSelectedSceneObjectId, updateSceneObject, spatialPoint, setInteractionMessage, duplicateSceneObject, deleteSelectedSceneObject, interactionMessage, gestureDepthMode, depthCalibrated, setGestureDepthMode, objectGestureRef, twoHandActive, twoHandStatus, groupDrawingObjects, canUndo, drawingModeActive, undoSceneChange }: SceneManagerPanelProps & { part: "import" | "objects" }) {
 
   const [groupSelection, setGroupSelection] =
     useState<string[]>([]);
@@ -128,6 +129,23 @@ export function SceneManagerPanel({ part, sceneObjects, modelFileInputRef, handl
         GLB recommended. Self-contained GLTF supported.
         Imported models are normalized to 20 cm at scale 1.
       </small>
+
+      <div className="primitive-picker">
+        <span className="eyebrow">ADD A PRIMITIVE</span>
+        <div className="primitive-picker-grid">
+          {(["cube", "sphere", "cylinder", "cone", "torus"] as const).map((type) => (
+            <button
+              key={type}
+              type="button"
+              className="secondary-button"
+              onClick={() => addSceneObject(type)}
+              title={`Add ${type}`}
+            >
+              + {type.charAt(0).toUpperCase() + type.slice(1)}
+            </button>
+          ))}
+        </div>
+      </div>
       </>)}
 
       {part === "objects" && (<>
@@ -138,6 +156,8 @@ export function SceneManagerPanel({ part, sceneObjects, modelFileInputRef, handl
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
+            flexWrap: "wrap",
+            gap: 8,
             marginBottom: 9,
           }}
         >
@@ -148,7 +168,10 @@ export function SceneManagerPanel({ part, sceneObjects, modelFileInputRef, handl
           <div style={{
             display: "flex",
             alignItems: "center",
+            justifyContent: "flex-end",
+            flexWrap: "wrap",
             gap: 6,
+            minWidth: 0,
           }}>
 
             <button
@@ -192,9 +215,10 @@ export function SceneManagerPanel({ part, sceneObjects, modelFileInputRef, handl
               Clear scene
             </button>
           </div>
+        </div>
 
-          <div
-            style={{
+        <div
+          style={{
               display: "flex",
               flexDirection: "column",
               gap: 6,
@@ -342,7 +366,6 @@ export function SceneManagerPanel({ part, sceneObjects, modelFileInputRef, handl
               </p>
             )}
           </div>
-        </div>
       </div>
 
       {/* Selected object properties */}
@@ -907,13 +930,16 @@ export function SceneManagerPanel({ part, sceneObjects, modelFileInputRef, handl
               Lock depth
             </option>
 
-            <option value="tracked">
-              Follow hand depth · Default
+            <option value="tracked" disabled={!depthCalibrated}>
+              Follow hand depth {depthCalibrated ? "· Calibrated" : "· Requires calibration"}
             </option>
           </select>
-
+          <small style={{ color: "#91a1b6", fontSize: 9, lineHeight: 1.5 }}>
+            {depthCalibrated
+              ? "Tracked mode uses your calibrated palm depth to move objects toward or away from the camera."
+              : "Tracked mode is disabled until palm calibration is complete. Lock depth keeps Z fixed while X/Y movement remains available."}
+          </small>
         </div>
-
 
         <p style={{ fontSize: 10, color: "#91a1b6", margin: "10px 0 0" }}>
           Two-hand transform{twoHandActive ? " (active)" : ""}: {twoHandStatus}

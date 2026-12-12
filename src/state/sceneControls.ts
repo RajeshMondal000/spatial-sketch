@@ -10,9 +10,18 @@ export type SceneControlsState = {
 };
 
 let state: SceneControlsState = { lockMode: false, rotateMode: false, yaw: 0 };
+let effectiveYaw = 0;
 const subscribers = new Set<() => void>();
 
 export const getSceneControls = () => state;
+
+/** The smoothed yaw currently used by the renderer and all spatial transforms. */
+export const getEffectiveSceneYaw = () => effectiveYaw;
+
+/** Update the render yaw without notifying React subscribers every animation frame. */
+export function setEffectiveSceneYaw(yaw: number) {
+  if (Number.isFinite(yaw)) effectiveYaw = yaw;
+}
 
 export function setSceneControls(patch: Partial<SceneControlsState>) {
   state = { ...state, ...patch };

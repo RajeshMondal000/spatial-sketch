@@ -2477,29 +2477,43 @@ body {
 }
 
 
-/* Transparent floating settings drawer */
+/* Settings drawer: opaque surfaces keep controls readable over the camera feed. */
+.settings-drawer {
+  width: min(460px, 42vw);
+  max-width: 100vw;
+  background: #0a111e !important;
+  border-left: 1px solid #26364d !important;
+  box-shadow: -18px 0 44px rgba(0, 0, 0, 0.34) !important;
+}
+
+.settings-drawer > div:first-child {
+  flex: 0 0 58px;
+  min-height: 58px;
+  background: #0d1727 !important;
+  border-bottom: 1px solid #26364d !important;
+}
 
 .studio-settings-column {
-  background: transparent !important;
-  backdrop-filter: none !important;
-  color: #f1f5f9;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+  min-width: 0;
+  min-height: 0;
+  background: #0a111e !important;
+  color: #e2e8f0;
+  text-shadow: none !important;
+  line-height: 1.5;
 }
 
-/* Keep the camera visible while adding enough contrast for settings text. */
-.studio-settings-column>section,
-.studio-settings-column>.diagnostics-panel {
-  background: rgba(8, 15, 28, 0.46) !important;
-  border-color: rgba(148, 163, 184, 0.34) !important;
-  box-shadow: none !important;
+.studio-settings-column *,
+.settings-drawer * {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
-/* Use brighter text against the live camera and translucent cards. */
 .studio-settings-column h3,
 .studio-settings-column h4,
 .studio-settings-column strong {
-  color: #f8fafc;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+  color: #f1f5f9;
+  text-shadow: none !important;
+  line-height: 1.35;
 }
 
 .studio-settings-column p,
@@ -2510,16 +2524,25 @@ body {
 .studio-settings-column .calibration-hint,
 .studio-settings-column .calibration-status-message,
 .studio-settings-column .sample-measurement span {
-  color: #dbeafe !important;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+  color: #aebed1 !important;
+  text-shadow: none !important;
+  line-height: 1.55;
 }
 
 .studio-settings-column .eyebrow {
-  color: #67d7ff;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+  color: #67c9f3;
+  text-shadow: none !important;
 }
 
-/* Inner settings blocks stay translucent but darker than their panels. */
+.studio-settings-column > section,
+.studio-settings-column .diagnostics-panel,
+.studio-settings-column .calibration-panel,
+.studio-settings-column .scene-manager-panel {
+  background: #101a2a !important;
+  border-color: #2a3a52 !important;
+  box-shadow: none !important;
+}
+
 .studio-settings-column .metric-card,
 .studio-settings-column .pipeline-card,
 .studio-settings-column .calibration-card,
@@ -2529,31 +2552,28 @@ body {
 .studio-settings-column .stereo-calibration-file,
 .studio-settings-column .stereo-live-status,
 .studio-settings-column .camera-layout-settings,
-.studio-settings-column .spatial-coordinate-readout>div {
-  background: rgba(4, 10, 20, 0.68) !important;
-  border-color: rgba(148, 163, 184, 0.3);
+.studio-settings-column .spatial-coordinate-readout > div {
+  background: #0b1422 !important;
+  border-color: #293a50 !important;
 }
 
 .studio-settings-column .technical-note {
-  background: rgba(16, 18, 22, 0.72) !important;
+  background: #211f19 !important;
+  border-color: #594b2c !important;
 }
 
-.studio-settings-column .scene-manager-panel [style*="background"]:not(button):not(span),
-.studio-settings-column .calibration-panel [style*="background"]:not(input):not(canvas) {
-  background: rgba(4, 10, 20, 0.68) !important;
-}
-
-/* Preserve readable controls. */
 .studio-settings-column input,
 .studio-settings-column select,
 .studio-settings-column textarea {
+  max-width: 100%;
   color: #f8fafc;
-  background-color: rgba(3, 8, 18, 0.86) !important;
-  text-shadow: none;
+  background-color: #080f1b !important;
+  border-color: #34465e;
+  text-shadow: none !important;
 }
 
-/* Keep the settings header visually separate without hiding footage. */
 .studio-settings-column .calibration-heading {
+  align-items: flex-start;
   background: transparent;
 }
 
@@ -2574,6 +2594,84 @@ body {
   font-size: 11px;
   color: #94a3b8;
 }
+
+/* Accordion sections have consistent spacing and clear hierarchy. */
+.studio-settings-column .settings-drop {
+  flex-shrink: 0;
+  min-width: 0;
+  margin-bottom: 9px;
+  overflow: hidden;
+  border: 1px solid #293a50;
+  border-radius: 11px;
+  background: #101a2a;
+}
+
+.settings-drop > summary {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  min-height: 46px;
+  padding: 12px 14px;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.4;
+  color: #edf4fc;
+  list-style: none;
+}
+
+.settings-drop > summary::-webkit-details-marker {
+  display: none;
+}
+
+.settings-drop > summary::after {
+  content: "▸";
+  flex: 0 0 auto;
+  color: #7dd3fc;
+}
+
+.settings-drop[open] > summary {
+  background: #14243a;
+  border-bottom: 1px solid #293a50;
+}
+
+.settings-drop[open] > summary::after {
+  content: "▾";
+}
+
+.settings-drop-body {
+  min-width: 0;
+  padding: 12px;
+}
+
+.settings-drop-body > * {
+  max-width: 100%;
+}
+
+.settings-drop .calibration-panel,
+.settings-drop .scene-manager-panel {
+  margin-top: 0;
+}
+
+.settings-drop .calibration-heading {
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.settings-drop .metrics-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.settings-drop .scene-manager-panel {
+  padding: 12px !important;
+}
+
+.settings-drop .scene-manager-panel button {
+  max-width: 100%;
+  white-space: normal;
+}
+
 /* Virtual Space: the video keeps playing for hand tracking but is never shown. */
 .primary-camera-panel .camera-stage.virtual-mode>video.camera-video,
 .primary-camera-panel .camera-stage.virtual-mode>canvas.landmark-canvas {
@@ -2581,17 +2679,13 @@ body {
   visibility: hidden !important;
 }
 
-/* Collapsible settings */
-.studio-settings-column .settings-drop { flex-shrink: 0; margin-bottom: 8px; border: 1px solid #253348; border-radius: 10px; background: #101827; }
-.settings-drop > summary { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 12px; cursor: pointer; font-size: 13px; font-weight: 700; color: #f1f5f9; list-style: none; }
-.settings-drop > summary::-webkit-details-marker { display: none; }
-.settings-drop > summary::after { content: "▸"; color: #7dd3fc; }
-.settings-drop[open] > summary::after { content: "▾"; }
-.settings-drop-body { padding: 0 8px 8px; min-width: 0; }
-.studio-settings-column .settings-drop-group > summary { background: #13243a; border-radius: 10px; }
-.settings-drop-group > .settings-drop-body { padding-top: 8px; }
-.settings-drop:not(.settings-drop-group) .calibration-heading h3, .settings-drop:not(.settings-drop-group) .panel-heading h3, .settings-drop .calibration-heading .eyebrow, .settings-drop .panel-heading .eyebrow { display: none; }
-.settings-drop .calibration-panel, .settings-drop .scene-manager-panel { margin-top: 0; }
+/* Keep nested panel headings compact while the accordion title stays visible. */
+.settings-drop:not(.settings-drop-group) .calibration-heading h3,
+.settings-drop:not(.settings-drop-group) .panel-heading h3,
+.settings-drop .calibration-heading .eyebrow,
+.settings-drop .panel-heading .eyebrow {
+  display: none;
+}
 
 /* Help popup */
 .help-dialog { width: min(560px, 92vw); max-height: 85vh; padding: 0; border: 1px solid #34465e; border-radius: 14px; background: #101827; color: #e2e8f0; text-align: left; }
@@ -2600,3 +2694,132 @@ body {
 .help-dialog h2 { margin: 0 0 8px; font-size: 18px; }
 .help-dialog h3 { margin: 14px 0 4px; font-size: 13px; color: #7dd3fc; }
 .help-dialog ul { margin: 0 0 8px; padding-left: 18px; }
+
+
+/* Responsive studio header and settings drawer. */
+@media (max-width: 900px) {
+  .settings-drawer {
+    width: min(460px, 62vw) !important;
+  }
+}
+
+@media (max-width: 700px) {
+  .spatial-app-shell > header {
+    height: auto !important;
+    min-height: 64px !important;
+    flex-wrap: wrap;
+    align-items: center !important;
+    gap: 8px !important;
+    padding: 8px 10px !important;
+  }
+
+  .spatial-app-shell > header > div:nth-child(2) {
+    order: 3;
+    flex: 1 1 100% !important;
+    justify-content: flex-start !important;
+    flex-wrap: wrap;
+  }
+
+  .spatial-app-shell > header > div:nth-child(2) > span:first-child {
+    display: none !important;
+  }
+
+  .spatial-app-shell > header > div:last-child {
+    margin-left: auto;
+  }
+
+  .settings-drawer {
+    width: min(460px, 100vw) !important;
+    top: 104px !important;
+  }
+}
+
+@media (max-width: 480px) {
+  .settings-drawer {
+    width: 100vw !important;
+    border-left: 0 !important;
+  }
+
+  .studio-settings-column {
+    padding: 10px !important;
+  }
+
+  .settings-drop-body {
+    padding: 9px;
+  }
+
+  .settings-drop .metrics-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .stereo-board-settings,
+  .background-row {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+}
+
+
+.primitive-picker {
+  margin-top: 16px;
+  padding-top: 13px;
+  border-top: 1px solid #293a50;
+}
+
+.primitive-picker-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+  margin-top: 8px;
+}
+
+.primitive-picker-grid button {
+  min-height: 35px;
+  padding: 7px 9px;
+  font-size: 10px;
+  text-align: left;
+}
+
+@media (max-width: 480px) {
+  .spatial-app-shell > header > div:last-child > span {
+    display: none !important;
+  }
+
+  .primitive-picker-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* Compact studio layout */
+.spatial-app-shell { --settings-width: clamp(300px, 25vw, 440px); }
+:root { --settings-width: clamp(300px, 25vw, 440px); }
+.topbar { position: relative; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; min-height: 48px; padding: 6px 10px; background: #0b1220; z-index: 120; }
+.brand, .topbar-actions { display: flex; align-items: center; gap: 6px; }
+.brand img { width: 28px; height: 28px; object-fit: contain; }
+.topbar-actions { flex-wrap: wrap; justify-content: flex-end; margin-left: auto; }
+.topbar button, .settings-head button { padding: 6px 10px; font-size: 12px; white-space: nowrap; }
+.camera-info { font-size: 12px; margin-right: 4px; white-space: nowrap; }
+.camera-info small { color: #8ea2bb; }
+.hand-sign { display: inline-flex; align-items: center; gap: 3px; padding: 4px 7px; border-radius: 6px; font-size: 11px; color: #64748b; background: #111c2e; }
+.hand-sign i { font-style: normal; filter: grayscale(1); opacity: .45; }
+.hand-sign.on { color: #86efac; background: #123524; }
+.hand-sign.on i { filter: none; opacity: 1; }
+
+.settings-drawer { position: absolute; top: 0; right: 0; bottom: 0; width: var(--settings-width); display: flex; flex-direction: column; min-height: 0; z-index: 100; background: #0b1220; transform: translateX(100%); transition: transform 260ms ease; }
+.settings-drawer.open { transform: none; }
+.settings-head { display: flex; align-items: center; justify-content: space-between; padding: 6px 10px; font-size: 13px; }
+.settings-drawer .settings-drop { margin: 0 0 4px; border: 0; border-radius: 6px; background: #111a2a; }
+.settings-drawer .settings-drop > summary { min-height: 36px; padding: 8px 10px; }
+.settings-drawer .settings-drop[open] > summary { border: 0; }
+.settings-drawer .settings-drop-body { padding: 8px; }
+.settings-drawer .settings-drop-body :is(.diagnostics-panel, .calibration-panel, .scene-manager-panel) { padding: 0 !important; margin: 0; border: 0; background: none; box-shadow: none; }
+
+.spatial-floating-window .spatial-preview-panel { display: flex; flex-direction: column; flex: 1; width: 100%; min-height: 0; margin: 0; padding: 6px; gap: 6px; border: 0; border-radius: 0; background: none; }
+.spatial-stage { position: relative; flex: 1; min-height: 120px; }
+.spatial-floating-window .spatial-stage .spatial-preview-canvas { position: absolute; inset: 0; height: auto; min-height: 0; border: 0; border-radius: 8px; }
+.spatial-stage .clear-workspace-button { position: absolute; top: 6px; right: 6px; }
+.hand-readout { display: grid; gap: 4px; }
+.hand-readout > div { display: grid; grid-template-columns: 56px repeat(3, 1fr); gap: 6px; padding: 5px 8px; border-radius: 6px; background: #151f30; font-size: 12px; font-variant-numeric: tabular-nums; }
+.hand-readout b { margin-right: 5px; }
+
+@media (prefers-reduced-motion: reduce) { .settings-drawer, .primary-camera-panel, .spatial-floating-window { transition: none !important; } }
+@media (max-width: 700px) { :root, .spatial-app-shell { --settings-width: min(300px, 85vw); } .camera-info, .brand strong { display: none; } .primary-camera-panel { right: 0 !important; } }

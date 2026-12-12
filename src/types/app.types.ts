@@ -24,6 +24,7 @@ export interface HandDebug {
   palmWidth: number | null;
   rawDepth: number | null;
   filteredDepth: number | null;
+  tipDepthCm: number | null;
   palmPoseConfidence: number | null;
 }
 

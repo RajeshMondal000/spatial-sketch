@@ -1,5 +1,7 @@
 import * as THREE from "three";
 import type { SpatialSceneObject } from "./spatialScene";
+import { getEffectiveSceneYaw } from "../state/sceneControls";
+import { SCENE_PIVOT_Z, sceneToCamera } from "./sceneTransform";
 import {
     undistortNormalizedPoint,
     type CameraIntrinsics,
@@ -122,11 +124,12 @@ export function findSpatialObjectAtImagePoint({
     const hits: SpatialScreenHit[] = [];
 
     for (const object of objects) {
-        if (
-            !object.visible ||
-            !Number.isFinite(object.position.z) ||
-            object.position.z <= 0
-        ) {
+        if (!object.visible || !Number.isFinite(object.position.z)) {
+            continue;
+        }
+
+        const cameraPosition = sceneToCamera(object.position);
+        if (!Number.isFinite(cameraPosition.z) || cameraPosition.z <= 0) {
             continue;
         }
 
@@ -163,11 +166,25 @@ export function findSpatialObjectAtImagePoint({
                 )
             );
 
-            // Match the existing cameraSpace rotation.
-            const cameraObjectMatrix =
-                new THREE.Matrix4()
-                    .makeRotationX(Math.PI)
-                    .multiply(objectMatrix);
+            // Apply the same scene yaw/pivot and camera-space flip as the renderer.
+            const sceneYaw = THREE.MathUtils.degToRad(getEffectiveSceneYaw());
+            const sceneGroupMatrix = new THREE.Matrix4().compose(
+                new THREE.Vector3(
+                    -SCENE_PIVOT_Z * Math.sin(sceneYaw),
+                    0,
+                    SCENE_PIVOT_Z * (1 - Math.cos(sceneYaw))
+                ),
+                new THREE.Quaternion().setFromAxisAngle(
+                    new THREE.Vector3(0, 1, 0),
+                    sceneYaw
+                ),
+                new THREE.Vector3(1, 1, 1)
+            );
+
+            const cameraObjectMatrix = new THREE.Matrix4()
+                .makeRotationX(Math.PI)
+                .multiply(sceneGroupMatrix)
+                .multiply(objectMatrix);
 
             const projectDrawingPoint = (
                 localPoint: { x: number; y: number; z: number }
@@ -272,17 +289,17 @@ export function findSpatialObjectAtImagePoint({
         }
 
 
-        const z = object.position.z;
+        const z = cameraPosition.z;
 
-        // Project the object's centre into the camera image.
+        // Project the yaw-transformed object's centre into the camera image.
         const objectCenterX =
             imageWidth -
             cx +
-            fx * object.position.x / z;
+            fx * cameraPosition.x / z;
 
         const objectCenterY =
             cy -
-            fy * object.position.y / z;
+            fy * cameraPosition.y / z;
 
         const dimensions = object.dimensions ?? {
             x: 0.12,
@@ -302,14 +319,15 @@ export function findSpatialObjectAtImagePoint({
             object.scale;
 
         // Project the conservative bounding radius into image pixels.
+        const nearestSurfaceDepth = Math.max(0.05, z - radiusMeters);
         const radiusX = Math.max(
             8,
-            (fx * radiusMeters) / z + 5
+            (fx * radiusMeters) / nearestSurfaceDepth + 5
         );
 
         const radiusY = Math.max(
             8,
-            (fy * radiusMeters) / z + 5
+            (fy * radiusMeters) / nearestSurfaceDepth + 5
         );
 
         const normalizedDistance = Math.hypot(
@@ -340,25 +358,54 @@ export function findSpatialObjectAtImagePoint({
     // Previously the object whose centre was nearest won, even if it was
     // hidden behind another one. Objects at almost the same depth (within
     // 8%) are still ordered by how close the fingertip is to their centre.
-    const nearestZ = Math.min(
-        ...hits.map((hit) => hit.object.position.z)
-    );
+    const hitDepths = hits.map((hit) => sceneToCamera(hit.object.position).z);
+    const nearestZ = Math.min(...hitDepths);
 
     const frontHits = hits.filter(
-        (hit) => hit.object.position.z <= nearestZ * 1.08
+        (hit) => sceneToCamera(hit.object.position).z <= nearestZ * 1.08
     );
 
     return frontHits.reduce((best, hit) =>
         hit.score < best.score ? hit : best
     );
 }
-/** True when the hand is close enough in depth to touch the object.
- *  Without a hand depth (no palm calibration) depth cannot be checked. */
+/** True when the hand is close enough in camera-space depth to touch the object. */
 export function isWithinDepthReach(
-    object: { position: { z: number }; dimensions?: { z: number }; scale: number },
+    object: {
+        position: { x: number; y: number; z: number };
+        dimensions?: { x: number; y: number; z: number };
+        rotation?: { x: number; y: number; z: number };
+        scale: number;
+    },
     hand: { z: number } | null
 ): boolean {
     if (!hand) return true;
-    const halfDepth = 0.5 * (object.dimensions?.z ?? 0.12) * object.scale;
-    return Math.abs(hand.z - object.position.z) <= 0.08 + halfDepth;
+
+    const cameraPosition = sceneToCamera(object.position);
+    const dimensions = object.dimensions ?? { x: 0.12, y: 0.12, z: 0.12 };
+    const rotation = object.rotation ?? { x: 0, y: 0, z: 0 };
+    const sceneYaw = THREE.MathUtils.degToRad(getEffectiveSceneYaw());
+
+    // Match SpatialAROverlay's local rotation, then apply the scene yaw.
+    const objectRotation = new THREE.Euler(
+        THREE.MathUtils.degToRad(-rotation.x),
+        THREE.MathUtils.degToRad(rotation.y),
+        THREE.MathUtils.degToRad(-rotation.z),
+        "XYZ"
+    );
+    const orientation = new THREE.Matrix4()
+        .makeRotationY(sceneYaw)
+        .multiply(new THREE.Matrix4().makeRotationFromEuler(objectRotation));
+    const elements = orientation.elements;
+    const scale = Math.max(0.05, Math.min(5, object.scale));
+
+    // Project the oriented box onto the camera-depth axis. This includes both
+    // object rotation and scene yaw, instead of assuming dimensions.z is depth.
+    const halfDepth = scale * (
+        Math.abs(elements[2]) * dimensions.x / 2 +
+        Math.abs(elements[6]) * dimensions.y / 2 +
+        Math.abs(elements[10]) * dimensions.z / 2
+    );
+
+    return Math.abs(hand.z - cameraPosition.z) <= 0.08 + halfDepth;
 }

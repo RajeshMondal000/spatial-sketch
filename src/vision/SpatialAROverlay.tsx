@@ -25,8 +25,8 @@ import type { ExperimentalFeatures } from "../config/experimentalFeatures";
 import type { MutableRefObject } from "react";
 import type { WorkspaceMode } from "../types/app.types";
 import { createHandSkeletons, createVirtualRoom, disposeObject3D } from "./virtualSpace";
-import { getSceneControls } from "../state/sceneControls";
-import { sceneToCamera } from "./sceneTransform";
+import { getSceneControls, getEffectiveSceneYaw, setEffectiveSceneYaw } from "../state/sceneControls";
+import { SCENE_PIVOT_Z, sceneToCamera } from "./sceneTransform";
 import { createRotationAxisIndicator } from "./rotationAxisIndicator";
 import type {
     DepthFrame,
@@ -1357,10 +1357,12 @@ export default function SpatialAROverlay({
 
         // Scene rotation (yaw only) around the room centre, plus the
         // dotted rotation-axis indicator.
-        const ROOM_CENTER_Z = 1.4;
-        let smoothedYaw = 0;
+        const ROOM_CENTER_Z = SCENE_PIVOT_Z;
+        let smoothedYaw = getEffectiveSceneYaw();
         const applySceneRotation = () => {
+            // Smooth toward the target, then publish the exact yaw used by the renderer.
             smoothedYaw += (getSceneControls().yaw - smoothedYaw) * 0.25;
+            setEffectiveSceneYaw(smoothedYaw);
             const theta = THREE.MathUtils.degToRad(smoothedYaw);
             for (const group of [behindPersonGroup, frontPersonGroup]) {
                 group.rotation.y = theta;
@@ -1428,7 +1430,8 @@ export default function SpatialAROverlay({
 
         marker.visible = false;
 
-        frontPersonGroup.add(marker);
+        // The fingertip is camera-relative and must not rotate with scene objects.
+        handGroup.add(marker);
 
         const visuals = new Map<string, ObjectVisual>();
 

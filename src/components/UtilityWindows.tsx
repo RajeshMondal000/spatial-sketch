@@ -37,6 +37,8 @@ interface FloatingWindowProps {
   defaultHeight: number;
   placement?: "top-right" | "bottom-right";
   className?: string;
+  /** Settings panel is open: keep the window left of it. */
+  dockOpen?: boolean;
 }
 
 export function FloatingWindow({
@@ -48,6 +50,7 @@ export function FloatingWindow({
   defaultHeight,
   placement = "top-right",
   className,
+  dockOpen = false,
 }: FloatingWindowProps) {
   const [rect, setRect] = useState<FloatingWindowRect>(() => {
     const viewportWidth = typeof window === "undefined" ? 1440 : window.innerWidth;
@@ -143,9 +146,12 @@ export function FloatingWindow({
       style={{
         display: visible ? "flex" : "none",
         position: "fixed",
-        left: rect.left,
+        left: dockOpen
+          ? `max(8px, min(${rect.left}px, calc(100vw - var(--settings-width) - ${rect.width + 8}px)))`
+          : rect.left,
         top: rect.top,
-        width: rect.width,
+        width: dockOpen ? `min(${rect.width}px, calc(100vw - var(--settings-width) - 16px))` : rect.width,
+        transition: pointerSessionRef.current ? "none" : "left 260ms ease, width 260ms ease",
         height: rect.height,
         minWidth: 300,
         minHeight: 220,

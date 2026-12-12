@@ -1147,6 +1147,7 @@ export function usePrimaryCamera({
                   palmWidth: w,
                   rawDepth: raw,
                   filteredDepth: handSpatialPoints[i] ? handSpatialPoints[i]!.z * 100 : null,
+                  tipDepthCm: handSpatialPoints[i] ? handSpatialPoints[i]!.z * 100 : null,
                   palmPoseConfidence: cal && w !== null && l !== null ? estimatePalmPoseConfidence(w, l, cal) : null,
                 };
               });

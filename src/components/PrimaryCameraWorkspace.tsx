@@ -124,7 +124,8 @@ export function PrimaryCameraWorkspace({ cameraImageWidth, cameraAspectRatio, st
       style={{
         position: "absolute",
         inset: 0,
-        right: settingsOpen ? "max(30%, 360px)" : 0,
+        right: settingsOpen ? "var(--settings-width)" : 0,
+        transition: "right 260ms ease",
         display: "flex",
         flexDirection: "column",
         minWidth: 0,
