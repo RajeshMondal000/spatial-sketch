@@ -1,36 +1,50 @@
-
 import { useEffect, useRef, useState } from "react";
 import type { MutableRefObject } from "react";
 import type { WidthReading } from "../types/app.types";
 import {
     median,
-    type DepthSample,
+    type CalibrationHandKey,
     type CalibrationPointId,
+    type DepthSample,
+    type PalmShapeSample,
 } from "../vision/depthCalibration";
 
 interface Props {
     cameraActive: boolean;
-    handDetected: boolean;
     recentWidthsRef: MutableRefObject<WidthReading[]>;
     samples: DepthSample[];
     onSamplesChange: (samples: DepthSample[]) => void;
     palmSpanCm: string;
     onPalmSpanChange: (value: string) => void;
-    onComplete: (
-        samples: DepthSample[],
-        palmSpanCm: number
-    ) => boolean;
+    onComplete: (samples: DepthSample[], palmSpanCm: number) => boolean;
     onReset: () => void;
 }
 
 const POSITIONS: Array<{
     id: CalibrationPointId;
     label: string;
+    shortLabel: string;
+    guidance: string;
 }> = [
-        { id: "near", label: "Near position" },
-        { id: "middle", label: "Middle position" },
-        { id: "far", label: "Far position" },
-    ];
+    {
+        id: "far",
+        label: "Far position",
+        shortLabel: "Far",
+        guidance: "Arm comfortably extended; keep both palms visible.",
+    },
+    {
+        id: "middle",
+        label: "Middle position",
+        shortLabel: "Middle",
+        guidance: "Bring both palms to a comfortable middle distance.",
+    },
+    {
+        id: "near",
+        label: "Short position",
+        shortLabel: "Short",
+        guidance: "Move both palms closer without cropping either hand.",
+    },
+];
 
 const DEFAULT_DISTANCES: Record<CalibrationPointId, string> = {
     near: "35",
@@ -38,14 +52,57 @@ const DEFAULT_DISTANCES: Record<CalibrationPointId, string> = {
     far: "75",
 };
 
+const REQUIRED_FRAMES = 20;
+const COUNTDOWN_SECONDS = 5;
+const COLLECTION_MS = 1800;
+const HANDS: CalibrationHandKey[] = ["left", "right"];
+
+type CapturePhase = "countdown" | "sampling" | null;
+
 function calculateVariation(values: number[], center: number) {
-    return median(values.map(value => Math.abs(value - center)))
-        / center * 100;
+    if (values.length === 0 || center <= 0) return Number.POSITIVE_INFINITY;
+    return median(values.map(value => Math.abs(value - center))) / center * 100;
+}
+
+function newestHandReadings(readings: WidthReading[]) {
+    const now = performance.now();
+    const fresh = readings.filter(
+        reading => now - reading.timestamp <= 450 && reading.handedness
+    );
+    const latestLeft = [...fresh].reverse().find(item => item.handedness === "Left");
+    const latestRight = [...fresh].reverse().find(item => item.handedness === "Right");
+
+    if (!latestLeft || !latestRight) return null;
+    if (Math.abs(latestLeft.timestamp - latestRight.timestamp) > 180) return null;
+
+    return { left: latestLeft, right: latestRight };
+}
+
+function hasPairedHands(sample: DepthSample) {
+    return Boolean(sample.hands?.left && sample.hands?.right);
+}
+
+function summarizeHand(readings: WidthReading[]): {
+    measurement: PalmShapeSample;
+    widthVariation: number;
+    lengthVariation: number;
+} | null {
+    if (readings.length < REQUIRED_FRAMES) return null;
+
+    const widths = readings.map(reading => reading.width);
+    const lengths = readings.map(reading => reading.length);
+    const palmWidthPx = median(widths);
+    const palmLengthPx = median(lengths);
+
+    return {
+        measurement: { palmWidthPx, palmLengthPx },
+        widthVariation: calculateVariation(widths, palmWidthPx),
+        lengthVariation: calculateVariation(lengths, palmLengthPx),
+    };
 }
 
 export function PalmCalibrationWizard({
     cameraActive,
-    handDetected,
     recentWidthsRef,
     samples,
     onSamplesChange,
@@ -54,219 +111,275 @@ export function PalmCalibrationWizard({
     onComplete,
     onReset,
 }: Props) {
-    const [distances, setDistances] =
-        useState(DEFAULT_DISTANCES);
-    const [collecting, setCollecting] = useState(false);
+    const [distances, setDistances] = useState(DEFAULT_DISTANCES);
+    const [collectingPosition, setCollectingPosition] = useState<CalibrationPointId | null>(null);
+    const [capturePhase, setCapturePhase] = useState<CapturePhase>(null);
+    const [countdown, setCountdown] = useState<number | null>(null);
     const [progress, setProgress] = useState(0);
     const [message, setMessage] = useState(
-        "Start the camera and position your palm."
+        "Capture each distance with both palms visible. The camera records the left and right hand together."
     );
+    const timerRef = useRef<number | null>(null);
 
-    const cancelRef = useRef<number | null>(null);
+    const collecting = collectingPosition !== null;
+    const completeCount = POSITIONS.filter(position =>
+        samples.some(sample => sample.id === position.id && hasPairedHands(sample))
+    ).length;
+    const pairVisible = Boolean(newestHandReadings(recentWidthsRef.current));
+
+    const stopTimer = () => {
+        if (timerRef.current !== null) {
+            window.clearInterval(timerRef.current);
+            timerRef.current = null;
+        }
+    };
 
     useEffect(() => () => {
-        if (cancelRef.current !== null) {
-            window.clearInterval(cancelRef.current);
+        if (timerRef.current !== null) {
+            window.clearInterval(timerRef.current);
+            timerRef.current = null;
         }
     }, []);
 
-    const currentIndex = POSITIONS.findIndex(
-        position => !samples.some(sample => sample.id === position.id)
-    );
-
-    const currentPosition =
-        POSITIONS[currentIndex] ?? null;
-
-    const cancelCollection = () => {
-        if (cancelRef.current !== null) {
-            window.clearInterval(cancelRef.current);
-            cancelRef.current = null;
-        }
-
-        setCollecting(false);
+    const cancelCapture = (nextMessage?: string) => {
+        stopTimer();
+        setCollectingPosition(null);
+        setCapturePhase(null);
+        setCountdown(null);
         setProgress(0);
+        if (nextMessage) setMessage(nextMessage);
     };
 
     const resetWizard = () => {
-        cancelCollection();
+        cancelCapture();
         setDistances(DEFAULT_DISTANCES);
-        setMessage("Calibration reset. Start again.");
+        setMessage("Calibration reset. Capture Far, Middle and Short again.");
         onReset();
     };
 
-    const captureAutomatically = () => {
-        if (!cameraActive || !handDetected || !currentPosition) {
-            setMessage("Start the camera and show your palm.");
+    const updateDistance = (positionId: CalibrationPointId, value: string) => {
+        setDistances(previous => ({ ...previous, [positionId]: value }));
+
+        // A distance is part of the calibration measurement, not just a UI
+        // label. Changing it invalidates every captured point and the active
+        // model so stale pixel measurements cannot be paired with new values.
+        if (samples.length > 0) {
+            onReset();
+            setMessage("A distance changed. Capture Far, Middle and Short again to rebuild the depth model.");
+        }
+    };
+
+    const capturePosition = (positionId: CalibrationPointId) => {
+        if (!cameraActive) {
+            setMessage("Start the primary camera before capturing palm measurements.");
             return;
         }
 
-        const distanceCm = Number(
-            distances[currentPosition.id]
-        );
+        const initialPair = newestHandReadings(recentWidthsRef.current);
+        if (!initialPair) {
+            setMessage("Show both hands to the camera together. Keep both palms fully visible, facing forward.");
+            return;
+        }
 
-        if (
-            !Number.isFinite(distanceCm) ||
-            distanceCm < 10 ||
-            distanceCm > 300
-        ) {
-            setMessage("Enter a valid distance between 10 and 300 cm.");
+        const distanceCm = Number(distances[positionId]);
+        if (!Number.isFinite(distanceCm) || distanceCm < 10 || distanceCm > 300) {
+            setMessage("Enter a valid camera-to-palm distance between 10 and 300 cm.");
             return;
         }
 
         const span = Number(palmSpanCm);
-
-        if (
-            !Number.isFinite(span) ||
-            span < 3 ||
-            span > 15
-        ) {
-            setMessage(
-                "Enter your measured physical palm span (3–15 cm)."
-            );
+        if (!Number.isFinite(span) || span < 3 || span > 15) {
+            setMessage("Enter your measured physical palm span (3–15 cm) in the field above.");
             return;
         }
 
-        cancelCollection();
+        // Old saved one-hand samples cannot create separate models for each
+        // hand. Start a clean three-distance paired calibration rather than
+        // mixing legacy and new measurements.
+        if (samples.some(sample => !hasPairedHands(sample))) {
+            onReset();
+            setMessage("Replacing the saved single-hand calibration. Capture all three distances with both hands.");
+        }
 
-        setCollecting(true);
+        // Stop using a previously completed model while one of its points is
+        // being replaced. The other paired samples remain available in this
+        // wizard and are retained when the new point is committed.
+        if (samples.some(sample => sample.id === positionId && hasPairedHands(sample))) {
+            onReset();
+        }
+
+        stopTimer();
+        setCollectingPosition(positionId);
+        setCapturePhase("countdown");
+        setCountdown(COUNTDOWN_SECONDS);
         setProgress(0);
-        setMessage("Collecting stable palm measurements...");
+        setMessage(`Get both palms ready for the ${positionId} position.`);
 
-        const readings: WidthReading[] = [];
-        let lastTimestamp = -1;
-        const startedAt = performance.now();
+        const captured: Record<CalibrationHandKey, WidthReading[]> = {
+            left: [],
+            right: [],
+        };
+        const lastTimestamp: Record<CalibrationHandKey, number> = {
+            left: initialPair.left.timestamp,
+            right: initialPair.right.timestamp,
+        };
 
-        cancelRef.current = window.setInterval(() => {
+        const countdownStartedAt = performance.now();
+        let samplingStartedAt: number | null = null;
+        let phase: CapturePhase = "countdown";
+
+        timerRef.current = window.setInterval(() => {
             const now = performance.now();
 
-            const latest = recentWidthsRef.current.at(-1);
+            if (phase === "countdown") {
+                const elapsed = now - countdownStartedAt;
+                const remaining = Math.max(
+                    0,
+                    COUNTDOWN_SECONDS - Math.floor(elapsed / 1000)
+                );
+                setCountdown(remaining || 1);
 
-            if (
-                latest &&
-                latest.timestamp !== lastTimestamp &&
-                now - latest.timestamp < 300
-            ) {
-                readings.push(latest);
-                lastTimestamp = latest.timestamp;
+                if (elapsed < COUNTDOWN_SECONDS * 1000) return;
+
+                if (!newestHandReadings(recentWidthsRef.current)) {
+                    cancelCapture("Both hands must remain visible. Capture cancelled; position both palms and try again.");
+                    return;
+                }
+
+                phase = "sampling";
+                samplingStartedAt = now;
+                setCapturePhase("sampling");
+                setCountdown(null);
+                setMessage("Capturing both hands. Hold your palms steady until the progress bar finishes.");
+                lastTimestamp.left = now;
+                lastTimestamp.right = now;
             }
 
-            setProgress(
-                Math.min(100, ((now - startedAt) / 1500) * 100)
+            if (phase !== "sampling" || samplingStartedAt === null) return;
+
+            for (const reading of recentWidthsRef.current) {
+                if (!reading.handedness || reading.timestamp <= lastTimestamp[reading.handedness.toLowerCase() as CalibrationHandKey]) {
+                    continue;
+                }
+
+                const handKey = reading.handedness.toLowerCase() as CalibrationHandKey;
+                captured[handKey].push(reading);
+                lastTimestamp[handKey] = reading.timestamp;
+            }
+
+            const sampleElapsed = now - samplingStartedAt;
+            setProgress(Math.min(100, (sampleElapsed / COLLECTION_MS) * 100));
+            if (sampleElapsed < COLLECTION_MS) return;
+
+            cancelCapture();
+
+            // Only use readings recorded in the exact same inference frame.
+            // This prevents one hand's measurements from being combined with
+            // another hand captured at a different moment.
+            const rightByTimestamp = new Map(
+                captured.right.map(reading => [reading.timestamp, reading])
             );
+            const pairedLeft: WidthReading[] = [];
+            const pairedRight: WidthReading[] = [];
 
-            if (now - startedAt < 1500) return;
+            for (const leftReading of captured.left) {
+                const rightReading = rightByTimestamp.get(leftReading.timestamp);
+                if (!rightReading) continue;
+                pairedLeft.push(leftReading);
+                pairedRight.push(rightReading);
+            }
 
-            cancelCollection();
-
-            if (readings.length < 20) {
+            const left = summarizeHand(pairedLeft);
+            const right = summarizeHand(pairedRight);
+            if (!left || !right) {
                 setMessage(
-                    `Only ${readings.length} valid frames collected. ` +
-                    "Keep your palm visible and try again."
+                    `Only ${pairedLeft.length} paired camera frames were captured. Both palms must be detected in the same frame; keep them fully visible and retry.`
                 );
                 return;
             }
 
-            const widths = readings.map(item => item.width);
-            const lengths = readings.map(item => item.length);
-
-            const palmWidthPx = median(widths);
-            const palmLengthPx = median(lengths);
-
-            const widthVariation = calculateVariation(
-                widths,
-                palmWidthPx
-            );
-
-            const lengthVariation = calculateVariation(
-                lengths,
-                palmLengthPx
-            );
-
-            if (
-                widthVariation > 5 ||
-                lengthVariation > 7
-            ) {
+            const worstWidthVariation = Math.max(left.widthVariation, right.widthVariation);
+            const worstLengthVariation = Math.max(left.lengthVariation, right.lengthVariation);
+            if (worstWidthVariation > 5 || worstLengthVariation > 7) {
                 setMessage(
-                    `Unstable measurements: width ${widthVariation.toFixed(1)}%, ` +
-                    `length ${lengthVariation.toFixed(1)}%. Hold your palm still.`
+                    `Palm movement was too high (width ${worstWidthVariation.toFixed(1)}%, length ${worstLengthVariation.toFixed(1)}%). Hold both palms still and retry.`
                 );
                 return;
             }
 
-            const newSample: DepthSample = {
-                id: currentPosition.id,
+            const nextSample: DepthSample = {
+                id: positionId,
                 distanceCm,
-                palmWidthPx,
-                palmLengthPx,
+                palmWidthPx: median([
+                    left.measurement.palmWidthPx,
+                    right.measurement.palmWidthPx,
+                ]),
+                palmLengthPx: median([
+                    left.measurement.palmLengthPx,
+                    right.measurement.palmLengthPx,
+                ]),
+                hands: {
+                    left: left.measurement,
+                    right: right.measurement,
+                },
             };
 
             const nextSamples = [
-                ...samples.filter(
-                    sample => sample.id !== newSample.id
+                ...samples.filter(sample =>
+                    sample.id !== positionId && hasPairedHands(sample)
                 ),
-                newSample,
+                nextSample,
             ].sort(
-                (a, b) =>
-                    POSITIONS.findIndex(p => p.id === a.id) -
-                    POSITIONS.findIndex(p => p.id === b.id)
-            );
-
-            onSamplesChange(nextSamples);
-
-            const nextPosition = POSITIONS.find(
-                position =>
-                    !nextSamples.some(
-                        sample => sample.id === position.id
-                    )
+                (a, b) => POSITIONS.findIndex(item => item.id === a.id) -
+                    POSITIONS.findIndex(item => item.id === b.id)
             );
 
             if (nextSamples.length === 3) {
-                setMessage(
-                    "All positions collected. Validating calibration..."
-                );
+                const farDistance = nextSamples.find(sample => sample.id === "far")?.distanceCm ?? 0;
+                const middleDistance = nextSamples.find(sample => sample.id === "middle")?.distanceCm ?? 0;
+                const shortDistance = nextSamples.find(sample => sample.id === "near")?.distanceCm ?? 0;
 
+                if (!(farDistance > middleDistance && middleDistance > shortDistance)) {
+                    setMessage("Use three distinct distances in order: Far must be greatest, Middle next, and Short closest. Correct the values, then capture all three positions again.");
+                    return;
+                }
+
+                onSamplesChange(nextSamples);
                 const completed = onComplete(nextSamples, span);
-
                 setMessage(
                     completed
-                        ? "Calibration completed successfully."
-                        : "Calibration validation failed. Please repeat the measurements."
+                        ? "Both-hand calibration completed. Left and right palms now have independent depth models."
+                        : "Calibration validation failed. Check the distances and repeat the measurements."
                 );
             } else {
+                onSamplesChange(nextSamples);
+                const remaining = POSITIONS.filter(position =>
+                    !nextSamples.some(sample => sample.id === position.id)
+                ).map(position => position.shortLabel);
                 setMessage(
-                    `${currentPosition.label} captured successfully. ` +
-                    `Move your palm to the ${nextPosition?.label.toLowerCase()} ` +
-                    "and update the distance if necessary."
+                    `${positionId[0].toUpperCase()}${positionId.slice(1)} position captured for both hands. Still needed: ${remaining.join(" and ")}.`
                 );
             }
         }, 50);
     };
 
     return (
-        <section className="calibration-panel">
+        <section className="calibration-panel palm-calibration-wizard">
             <div className="calibration-heading">
                 <div>
-                    <span className="eyebrow">
-                        AUTOMATIC CALIBRATION
-                    </span>
-                    <h3>Palm Calibration Wizard</h3>
+                    <span className="eyebrow">DEPTH SETUP</span>
+                    <h3>Palm calibration</h3>
                     <p>
-                        Automatically collect and validate three
-                        palm measurements.
+                        Capture both hands together at three measured distances. Each hand is calibrated independently.
                     </p>
                 </div>
-
-                <span className={`detection-pill ${samples.length === 3 ? "active" : ""
-                    }`}>
-                    {samples.length}/3 COMPLETE
+                <span className={`detection-pill ${completeCount === 3 ? "active" : ""}`}>
+                    {completeCount}/3 positions
                 </span>
             </div>
 
-            <div className="calibration-field">
-                <label htmlFor="wizard-palm-span">
-                    Physical palm span (cm)
-                </label>
-
+            <div className="calibration-field palm-span-field">
+                <label htmlFor="wizard-palm-span">Physical palm span (cm)</label>
                 <input
                     id="wizard-palm-span"
                     type="number"
@@ -278,145 +391,120 @@ export function PalmCalibrationWizard({
                     placeholder="Measure landmarks 5–17"
                     disabled={collecting}
                 />
-
-                <small>
-                    Measure between the centres of the index MCP
-                    and pinky MCP joints.
-                </small>
+                <small>Measure from the index MCP to the pinky MCP. This value is used for camera projection.</small>
             </div>
 
-            <div className="calibration-grid">
+            <div className="palm-capture-list">
                 {POSITIONS.map(position => {
-                    const saved = samples.find(
-                        sample => sample.id === position.id
+                    const saved = samples.find(sample =>
+                        sample.id === position.id && hasPairedHands(sample)
                     );
+                    const handSamples = saved?.hands;
+                    const isActive = collectingPosition === position.id;
 
                     return (
-                        <div
-                            className="calibration-card"
-                            key={position.id}
-                        >
-                            <div className="calibration-card-heading">
-                                <strong>{position.label}</strong>
-                                <span className={
-                                    saved ? "sample-complete" : ""
-                                }>
-                                    {saved ? "Captured" : "Pending"}
+                        <article className={`palm-capture-card${isActive ? " is-capturing" : ""}`} key={position.id}>
+                            <div className="palm-capture-card-top">
+                                <div>
+                                    <span className="palm-step-label">{position.shortLabel.toUpperCase()} DISTANCE</span>
+                                    <h4>{position.label}</h4>
+                                    <p className="palm-position-guidance">{position.guidance}</p>
+                                </div>
+                                <span className={`palm-capture-status${saved ? " is-complete" : ""}`}>
+                                    {saved ? "Captured" : "Not captured"}
                                 </span>
                             </div>
 
-                            <label htmlFor={`wizard-${position.id}`}>
-                                Camera-to-palm distance (cm)
-                            </label>
-
-                            <input
-                                id={`wizard-${position.id}`}
-                                type="number"
-                                min="10"
-                                max="300"
-                                value={distances[position.id]}
-                                disabled={collecting || Boolean(saved)}
-                                onChange={event =>
-                                    setDistances(previous => ({
-                                        ...previous,
-                                        [position.id]: event.target.value,
-                                    }))
-                                }
-                            />
-
-                            <div className="sample-measurement">
-                                <span>Palm width</span>
-                                <strong>
-                                    {saved
-                                        ? `${saved.palmWidthPx.toFixed(1)} px`
-                                        : "--"}
-                                </strong>
+                            <div className="calibration-field">
+                                <label htmlFor={`wizard-${position.id}`}>Camera-to-palm distance (cm)</label>
+                                <input
+                                    id={`wizard-${position.id}`}
+                                    type="number"
+                                    min="10"
+                                    max="300"
+                                    value={distances[position.id]}
+                                    disabled={collecting}
+                                    onChange={event => updateDistance(position.id, event.target.value)}
+                                />
                             </div>
 
-                            <div className="sample-measurement">
-                                <span>Palm length</span>
-                                <strong>
-                                    {saved?.palmLengthPx
-                                        ? `${saved.palmLengthPx.toFixed(1)} px`
-                                        : "--"}
-                                </strong>
+                            <div className="palm-hand-measurements">
+                                {HANDS.map(hand => {
+                                    const handData = handSamples?.[hand];
+                                    return (
+                                        <div className="palm-hand-measurement" key={hand}>
+                                            <strong>{hand === "left" ? "Left hand" : "Right hand"}</strong>
+                                            <span>
+                                                {handData
+                                                    ? `${handData.palmWidthPx.toFixed(1)} × ${handData.palmLengthPx.toFixed(1)} px`
+                                                    : "Waiting for capture"}
+                                            </span>
+                                        </div>
+                                    );
+                                })}
                             </div>
 
-                            {currentPosition?.id === position.id && (
-                                <span className="eyebrow">
-                                    CURRENT POSITION
-                                </span>
-                            )}
-                        </div>
+                            <button
+                                type="button"
+                                className={saved ? "secondary-button sample-button" : "primary-button sample-button"}
+                                onClick={() => capturePosition(position.id)}
+                                disabled={!cameraActive || collecting}
+                            >
+                                {isActive
+                                    ? capturePhase === "countdown"
+                                        ? `Starting in ${countdown ?? 5}…`
+                                        : "Capturing both hands…"
+                                    : saved
+                                        ? "Retake both hands"
+                                        : `Capture ${position.shortLabel.toLowerCase()} distance`}
+                            </button>
+                        </article>
                     );
                 })}
             </div>
 
             {collecting && (
-                <div className="pipeline-card">
-                    <strong>Collecting measurements</strong>
-                    <div style={{
-                        height: 7,
-                        background: "#263449",
-                        borderRadius: 8,
-                        overflow: "hidden",
-                    }}>
-                        <div style={{
-                            width: `${progress}%`,
-                            height: "100%",
-                            background: "#38bdf8",
-                            transition: "width 50ms linear",
-                        }} />
-                    </div>
-                    <small>{Math.round(progress)}%</small>
+                <div className="palm-capture-live" aria-live="polite">
+                    {capturePhase === "countdown" ? (
+                        <>
+                            <div className="palm-countdown-number">{countdown ?? COUNTDOWN_SECONDS}</div>
+                            <div>
+                                <strong>Get both palms in position</strong>
+                                <p>Capture starts when the countdown reaches zero.</p>
+                            </div>
+                        </>
+                    ) : (
+                        <>
+                            <div className="palm-capture-spinner" aria-hidden="true" />
+                            <div className="palm-capture-progress-copy">
+                                <strong>Measuring left and right palms</strong>
+                                <p>Keep both hands visible and still.</p>
+                                <div className="palm-progress-track">
+                                    <div style={{ width: `${progress}%` }} />
+                                </div>
+                            </div>
+                        </>
+                    )}
+                    <button type="button" className="secondary-button" onClick={() => cancelCapture("Capture cancelled.")}>Cancel</button>
                 </div>
             )}
 
-            <div className="technical-note">
-                <strong>Calibration instructions</strong>
-                <p>
-                    Face your palm towards the camera, spread your
-                    fingers naturally and keep your wrist straight.
-                    Move your palm between the three measured distances.
-                </p>
-                <p>
-                    {message}
-                </p>
+            <div className="palm-pair-status">
+                <span className={`status-dot${pairVisible ? " is-live" : ""}`} />
+                {pairVisible
+                    ? "Both hands detected — ready for paired capture"
+                    : "Show both hands together to enable paired capture"}
             </div>
 
-            <div className="background-actions">
-                <button
-                    className="primary-button"
-                    onClick={captureAutomatically}
-                    disabled={
-                        !cameraActive ||
-                        !handDetected ||
-                        collecting ||
-                        !currentPosition
-                    }
-                >
-                    {collecting
-                        ? "Collecting..."
-                        : currentPosition
-                            ? `Capture ${currentPosition.label}`
-                            : "All positions captured"}
-                </button>
+            <div className="technical-note">
+                <strong>How to capture</strong>
+                <p>Face both palms towards the camera, spread your fingers naturally and keep your wrists straight. Enter the measured camera distance for each position.</p>
+                <p>{message}</p>
+            </div>
 
-                {collecting && (
-                    <button
-                        className="secondary-button"
-                        onClick={cancelCollection}
-                    >
-                        Cancel
-                    </button>
-                )}
-
-                <button
-                    className="secondary-button"
-                    onClick={resetWizard}
-                >
-                    Reset wizard
-                </button>
+            <div className="palm-wizard-actions">
+                <span>{completeCount === 3 ? "All three distances captured" : `${3 - completeCount} distance${3 - completeCount === 1 ? "" : "s"} remaining`}</span>
+                <button type="button" className="secondary-button" onClick={resetWizard} disabled={collecting}>Reset calibration</button>
             </div>
         </section>
     );

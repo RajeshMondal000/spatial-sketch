@@ -49,6 +49,8 @@ export interface WidthReading {
   timestamp: number;
   width: number;
   length: number;
+  /** Physical hand label from MediaPipe; required for paired palm calibration. */
+  handedness?: "Left" | "Right";
 }
 
 export interface GrabbedObjectInfo {

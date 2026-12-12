@@ -41,6 +41,7 @@ interface SpatialPreviewProps {
     personDepthRef: React.MutableRefObject<
         PersonDepthEstimate | null
     >;
+    showPersonReference?: boolean;
 
     // When false the render loop idles (window hidden).
     active?: boolean;
@@ -597,6 +598,7 @@ export default function SpatialPreview({
     grabbedObjectId,
     handPoints,
     personDepthRef,
+    showPersonReference = false,
     active = true,
 }: SpatialPreviewProps) {
     const activeRef = useRef(active);
@@ -764,16 +766,16 @@ export default function SpatialPreview({
         cameraMarker.position.set(0, 0, 0);
         scene.add(cameraMarker);
 
-        // Approximate representation of the person in front of Camera 1.
-        const personReference = createPersonReference();
+        // The person mannequin is an opt-in experimental reference only.
+        // The default 3D workspace contains spatial objects and hand markers.
+        const personReference = showPersonReference
+            ? createPersonReference()
+            : null;
 
-        personReference.position.set(
-            0,
-            -0.35,
-            workspaceCenterZ
-        );
-
-        scene.add(personReference);
+        if (personReference) {
+            personReference.position.set(0, -0.35, workspaceCenterZ);
+            scene.add(personReference);
+        }
 
         // XYZ axes.
         const axes = new THREE.AxesHelper(0.5);
@@ -939,17 +941,19 @@ export default function SpatialPreview({
                     handPointsInputRef.current
                 );
 
-                const estimate = personDepthRef.current;
+                if (personReference) {
+                    const estimate = personDepthRef.current;
 
-                if (
-                    estimate &&
-                    performance.now() - estimate.timestamp < 2500 &&
-                    estimate.confidence >= 0.25
-                ) {
-                    personReference.position.z =
-                        0.20 + estimate.relativeDepth * (maxDepth - 0.20);
-                } else {
-                    personReference.position.z = workspaceCenterZ;
+                    if (
+                        estimate &&
+                        performance.now() - estimate.timestamp < 2500 &&
+                        estimate.confidence >= 0.25
+                    ) {
+                        personReference.position.z =
+                            0.20 + estimate.relativeDepth * (maxDepth - 0.20);
+                    } else {
+                        personReference.position.z = workspaceCenterZ;
+                    }
                 }
             }
 
@@ -984,19 +988,21 @@ export default function SpatialPreview({
 
             controls.dispose();
 
-            personReference.traverse((child) => {
-                if (child instanceof THREE.Mesh) {
-                    child.geometry.dispose();
+            if (personReference) {
+                personReference.traverse((child) => {
+                    if (child instanceof THREE.Mesh) {
+                        child.geometry.dispose();
 
-                    const materials = Array.isArray(child.material)
-                        ? child.material
-                        : [child.material];
+                        const materials = Array.isArray(child.material)
+                            ? child.material
+                            : [child.material];
 
-                    materials.forEach((material) => material.dispose());
-                }
-            });
+                        materials.forEach((material) => material.dispose());
+                    }
+                });
 
-            scene.remove(personReference);
+                scene.remove(personReference);
+            }
 
             renderer.dispose();
 
@@ -1039,6 +1045,7 @@ export default function SpatialPreview({
         imageWidth,
         imageAspectRatio,
         personDepthRef,
+        showPersonReference,
     ]);
 
     // Update the marker without rebuilding the scene.

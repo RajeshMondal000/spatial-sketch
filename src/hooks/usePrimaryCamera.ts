@@ -505,6 +505,42 @@ export function usePrimaryCamera({
             (entry) => entry.landmarks
           );
 
+          // Keep a short rolling buffer for the calibration wizard. Store
+          // both physical hands separately so a capture can require a paired
+          // left/right measurement from the same camera frame.
+          const calibrationReadings: WidthReading[] = detectedHandEntries.flatMap(
+            (entry) => {
+              if (!entry.handedness) return [];
+
+              const width = getPalmWidthPx(
+                entry.landmarks,
+                video.videoWidth,
+                video.videoHeight
+              );
+              const length = getPalmLengthPx(
+                entry.landmarks,
+                video.videoWidth,
+                video.videoHeight
+              );
+
+              if (width === null || length === null) return [];
+
+              return [{
+                timestamp: now,
+                width,
+                length,
+                handedness: entry.handedness,
+              }];
+            }
+          );
+
+          recentWidthsRef.current = [
+            ...recentWidthsRef.current.filter(
+              item => now - item.timestamp <= 2200
+            ),
+            ...calibrationReadings,
+          ];
+
           const detectedWorldHands = detectedHandEntries.map(
             (entry) => entry.worldLandmarks
           );
@@ -601,7 +637,8 @@ export function usePrimaryCamera({
                 handSpatialFiltersRef.current[index],
                 now,
                 activeIntrinsics,
-                detectedWorldHands[index]
+                detectedWorldHands[index],
+                detectedHandEntries[index]?.handedness ?? undefined
               )
             );
 
@@ -984,42 +1021,38 @@ export function usePrimaryCamera({
             let palmPoseConfidence: number | null = null;
 
             if (palmWidth !== null && palmLength !== null) {
-              recentWidthsRef.current.push({
-                timestamp: now,
-                width: palmWidth,
-                length: palmLength,
-              });
-
-              recentWidthsRef.current =
-                recentWidthsRef.current.filter(
-                  (item) => now - item.timestamp <= 1500
-                );
-
               const activeCalibration = calibrationRef.current;
+              const primaryHandedness = detectedHandEntries[0]?.handedness ?? undefined;
 
               // Use the median of the latest seven readings.
               // This suppresses individual landmark detection spikes.
-              const stableReadings = recentWidthsRef.current.slice(-7);
+              const stableReadings = primaryHandedness
+                ? recentWidthsRef.current
+                  .filter(item => item.handedness === primaryHandedness)
+                  .slice(-7)
+                : [];
 
-              const stablePalmWidth = median(
-                stableReadings.map((item) => item.width)
-              );
+              const stablePalmWidth = stableReadings.length > 0
+                ? median(stableReadings.map(item => item.width))
+                : palmWidth;
 
-              const stablePalmLength = median(
-                stableReadings.map((item) => item.length)
-              );
+              const stablePalmLength = stableReadings.length > 0
+                ? median(stableReadings.map(item => item.length))
+                : palmLength;
 
-              if (activeCalibration && stableReadings.length >= 3) {
+              if (activeCalibration && (stableReadings.length >= 3 || !primaryHandedness)) {
                 rawDepth = estimateDepthCm(
                   stablePalmWidth,
                   activeCalibration,
-                  stablePalmLength
+                  stablePalmLength,
+                  primaryHandedness
                 );
 
                 palmPoseConfidence = estimatePalmPoseConfidence(
                   stablePalmWidth,
                   stablePalmLength,
-                  activeCalibration
+                  activeCalibration,
+                  primaryHandedness
                 );
 
                 if (
@@ -1138,7 +1171,9 @@ export function usePrimaryCamera({
                 const w = getPalmWidthPx(h, video.videoWidth, video.videoHeight);
                 const l = getPalmLengthPx(h, video.videoWidth, video.videoHeight);
                 const cal = calibrationRef.current;
-                const raw = cal && w !== null && l !== null ? estimateDepthCm(w, cal, l) : null;
+                const raw = cal && w !== null && l !== null
+                  ? estimateDepthCm(w, cal, l, label ?? undefined)
+                  : null;
                 handsDebug[slot] = {
                   x: h[8].x,
                   y: h[8].y,
@@ -1148,7 +1183,9 @@ export function usePrimaryCamera({
                   rawDepth: raw,
                   filteredDepth: handSpatialPoints[i] ? handSpatialPoints[i]!.z * 100 : null,
                   tipDepthCm: handSpatialPoints[i] ? handSpatialPoints[i]!.z * 100 : null,
-                  palmPoseConfidence: cal && w !== null && l !== null ? estimatePalmPoseConfidence(w, l, cal) : null,
+                  palmPoseConfidence: cal && w !== null && l !== null
+                    ? estimatePalmPoseConfidence(w, l, cal, label ?? undefined)
+                    : null,
                 };
               });
               setDebug({

@@ -1027,6 +1027,7 @@ export default function SpatialAROverlay({
             experimentalFeatures: {
                 enabled: false,
                 personOcclusion: false,
+                personReference: false,
                 depthPreview: false,
                 depthOcclusion: false,
                 calibratedTracking: false,
@@ -1402,6 +1403,7 @@ export default function SpatialAROverlay({
                 experimentalFeatures: {
                     enabled: false,
                     personOcclusion: false,
+                    personReference: false,
                     depthPreview: false,
                     depthOcclusion: false,
                     calibratedTracking: false,

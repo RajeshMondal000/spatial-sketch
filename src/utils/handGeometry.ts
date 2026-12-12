@@ -4,6 +4,7 @@ import {
   estimatePalmPoseConfidence,
   getPalmLengthPx,
   getPalmWidthPx,
+  type CalibrationHand,
   type DepthCalibration,
 } from "../vision/depthCalibration";
 import {
@@ -225,7 +226,8 @@ export function estimateTrackedHandPoint(
   filter: OneEuroFilter3D,
   timestamp: number,
   cameraIntrinsics?: CameraIntrinsics | null,
-  worldLandmarks?: WorldHandLandmark[] | null
+  worldLandmarks?: WorldHandLandmark[] | null,
+  handedness?: CalibrationHand
 ): SpatialPoint | null {
   if (!calibration || hand.length < 21) {
     return null;
@@ -250,13 +252,15 @@ export function estimateTrackedHandPoint(
   const rawDepthCm = estimateDepthCm(
     palmWidth,
     calibration,
-    palmLength
+    palmLength,
+    handedness
   );
 
   const poseConfidence = estimatePalmPoseConfidence(
     palmWidth,
     palmLength,
-    calibration
+    calibration,
+    handedness
   );
 
   // FIX: only bail out when no depth can be computed at all. Low pose

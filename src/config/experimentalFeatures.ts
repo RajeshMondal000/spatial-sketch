@@ -2,6 +2,7 @@
 export interface ExperimentalFeatures {
     enabled: boolean;
     personOcclusion: boolean;
+    personReference: boolean;
     depthPreview: boolean;
     depthOcclusion: boolean;
     calibratedTracking: boolean;
@@ -10,6 +11,7 @@ export interface ExperimentalFeatures {
 export const DEFAULT_EXPERIMENTAL_FEATURES: ExperimentalFeatures = {
     enabled: false,
     personOcclusion: false,
+    personReference: false,
     depthPreview: false,
     depthOcclusion: false,
 
@@ -38,6 +40,7 @@ export function loadExperimentalFeatures(): ExperimentalFeatures {
         return {
             enabled: value.enabled === true,
             personOcclusion: value.personOcclusion === true,
+            personReference: value.personReference === true,
             depthOcclusion: value.depthOcclusion === true,
             depthPreview: value.depthPreview === true,
             calibratedTracking: value.calibratedTracking === true,

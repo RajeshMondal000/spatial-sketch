@@ -14,6 +14,12 @@ const SECTIONS: [string, string[]][] = [
     "Lock depth: objects move left, right, up and down only.",
     "Change this under Scene Objects & Movement.",
   ]],
+  ["Palm calibration", [
+    "Open Settings → Single-Camera Calibration.",
+    "Enter the measured palm span, then capture Far, Middle and Near distances.",
+    "For every distance, show both palms together. A five-second countdown gives you time to position your hands before capture.",
+    "Keep both palms facing the camera and steady until the capture progress finishes. Each hand receives its own depth model.",
+  ]],
   ["Drawing mode", [
     "Pinch MODE to enter or leave drawing mode.",
     "Pinch TOOLS, then pinch a drawing tool or a ready-made mesh.",
