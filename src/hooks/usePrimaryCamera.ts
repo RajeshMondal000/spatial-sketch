@@ -13,6 +13,7 @@ import {
   getPalmLengthPx,
   getPalmWidthPx,
   median,
+  type CalibrationHand,
   type DepthCalibration,
 } from "../vision/depthCalibration";
 import { createHandLandmarker } from "../vision/handLandmarker";
@@ -480,7 +481,7 @@ export function usePrimaryCamera({
               const modelHandedness =
                 result?.handedness?.[originalIndex]?.[0]?.categoryName;
 
-              const physicalHandedness =
+              const physicalHandedness: CalibrationHand | null =
                 modelHandedness === "Right"
                   ? "Right"
                   : modelHandedness === "Left"
