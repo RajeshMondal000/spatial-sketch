@@ -12,8 +12,10 @@ import { getHandScale } from "../utils/handGeometry";
 import {
     buildSpatialDrawing,
     DRAWING_UI_LAYOUT,
-    DRAWING_TOOLS,
     getDrawingToolIndex,
+    PALETTE_TOOLS,
+    isMeshTool,
+    type MeshToolId,
     isInsideDrawingRect,
     type DrawingPointer,
     type SpatialDrawingTool,
@@ -62,6 +64,7 @@ export function useSpatialDrawing(
         erase: (objectId: string, segmentIndex: number) => void;
         undo: () => boolean;
         redo: () => boolean;
+        addPrimitive: (type: MeshToolId) => void;
     }
 ) {
     const actionsRef = useRef(actions);
@@ -787,9 +790,12 @@ export function useSpatialDrawing(
                         );
 
                         if (selectedIndex >= 0) {
-                            setTool(
-                                DRAWING_TOOLS[selectedIndex].id
-                            );
+                            const picked = PALETTE_TOOLS[selectedIndex];
+                            if (isMeshTool(picked.id)) {
+                                actionsRef.current.addPrimitive(picked.id);
+                            } else {
+                                setTool(picked.id as SpatialDrawingTool);
+                            }
                         }
 
                         setMenu(false);

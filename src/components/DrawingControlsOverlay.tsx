@@ -1,6 +1,6 @@
 
 import {
-    DRAWING_TOOLS,
+    PALETTE_TOOLS,
     DRAWING_UI_LAYOUT,
     getDrawingToolBounds,
     type DrawingPointer,
@@ -38,7 +38,7 @@ export default function DrawingControlsOverlay({
     if (!cameraActive) return null;
     const glow = (on: boolean) => (on ? { filter: "drop-shadow(0 0 7px #22c55e) drop-shadow(0 0 14px #22c55e88)" } : undefined);
     const sceneButtons: { id: SceneControlId; rect: { x: number; y: number; width: number; height: number }; title: string; note: string; on: boolean }[] = [
-        { id: "sc-lock", rect: DRAWING_UI_LAYOUT.lockButton, title: "LOCK", note: sc.lockMode ? "ON · PICK OBJECT" : "PINCH TO ENABLE", on: sc.lockMode },
+        { id: "sc-lock", rect: drawingMode ? DRAWING_UI_LAYOUT.lockButton : DRAWING_UI_LAYOUT.lockButtonIdle, title: "LOCK", note: sc.lockMode ? "ON · PICK OBJECT" : "PINCH TO ENABLE", on: sc.lockMode },
         { id: "sc-rotate", rect: DRAWING_UI_LAYOUT.rotateButton, title: "ROTATE", note: sc.rotateMode ? "ON · PINCH & DRAG" : "SCENE ROTATION", on: sc.rotateMode },
         ...(isSceneRotated() ? [{ id: "sc-reset" as SceneControlId, rect: DRAWING_UI_LAYOUT.resetButton, title: "FRONT VIEW", note: "PINCH TO RESET", on: false }] : []),
     ];
@@ -294,7 +294,7 @@ export default function DrawingControlsOverlay({
 
             {/* Expanded tool palette */}
 
-            {drawingMode && paletteOpen && DRAWING_TOOLS.map(
+            {drawingMode && paletteOpen && PALETTE_TOOLS.map(
                 (tool, index) => {
                     const rect = getDrawingToolBounds(index);
 

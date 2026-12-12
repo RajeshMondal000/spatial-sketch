@@ -1,3 +1,4 @@
+import { getSceneControls, isSceneRotated } from "../state/sceneControls";
 import { constrainScene } from "../vision/sceneInteraction";
 import {
   useCallback,
@@ -215,7 +216,17 @@ export function useSceneObjects({
   const undoSceneChange = useCallback(() => applyHistory("undo"), [applyHistory]);
   const redoSceneChange = useCallback(() => applyHistory("redo"), [applyHistory]);
 
+  // Scene editing is disabled while the scene is rotated / in rotation mode.
+  const editBlocked = () => {
+    if (isSceneRotated() || getSceneControls().rotateMode) {
+      setInteractionMessage("Return to Front view to edit the scene.");
+      return true;
+    }
+    return false;
+  };
+
   const updateSceneObject = useCallback((id: string, patch: Partial<SpatialSceneObject>) => {
+    if (editBlocked() && !("locked" in patch)) return;
     // Locked objects ignore edits until unlocked.
     if (objectsRef.current.find(object => object.id === id)?.locked && !("locked" in patch)) return;
     recordUndoSnapshot(
@@ -234,6 +245,7 @@ export function useSceneObjects({
   ]);
 
   const addSceneObject = useCallback((type: SpatialPrimitiveType) => {
+    if (editBlocked()) return;
     const existing = objectsRef.current;
 
     const object = createSpatialSceneObject(
@@ -282,6 +294,7 @@ export function useSceneObjects({
 
   const addDrawingObjects = useCallback(
     (drawings: SpatialDrawing[]) => {
+    if (editBlocked()) return;
       if (drawings.length === 0) return;
 
       recordUndoSnapshot();
@@ -518,6 +531,7 @@ export function useSceneObjects({
 
   const groupDrawingObjects = useCallback(
     (objectIds: string[]) => {
+    if (editBlocked()) return;
       const selectedIds = new Set(objectIds);
 
       const existing = objectsRef.current;
@@ -642,6 +656,7 @@ export function useSceneObjects({
 
   // Gesture grouping: any object types, geometry stays editable.
   const groupObjects = useCallback((ids: string[]) => {
+    if (editBlocked()) return;
     const picked = objectsRef.current.filter(object => ids.includes(object.id));
     if (picked.length < 2) return;
 
@@ -658,6 +673,7 @@ export function useSceneObjects({
   // Releases gesture groups first; otherwise splits merged drawing
   // structures back into their strokes. Returns false if neither applies.
   const ungroupObjects = useCallback((ids: string[]) => {
+    if (editBlocked()) return false;
     const picked = objectsRef.current.filter(object => ids.includes(object.id));
     const partOf = (object: SpatialSceneObject, index: number) =>
       object.drawingSegmentParts?.[index] ??
@@ -711,6 +727,7 @@ export function useSceneObjects({
   }, [objectsRef, selectedIdRef, setObjects, setSelectedId, setInteractionMessage, recordUndoSnapshot]);
 
   const eraseDrawingSegment = useCallback((id: string, index: number) => {
+    if (editBlocked()) return;
     const target = objectsRef.current.find(object => object.id === id);
     if (!target?.drawingSegments) return;
 
@@ -761,6 +778,7 @@ export function useSceneObjects({
   }, [objectsRef, selectedIdRef, gestureStateRef, hoveredIdsByHandRef, setObjects, setSelectedId, setHoveredIdsByHand, setGrabFeedback, setInteractionMessage, recordUndoSnapshot]);
 
   const duplicateSceneObject = useCallback(() => {
+    if (editBlocked()) return;
     const existing = objectsRef.current;
 
     const selected = existing.find(
@@ -825,6 +843,7 @@ export function useSceneObjects({
   ]);
 
   const deleteSelectedSceneObject = useCallback(() => {
+    if (editBlocked()) return;
     const selectedId = selectedIdRef.current;
     if (!selectedId) return;
     const selectedObj = objectsRef.current.find(object => object.id === selectedId);
@@ -878,6 +897,7 @@ export function useSceneObjects({
   ]);
 
   const clearSceneObjects = useCallback(() => {
+    if (editBlocked()) return;
 
     if (objectsRef.current.length === 0) return;
 
@@ -894,6 +914,7 @@ export function useSceneObjects({
   }, [objectsRef, selectedIdRef, hoveredIdsByHandRef, gestureStateRef, setObjects, setSelectedId, setHoveredIdsByHand, setGrabFeedback, setInteractionMessage, recordUndoSnapshot]);
 
   const handleModelImport = useCallback(async (event: ChangeEvent<HTMLInputElement>) => {
+    if (editBlocked()) return;
     const input = event.currentTarget;
     const file = input.files?.[0];
     if (!file) return;

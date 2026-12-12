@@ -37,6 +37,7 @@ export const INITIAL_CAMERA_METRICS: CameraStreamMetrics = {
 };
 
 export const INITIAL_DEBUG: DebugData = {
+  hands: [null, null],
   detected: false,
   fps: 0,
   x: null,

@@ -15,6 +15,17 @@ export const DRAWING_TOOLS = [
     { id: "eraser", label: "Eraser", icon: "⌫" },
 ] as const;
 
+// Ready-made meshes shown in the same palette; picking one adds it to the scene.
+export const MESH_TOOLS = [
+    { id: "sphere", label: "Sphere", icon: "●" },
+    { id: "cylinder", label: "Cylinder", icon: "▤" },
+    { id: "cone", label: "Cone", icon: "▲" },
+    { id: "torus", label: "Torus", icon: "◎" },
+] as const;
+export type MeshToolId = typeof MESH_TOOLS[number]["id"];
+export const PALETTE_TOOLS = [...DRAWING_TOOLS, ...MESH_TOOLS] as const;
+export const isMeshTool = (id: string): id is MeshToolId => MESH_TOOLS.some(m => m.id === id);
+
 export type SpatialDrawingTool =
     typeof DRAWING_TOOLS[number]["id"];
 
@@ -75,18 +86,20 @@ export const DRAWING_UI_LAYOUT = {
     redoButton: { x: 923, y: 442, width: 53, height: 52 },
 
     // Scene controls: second column left of the main buttons.
-    lockButton: { x: 748, y: 24, width: 110, height: 52 },
-    rotateButton: { x: 748, y: 86, width: 110, height: 52 },
-    resetButton: { x: 748, y: 148, width: 110, height: 52 },
+    // Lock sits under the drawing-mode column; Rotate / Front view in the left corner.
+    lockButton: { x: 866, y: 502, width: 110, height: 48 },
+    lockButtonIdle: { x: 866, y: 108, width: 110, height: 48 },
+    rotateButton: { x: 24, y: 24, width: 110, height: 52 },
+    resetButton: { x: 24, y: 86, width: 110, height: 52 },
 
     // Tool palette expands towards the left.
     menu: {
-        x: 458,
-        y: 190,
-        cellWidth: 92,
-        cellHeight: 92,
-        gapX: 10,
-        gapY: 10,
+        x: 490,
+        y: 110,
+        cellWidth: 84,
+        cellHeight: 80,
+        gapX: 8,
+        gapY: 8,
         columns: 4,
     },
 };
@@ -416,7 +429,7 @@ export function getDrawingToolIndex(
     x: number,
     y: number
 ): number {
-    const index = DRAWING_TOOLS.findIndex((_, i) => {
+    const index = PALETTE_TOOLS.findIndex((_, i) => {
         const rect = getDrawingToolBounds(i);
 
         return (

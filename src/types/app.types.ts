@@ -16,7 +16,20 @@ export const createObjectGestureState = (): ObjectGestureState => ({
   lastMoveAt: 0,
 });
 
+export interface HandDebug {
+  x: number;
+  y: number;
+  imageZ: number;
+  worldZ: number | null;
+  palmWidth: number | null;
+  rawDepth: number | null;
+  filteredDepth: number | null;
+  palmPoseConfidence: number | null;
+}
+
 export interface DebugData {
+  /** Per-hand diagnostics: [left, right]. */
+  hands: [HandDebug | null, HandDebug | null];
   detected: boolean;
   fps: number;
   x: number | null;

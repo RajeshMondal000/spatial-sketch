@@ -31,7 +31,7 @@ type SceneManagerPanelProps = {
   twoHandStatus: string;
 };
 
-export function SceneManagerPanel({ sceneObjects, addSceneObject, modelFileInputRef, handleModelImport, modelImportBusy, modelImportMessage, clearSceneObjects, selectedSceneObject, selectedSceneObjectIdRef, setSelectedSceneObjectId, updateSceneObject, spatialPoint, setInteractionMessage, duplicateSceneObject, deleteSelectedSceneObject, interactionMessage, gestureDepthMode, setGestureDepthMode, objectGestureRef, twoHandActive, twoHandStatus, groupDrawingObjects, canUndo, drawingModeActive, undoSceneChange }: SceneManagerPanelProps) {
+export function SceneManagerPanel({ sceneObjects, modelFileInputRef, handleModelImport, modelImportBusy, modelImportMessage, clearSceneObjects, selectedSceneObject, selectedSceneObjectIdRef, setSelectedSceneObjectId, updateSceneObject, spatialPoint, setInteractionMessage, duplicateSceneObject, deleteSelectedSceneObject, interactionMessage, gestureDepthMode, setGestureDepthMode, objectGestureRef, twoHandActive, twoHandStatus, groupDrawingObjects, canUndo, drawingModeActive, undoSceneChange }: SceneManagerPanelProps) {
 
   const [groupSelection, setGroupSelection] =
     useState<string[]>([]);
@@ -89,45 +89,6 @@ export function SceneManagerPanel({ sceneObjects, addSceneObject, modelFileInput
           {sceneObjects.length} OBJECTS
         </span>
       </div>
-
-      {/* Primitive creation */}
-      <div
-        style={{
-          display: "grid",
-          gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
-          gap: 7,
-        }}
-      >
-        {(
-          [
-            ["cube", "Cube", "⬡"],
-            ["sphere", "Sphere", "●"],
-            ["cylinder", "Cylinder", "▤"],
-            ["cone", "Cone", "△"],
-            ["torus", "Torus", "◎"],
-          ] as const
-        ).map(([type, label, icon]) => (
-          <button
-            key={type}
-            type="button"
-            onClick={() => addSceneObject(type)}
-            className="secondary-button"
-            style={{
-              minWidth: 0,
-              padding: "11px 7px",
-              display: "flex",
-              flexDirection: "column",
-              alignItems: "center",
-              gap: 5,
-              fontSize: 10,
-            }}
-          >
-            <span style={{ fontSize: 19 }}>{icon}</span>
-            {label}
-          </button>
-        ))}
-      </div>
-
 
       {/* Local GLB / GLTF model import */}
       <input

@@ -30,6 +30,7 @@ import type { TwoHandGestureState } from "./useSpatialInteraction";
 
 import type { MonocularCalibration } from "../vision/monocularCalibration";
 import { updateSceneControlsFrame, isSceneControlCaptured } from "../vision/sceneRotation";
+import { getSceneControls, isSceneRotated } from "../state/sceneControls";
 import { cameraToScene, sceneToCamera } from "../vision/sceneTransform";
 
 import {
@@ -762,7 +763,9 @@ export function usePrimaryCamera({
           // scene-local coordinates (inverse of the renderer's yaw transform).
           const sceneControlsBusy = updateSceneControlsFrame(detectedHands, video);
           const uiCaptured = isSceneControlCaptured();
-          const drawingPoint = cameraDrawingPoint && !uiCaptured
+          // No drawing / editing while the scene is rotated or being rotated.
+          const sceneLocked = getSceneControls().rotateMode || isSceneRotated();
+          const drawingPoint = cameraDrawingPoint && !uiCaptured && !sceneLocked
             ? cameraToScene(cameraDrawingPoint)
             : null;
 
@@ -811,7 +814,7 @@ export function usePrimaryCamera({
           const drawingModeActive =
             spatialInputModeRef.current === "monocular"
               ? handleDrawingFrame(
-                uiCaptured ? null : drawingHand,
+                uiCaptured || sceneLocked ? null : drawingHand,
                 drawingPoint,
                 now,
                 view
@@ -1124,7 +1127,29 @@ export function usePrimaryCamera({
             }
 
             if (now - lastUiUpdate >= 200) {
+              // Per-hand diagnostics, slot 0 = left hand, slot 1 = right hand.
+              const handsDebug: DebugData["hands"] = [null, null];
+              detectedHands.forEach((h, i) => {
+                const label = detectedHandEntries[i]?.handedness;
+                let slot = label === "Left" ? 0 : label === "Right" ? 1 : i;
+                if (handsDebug[slot]) slot = slot === 0 ? 1 : 0;
+                const w = getPalmWidthPx(h, video.videoWidth, video.videoHeight);
+                const l = getPalmLengthPx(h, video.videoWidth, video.videoHeight);
+                const cal = calibrationRef.current;
+                const raw = cal && w !== null && l !== null ? estimateDepthCm(w, cal, l) : null;
+                handsDebug[slot] = {
+                  x: h[8].x,
+                  y: h[8].y,
+                  imageZ: h[8].z,
+                  worldZ: detectedWorldHands[i]?.[8]?.z ?? null,
+                  palmWidth: w,
+                  rawDepth: raw,
+                  filteredDepth: handSpatialPoints[i] ? handSpatialPoints[i]!.z * 100 : null,
+                  palmPoseConfidence: cal && w !== null && l !== null ? estimatePalmPoseConfidence(w, l, cal) : null,
+                };
+              });
               setDebug({
+                hands: handsDebug,
                 detected: true,
                 fps: measuredFps,
                 x: indexTip.x,

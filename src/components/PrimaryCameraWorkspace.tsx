@@ -27,7 +27,6 @@ type PrimaryCameraWorkspaceProps = {
   startCamera: () => Promise<void>;
   stopCamera: () => void;
   settingsOpen: boolean;
-  setSettingsOpen: import("react").Dispatch<import("react").SetStateAction<boolean>>;
   videoRef: import("react").RefObject<HTMLVideoElement | null>;
   depthFrameRef: import("react").MutableRefObject<
     import("../vision/depthEstimation").DepthFrame | null
@@ -63,7 +62,7 @@ type PrimaryCameraWorkspaceProps = {
   handSkeletonsRef: import("react").MutableRefObject<Array<SpatialPoint[] | null>>;
 };
 
-export function PrimaryCameraWorkspace({ cameraImageWidth, cameraAspectRatio, status, grabbedObjectInfo, hoveredSceneObjects, startCamera, settingsOpen, setSettingsOpen, videoRef, depthFrameRef, personDepthRef, landmarkCanvasRef, activeSpatialPoint, calibratedFocalLengthPx, stereoCalibration, sceneObjects, selectedSceneObject, hoveredObjectIds, experimentalFeatures, monocularCalibration, primaryActiveDeviceId, drawingRuntimeRef, guidedSnap,
+export function PrimaryCameraWorkspace({ cameraImageWidth, cameraAspectRatio, status, grabbedObjectInfo, hoveredSceneObjects, startCamera, settingsOpen, videoRef, depthFrameRef, personDepthRef, landmarkCanvasRef, activeSpatialPoint, calibratedFocalLengthPx, stereoCalibration, sceneObjects, selectedSceneObject, hoveredObjectIds, experimentalFeatures, monocularCalibration, primaryActiveDeviceId, drawingRuntimeRef, guidedSnap,
   drawingTool,
   drawingPaletteOpen,
   drawingActive,
@@ -125,6 +124,7 @@ export function PrimaryCameraWorkspace({ cameraImageWidth, cameraAspectRatio, st
       style={{
         position: "absolute",
         inset: 0,
+        right: settingsOpen ? "max(30%, 360px)" : 0,
         display: "flex",
         flexDirection: "column",
         minWidth: 0,
@@ -237,7 +237,7 @@ export function PrimaryCameraWorkspace({ cameraImageWidth, cameraAspectRatio, st
       <div
         className={`camera-stage${isVirtual ? " virtual-mode" : ""}`}
         onClick={() => {
-          if (settingsOpen) setSettingsOpen(false);
+          /* settings stay docked */
         }}
         style={{
           position: "absolute",
