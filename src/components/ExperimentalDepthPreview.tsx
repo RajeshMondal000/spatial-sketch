@@ -386,7 +386,14 @@ export function ExperimentalDepthPreview({
             setError("");
 
             try {
-                const { pipeline } = await import("@huggingface/transformers");
+                const { env, pipeline } = await import("@huggingface/transformers");
+
+                // Use the exact ONNX Runtime version from package-lock.json.
+                const wasmBackend = env.backends.onnx.wasm;
+                if (wasmBackend) {
+                    wasmBackend.wasmPaths =
+                        "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.0-dev.20260914-8d85527a0/dist/";
+                }
 
                 if (!active) return;
 
