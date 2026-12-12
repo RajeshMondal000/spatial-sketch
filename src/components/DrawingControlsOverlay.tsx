@@ -3,6 +3,7 @@ import {
     PALETTE_TOOLS,
     DRAWING_UI_LAYOUT,
     getDrawingToolBounds,
+    DRAWING_TOOLS,
     type DrawingPointer,
     type HandRing,
     type SpatialDrawingTool,
@@ -293,6 +294,18 @@ export default function DrawingControlsOverlay({
             )}
 
             {/* Expanded tool palette */}
+
+            {drawingMode && paletteOpen && [
+                { title: "DRAWING TOOLS", first: 0 },
+                { title: "READY-MADE MESHES", first: DRAWING_TOOLS.length },
+            ].map(({ title, first }) => {
+                const rect = getDrawingToolBounds(first);
+                return (
+                    <text key={title} x={rect.x} y={rect.y - 8} fill="#e2e8f0"
+                        stroke="#0b1220" strokeWidth={3} paintOrder="stroke"
+                        fontSize={13} fontWeight="900">{title}</text>
+                );
+            })}
 
             {drawingMode && paletteOpen && PALETTE_TOOLS.map(
                 (tool, index) => {

@@ -26,7 +26,7 @@ import {
   undistortNormalizedPoint,
   type CameraIntrinsics,
 } from "../vision/cameraGeometry";
-import { findSpatialObjectAtImagePoint } from "../vision/spatialHitTest";
+import { findSpatialObjectAtImagePoint, isWithinDepthReach } from "../vision/spatialHitTest";
 import {
   OneEuroFilter3D,
   type SpatialPoint,
@@ -484,7 +484,7 @@ export function useSpatialInteraction({
       const hit = findSpatialObjectAtImagePoint({
         objects: lockMode
           ? sceneObjectsRef.current
-          : sceneObjectsRef.current.filter((o) => !o.locked),
+          : sceneObjectsRef.current.filter((o) => !o.locked && isWithinDepthReach(o, point)),
 
         normalizedX: indexTip.x,
         normalizedY: indexTip.y,
@@ -513,7 +513,8 @@ export function useSpatialInteraction({
         recentHit && timestamp - recentHit.at <= 300
           ? sceneObjectsRef.current.find(
             (object) =>
-              object.id === recentHit.objectId && object.visible
+              object.id === recentHit.objectId && object.visible &&
+              (lockMode || isWithinDepthReach(object, point))
           ) ?? null
           : null;
 
@@ -574,28 +575,17 @@ export function useSpatialInteraction({
 
         gesture.grabbedObjectId = nearestObject.id;
 
-        // Locked mode uses the object's depth plane.
-        // Tracked mode uses hand Z only when available.
-        if (
-          gestureDepthModeRef.current === "tracked" &&
-          point
-        ) {
-          gesture.offset = {
-            x: nearestObject.position.x - point.x,
-            y: nearestObject.position.y - point.y,
-            z: nearestObject.position.z - point.z,
-          };
-        } else {
-          const handOnObjectPlane = getPointOnDepthPlane(
-            nearestObject.position.z
-          );
+        // x/y are anchored on the object's depth plane. In tracked mode
+        // z keeps the hand-to-object gap (NaN = measure on first move).
+        const handOnObjectPlane = getPointOnDepthPlane(
+          nearestObject.position.z
+        );
 
-          gesture.offset = {
-            x: nearestObject.position.x - handOnObjectPlane.x,
-            y: nearestObject.position.y - handOnObjectPlane.y,
-            z: 0,
-          };
-        }
+        gesture.offset = {
+          x: nearestObject.position.x - handOnObjectPlane.x,
+          y: nearestObject.position.y - handOnObjectPlane.y,
+          z: point ? nearestObject.position.z - point.z : NaN,
+        };
 
         selectedSceneObjectIdRef.current = nearestObject.id;
         setSelectedSceneObjectId(nearestObject.id);
@@ -609,7 +599,9 @@ export function useSpatialInteraction({
         });
       } else if (pinchStarted && !grabTarget) {
         setInteractionMessage(
-          "Pinch detected. Move your fingertip over an object to grab it."
+          point
+            ? "Nothing in reach. Line up with an object, then move your hand nearer or farther to match its depth."
+            : "Pinch detected. Move your fingertip over an object to grab it."
         );
 
         setGrabFeedback(null);
@@ -663,29 +655,22 @@ export function useSpatialInteraction({
           return;
         }
 
-        let nextPosition: SpatialPoint;
+        let depth = currentObject.position.z;
 
-        if (
-          gestureDepthModeRef.current === "tracked" &&
-          point
-        ) {
-          nextPosition = {
-            x: point.x + gesture.offset.x,
-            y: point.y + gesture.offset.y,
-            z: point.z + gesture.offset.z,
-          };
-        } else {
-          const handOnObjectPlane =
-            getPointOnDepthPlane(
-              currentObject.position.z
-            );
-
-          nextPosition = {
-            x: handOnObjectPlane.x + gesture.offset.x,
-            y: handOnObjectPlane.y + gesture.offset.y,
-            z: currentObject.position.z,
-          };
+        if (gestureDepthModeRef.current === "tracked" && point) {
+          if (Number.isNaN(gesture.offset.z)) {
+            gesture.offset.z = currentObject.position.z - point.z;
+          }
+          depth = Math.max(0.15, point.z + gesture.offset.z);
         }
+
+        const handOnPlane = getPointOnDepthPlane(depth);
+
+        const nextPosition: SpatialPoint = {
+          x: handOnPlane.x + gesture.offset.x,
+          y: handOnPlane.y + gesture.offset.y,
+          z: depth,
+        };
 
         const movementDt = Math.max(
           0.001,
@@ -886,7 +871,7 @@ export function useSpatialInteraction({
           offset: {
             x: object.position.x - handOnObjectPlane.x,
             y: object.position.y - handOnObjectPlane.y,
-            z: 0,
+            z: NaN,
           },
           lastMoveAt: timestamp,
         };

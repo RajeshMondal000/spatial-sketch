@@ -251,7 +251,7 @@ export function MonocularCalibrationCapture({
             <div className="calibration-heading">
                 <div>
                     <span className="eyebrow">
-                        MONOCULAR CALIBRATION · STEP 01
+                        SINGLE CAMERA
                     </span>
 
                     <h3>Checkerboard Camera Calibration</h3>

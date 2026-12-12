@@ -64,7 +64,7 @@ export function useSpatialDrawing(
         erase: (objectId: string, segmentIndex: number) => void;
         undo: () => boolean;
         redo: () => boolean;
-        addPrimitive: (type: MeshToolId) => void;
+        addPrimitive: (type: Exclude<MeshToolId, "mesh-cube"> | "cube") => void;
     }
 ) {
     const actionsRef = useRef(actions);
@@ -792,7 +792,7 @@ export function useSpatialDrawing(
                         if (selectedIndex >= 0) {
                             const picked = PALETTE_TOOLS[selectedIndex];
                             if (isMeshTool(picked.id)) {
-                                actionsRef.current.addPrimitive(picked.id);
+                                actionsRef.current.addPrimitive(picked.id === "mesh-cube" ? "cube" : picked.id);
                             } else {
                                 setTool(picked.id as SpatialDrawingTool);
                             }

@@ -1,3 +1,5 @@
+import SettingsGroup from "./components/SettingsGroup";
+import HelpDialog from "./components/HelpDialog";
 import type { HandRing } from "./vision/spatialDrawing";
 import {
   useCallback,
@@ -456,11 +458,11 @@ function App() {
   // Single-camera depth interaction.
   // Locked is the more stable default for monocular tracking.
   const [gestureDepthMode, setGestureDepthMode] =
-    useState<"locked" | "tracked">("locked");
+    useState<"locked" | "tracked">("tracked");
 
   const gestureDepthModeRef = useRef<
     "locked" | "tracked"
-  >("locked");
+  >("tracked");
 
 
   // Two-hand transformation state.
@@ -1347,6 +1349,8 @@ function App() {
             {status === "running" ? "CAMERA ACTIVE" : status === "starting" ? "CONNECTING" : "CAMERA OFFLINE"}
           </span>
 
+          <HelpDialog />
+
           <button
             type="button"
             className="secondary-button"
@@ -1621,9 +1625,8 @@ function App() {
 
 
 
-            {/* STAGE 3B: 3D SCENE MANAGER */}
 
-            <SceneManagerPanel sceneObjects={sceneObjects} addSceneObject={addSceneObject} groupDrawingObjects={groupDrawingObjects}
+            <SceneManagerPanel part="import" sceneObjects={sceneObjects} addSceneObject={addSceneObject} groupDrawingObjects={groupDrawingObjects}
               modelFileInputRef={modelFileInputRef}
               handleModelImport={handleModelImport}
               modelImportBusy={modelImportBusy}
@@ -1642,402 +1645,7 @@ function App() {
               canUndo={canUndoScene}
               drawingModeActive={drawingModeActive} />
 
-            <div className="settings-group-heading">
-              <span className="eyebrow">BACKGROUND</span>
-              <h3>Background Calibration</h3>
-            </div>
-
-            <section className="calibration-panel">
-              <div className="calibration-heading">
-                <div>
-                  <span className="eyebrow">SPATIAL CONFIGURATION</span>
-                  <h3>Camera Projection Settings</h3>
-                  <p>
-                    Configure the approximate horizontal field of view
-                    used to convert image coordinates into 3D positions.
-                  </p>
-                </div>
-              </div>
-
-
-              <div className="calibration-field">
-                <label htmlFor="physical-palm-span">
-                  Physical palm landmark span (cm)
-                </label>
-
-                <input
-                  id="physical-palm-span"
-                  type="number"
-                  min="3"
-                  max="15"
-                  step="0.1"
-                  value={physicalPalmSpanCm}
-                  onChange={(event) => {
-                    const value = event.target.value;
-                    const numericValue = Number(value);
-
-                    if (
-                      value.trim() !== "" &&
-                      (!Number.isFinite(numericValue) ||
-                        numericValue < 3 ||
-                        numericValue > 15)
-                    ) {
-                      return;
-                    }
-
-                    setPhysicalPalmSpanCm(value);
-
-                    if (value.trim()) {
-                      localStorage.setItem(
-                        PALM_SPAN_STORAGE_KEY,
-                        value
-                      );
-                    } else {
-                      localStorage.removeItem(
-                        PALM_SPAN_STORAGE_KEY
-                      );
-                    }
-                  }}
-                  placeholder="Measure between landmarks 5 and 17"
-                />
-
-                <small>
-                  Measure the distance between the centres of the index
-                  MCP and pinky MCP joints. Do not measure the entire hand.
-                </small>
-
-                <small>
-                  {calibratedFocalLengthPx !== null
-                    ? `Calibrated focal length: ${calibratedFocalLengthPx.toFixed(1)} pixels`
-                    : "Using the approximate FOV setting until physical span is entered."}
-                </small>
-              </div>
-
-
-              <div className="calibration-field">
-                <label htmlFor="camera-fov">
-                  Estimated horizontal FOV (degrees)
-                </label>
-
-                <input
-                  id="camera-fov"
-                  type="number"
-                  min="30"
-                  max="110"
-                  step="1"
-                  value={horizontalFovDeg}
-                  onChange={(event) => {
-                    const value = Number(event.target.value);
-
-                    if (
-                      Number.isFinite(value) &&
-                      value >= 30 &&
-                      value <= 110
-                    ) {
-                      setHorizontalFovDeg(value);
-                    }
-                  }}
-                />
-
-                <small>
-                  Initial estimate: 65° is approximate, not measured for this
-                  camera. This affects lateral and vertical spatial scaling,
-                  not the calibrated depth estimate.
-                </small>
-              </div>
-            </section>
-            <MonocularCalibrationCapture
-              videoRef={videoRef}
-              cameraActive={status === "running"}
-              cameraDeviceId={primaryActiveDeviceId}
-              cameraLabel={primaryCameraLabel}
-              onCalibrationComplete={handleMonocularCalibrationImport}
-            />
-
-            <MonocularCalibrationManager
-              calibration={monocularCalibration}
-              fileName={monocularCalibrationFileName}
-              cameraDeviceId={primaryActiveDeviceId}
-              cameraLabel={primaryCameraLabel}
-              cameraWidth={cameraImageWidth}
-              cameraHeight={Math.round(cameraImageWidth / cameraAspectRatio)}
-              onImport={handleMonocularCalibrationImport}
-              onClear={handleMonocularCalibrationClear}
-            />
-
-
-            <section className="calibration-panel">
-              <div className="calibration-heading">
-                <div>
-                  <span className="eyebrow">CALIBRATION STEP 01</span>
-                  <h3>Map Your Workspace Background</h3>
-
-                  <p>
-                    Keep your camera fixed. Move yourself and your hands out
-                    of the camera view before capturing the empty background.
-                  </p>
-                </div>
-
-                <span className={`detection-pill ${backgroundCaptured ? "active" : ""}`}>
-                  {backgroundCaptured ? "REFERENCE SAVED" : "NOT MAPPED"}
-                </span>
-              </div>
-
-              <div className="background-row">
-                <div className="calibration-field">
-                  <label htmlFor="background-distance">
-                    Camera-to-background distance (cm)
-                  </label>
-
-                  <input
-                    id="background-distance"
-                    type="number"
-                    min="10"
-                    max="500"
-                    value={backgroundDistance}
-                    onChange={(event) => saveBackgroundDistance(event.target.value)}
-                    placeholder="Example: 150"
-                  />
-
-                  <small>
-                    Measure from the camera lens to the background wall or reference plane.
-                  </small>
-                </div>
-
-                <div className="background-actions">
-                  <button
-                    className="primary-button"
-                    onClick={captureBackground}
-                    disabled={status !== "running"}
-                  >
-                    Capture empty background
-                  </button>
-
-                  <span className="calibration-hint">
-                    {backgroundCaptured
-                      ? "Reference captured for this camera session."
-                      : "Start the camera first."}
-                  </span>
-                </div>
-              </div>
-
-              <div className="technical-note">
-                <strong>Background reference explanation</strong>
-
-                <p>
-                  The system compares the current image against the captured
-                  empty scene to measure foreground changes. Background distance
-                  defines the far workspace boundary. Neither measurement alone
-                  provides hand depth; that comes from the measured hand-scale
-                  calibration below.
-                </p>
-              </div>
-            </section>
-
-
-            <div className="settings-group-heading">
-              <span className="eyebrow">
-                PALM DEPTH
-              </span>
-              <h3>Palm Distance &amp; Depth Settings</h3>
-            </div>
-
-            <section className="calibration-panel">
-              <div className="calibration-heading">
-                <div>
-                  <span className="eyebrow">SPATIAL CONFIGURATION</span>
-                  <h3>Camera Projection Settings</h3>
-                  <p>
-                    Configure the approximate horizontal field of view
-                    used to convert image coordinates into 3D positions.
-                  </p>
-                </div>
-              </div>
-
-
-              <div className="calibration-field">
-                <label htmlFor="physical-palm-span">
-                  Physical palm landmark span (cm)
-                </label>
-
-                <input
-                  id="physical-palm-span"
-                  type="number"
-                  min="3"
-                  max="15"
-                  step="0.1"
-                  value={physicalPalmSpanCm}
-                  onChange={(event) => {
-                    const value = event.target.value;
-                    const numericValue = Number(value);
-
-                    if (
-                      value.trim() !== "" &&
-                      (!Number.isFinite(numericValue) ||
-                        numericValue < 3 ||
-                        numericValue > 15)
-                    ) {
-                      return;
-                    }
-
-                    setPhysicalPalmSpanCm(value);
-
-                    if (value.trim()) {
-                      localStorage.setItem(
-                        PALM_SPAN_STORAGE_KEY,
-                        value
-                      );
-                    } else {
-                      localStorage.removeItem(
-                        PALM_SPAN_STORAGE_KEY
-                      );
-                    }
-                  }}
-                  placeholder="Measure between landmarks 5 and 17"
-                />
-
-                <small>
-                  Measure the distance between the centres of the index
-                  MCP and pinky MCP joints. Do not measure the entire hand.
-                </small>
-
-                <small>
-                  {calibratedFocalLengthPx !== null
-                    ? `Calibrated focal length: ${calibratedFocalLengthPx.toFixed(1)} pixels`
-                    : "Using the approximate FOV setting until physical span is entered."}
-                </small>
-              </div>
-
-
-              <div className="calibration-field">
-                <label htmlFor="camera-fov">
-                  Estimated horizontal FOV (degrees)
-                </label>
-
-                <input
-                  id="camera-fov"
-                  type="number"
-                  min="30"
-                  max="110"
-                  step="1"
-                  value={horizontalFovDeg}
-                  onChange={(event) => {
-                    const value = Number(event.target.value);
-
-                    if (
-                      Number.isFinite(value) &&
-                      value >= 30 &&
-                      value <= 110
-                    ) {
-                      setHorizontalFovDeg(value);
-                    }
-                  }}
-                />
-
-                <small>
-                  Initial estimate: 65° is approximate, not measured for this
-                  camera. This affects lateral and vertical spatial scaling,
-                  not the calibrated depth estimate.
-                </small>
-              </div>
-            </section>
-            <MonocularCalibrationCapture
-              videoRef={videoRef}
-              cameraActive={status === "running"}
-              cameraDeviceId={primaryActiveDeviceId}
-              cameraLabel={primaryCameraLabel}
-              onCalibrationComplete={handleMonocularCalibrationImport}
-            />
-
-            <MonocularCalibrationManager
-              calibration={monocularCalibration}
-              fileName={monocularCalibrationFileName}
-              cameraDeviceId={primaryActiveDeviceId}
-              cameraLabel={primaryCameraLabel}
-              cameraWidth={cameraImageWidth}
-              cameraHeight={Math.round(cameraImageWidth / cameraAspectRatio)}
-              onImport={handleMonocularCalibrationImport}
-              onClear={handleMonocularCalibrationClear}
-            />
-
-
-            <section className="calibration-panel">
-              <div className="calibration-heading">
-                <div>
-                  <span className="eyebrow">CALIBRATION STEP 01</span>
-                  <h3>Map Your Workspace Background</h3>
-
-                  <p>
-                    Keep your camera fixed. Move yourself and your hands out
-                    of the camera view before capturing the empty background.
-                  </p>
-                </div>
-
-                <span className={`detection-pill ${backgroundCaptured ? "active" : ""}`}>
-                  {backgroundCaptured ? "REFERENCE SAVED" : "NOT MAPPED"}
-                </span>
-              </div>
-
-              <div className="background-row">
-                <div className="calibration-field">
-                  <label htmlFor="background-distance">
-                    Camera-to-background distance (cm)
-                  </label>
-
-                  <input
-                    id="background-distance"
-                    type="number"
-                    min="10"
-                    max="500"
-                    value={backgroundDistance}
-                    onChange={(event) => saveBackgroundDistance(event.target.value)}
-                    placeholder="Example: 150"
-                  />
-
-                  <small>
-                    Measure from the camera lens to the background wall or reference plane.
-                  </small>
-                </div>
-
-                <div className="background-actions">
-                  <button
-                    className="primary-button"
-                    onClick={captureBackground}
-                    disabled={status !== "running"}
-                  >
-                    Capture empty background
-                  </button>
-
-                  <span className="calibration-hint">
-                    {backgroundCaptured
-                      ? "Reference captured for this camera session."
-                      : "Start the camera first."}
-                  </span>
-                </div>
-              </div>
-
-              <div className="technical-note">
-                <strong>Background reference explanation</strong>
-
-                <p>
-                  The system compares the current image against the captured
-                  empty scene to measure foreground changes. Background distance
-                  defines the far workspace boundary. Neither measurement alone
-                  provides hand depth; that comes from the measured hand-scale
-                  calibration below.
-                </p>
-              </div>
-            </section>
-
-
-            <div className="settings-group-heading">
-              <span className="eyebrow">
-                PALM DEPTH
-              </span>
-              <h3>Palm Distance &amp; Depth Settings</h3>
-            </div>
-
-            <div className="diagnostics-panel">
+              <div className="diagnostics-panel">
               <div className="panel-heading">
                 <div>
                   <span className="eyebrow">TRACKING OUTPUT</span>
@@ -2180,8 +1788,129 @@ function App() {
                 </div>
               </div>
             </div>
+            <SettingsGroup title="Scene Objects & Movement">
+              <SceneManagerPanel part="objects" sceneObjects={sceneObjects} addSceneObject={addSceneObject} groupDrawingObjects={groupDrawingObjects}
+              modelFileInputRef={modelFileInputRef}
+              handleModelImport={handleModelImport}
+              modelImportBusy={modelImportBusy}
+              modelImportMessage={modelImportMessage}
+              clearSceneObjects={clearSceneObjects}
+              selectedSceneObject={selectedSceneObject}
+              selectedSceneObjectIdRef={selectedSceneObjectIdRef}
+              setSelectedSceneObjectId={setSelectedSceneObjectId}
+              updateSceneObject={updateSceneObject}
+              spatialPoint={spatialPoint} setInteractionMessage={setInteractionMessage}
+              duplicateSceneObject={duplicateSceneObject}
+              deleteSelectedSceneObject={deleteSelectedSceneObject} interactionMessage={interactionMessage}
+              gestureDepthMode={gestureDepthMode}
+              setGestureDepthMode={setGestureDepthMode} objectGestureRef={objectGestureRefs}
+              twoHandActive={twoHandActive} twoHandStatus={twoHandStatus} undoSceneChange={handleUndo}
+              canUndo={canUndoScene}
+              drawingModeActive={drawingModeActive} />
+            </SettingsGroup>
+            <SettingsGroup title="Palm Distance & Depth Settings">
+              <section className="calibration-panel">
+              <div className="calibration-heading">
+                <div>
+                  <span className="eyebrow">SPATIAL CONFIGURATION</span>
+                  <h3>Camera Projection Settings</h3>
+                  <p>
+                    Configure the approximate horizontal field of view
+                    used to convert image coordinates into 3D positions.
+                  </p>
+                </div>
+              </div>
 
-            <PalmCalibrationWizard
+
+              <div className="calibration-field">
+                <label htmlFor="physical-palm-span">
+                  Physical palm landmark span (cm)
+                </label>
+
+                <input
+                  id="physical-palm-span"
+                  type="number"
+                  min="3"
+                  max="15"
+                  step="0.1"
+                  value={physicalPalmSpanCm}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    const numericValue = Number(value);
+
+                    if (
+                      value.trim() !== "" &&
+                      (!Number.isFinite(numericValue) ||
+                        numericValue < 3 ||
+                        numericValue > 15)
+                    ) {
+                      return;
+                    }
+
+                    setPhysicalPalmSpanCm(value);
+
+                    if (value.trim()) {
+                      localStorage.setItem(
+                        PALM_SPAN_STORAGE_KEY,
+                        value
+                      );
+                    } else {
+                      localStorage.removeItem(
+                        PALM_SPAN_STORAGE_KEY
+                      );
+                    }
+                  }}
+                  placeholder="Measure between landmarks 5 and 17"
+                />
+
+                <small>
+                  Measure the distance between the centres of the index
+                  MCP and pinky MCP joints. Do not measure the entire hand.
+                </small>
+
+                <small>
+                  {calibratedFocalLengthPx !== null
+                    ? `Calibrated focal length: ${calibratedFocalLengthPx.toFixed(1)} pixels`
+                    : "Using the approximate FOV setting until physical span is entered."}
+                </small>
+              </div>
+
+
+              <div className="calibration-field">
+                <label htmlFor="camera-fov">
+                  Estimated horizontal FOV (degrees)
+                </label>
+
+                <input
+                  id="camera-fov"
+                  type="number"
+                  min="30"
+                  max="110"
+                  step="1"
+                  value={horizontalFovDeg}
+                  onChange={(event) => {
+                    const value = Number(event.target.value);
+
+                    if (
+                      Number.isFinite(value) &&
+                      value >= 30 &&
+                      value <= 110
+                    ) {
+                      setHorizontalFovDeg(value);
+                    }
+                  }}
+                />
+
+                <small>
+                  Initial estimate: 65° is approximate, not measured for this
+                  camera. This affects lateral and vertical spatial scaling,
+                  not the calibrated depth estimate.
+                </small>
+              </div>
+            </section>
+            </SettingsGroup>
+            <SettingsGroup title="Single-Camera Calibration" group>
+              <PalmCalibrationWizard
               cameraActive={status === "running"}
               handDetected={debug.detected}
               recentWidthsRef={recentWidthsRef}
@@ -2190,19 +1919,93 @@ function App() {
               onComplete={handleAutomaticCalibrationComplete}
               onReset={resetCalibration}
             />
+              <section className="calibration-panel">
+              <div className="calibration-heading">
+                <div>
+                  <span className="eyebrow">SINGLE CAMERA</span>
+                  <h3>Map Your Workspace Background</h3>
 
+                  <p>
+                    Keep your camera fixed. Move yourself and your hands out
+                    of the camera view before capturing the empty background.
+                  </p>
+                </div>
 
-            <div className="settings-group-heading">
-              <span className="eyebrow">
-                STEREO VISION
-              </span>
-              <h3>Dual Camera Configuration</h3>
-              <p>
-                Stereo calibration and dual-camera reconstruction settings.
-              </p>
-            </div>
+                <span className={`detection-pill ${backgroundCaptured ? "active" : ""}`}>
+                  {backgroundCaptured ? "REFERENCE SAVED" : "NOT MAPPED"}
+                </span>
+              </div>
 
-            <DualCameraPanel refreshCameraDevices={refreshCameraDevices}
+              <div className="background-row">
+                <div className="calibration-field">
+                  <label htmlFor="background-distance">
+                    Camera-to-background distance (cm)
+                  </label>
+
+                  <input
+                    id="background-distance"
+                    type="number"
+                    min="10"
+                    max="500"
+                    value={backgroundDistance}
+                    onChange={(event) => saveBackgroundDistance(event.target.value)}
+                    placeholder="Example: 150"
+                  />
+
+                  <small>
+                    Measure from the camera lens to the background wall or reference plane.
+                  </small>
+                </div>
+
+                <div className="background-actions">
+                  <button
+                    className="primary-button"
+                    onClick={captureBackground}
+                    disabled={status !== "running"}
+                  >
+                    Capture empty background
+                  </button>
+
+                  <span className="calibration-hint">
+                    {backgroundCaptured
+                      ? "Reference captured for this camera session."
+                      : "Start the camera first."}
+                  </span>
+                </div>
+              </div>
+
+              <div className="technical-note">
+                <strong>Background reference explanation</strong>
+
+                <p>
+                  The system compares the current image against the captured
+                  empty scene to measure foreground changes. Background distance
+                  defines the far workspace boundary. Neither measurement alone
+                  provides hand depth; that comes from the measured hand-scale
+                  calibration below.
+                </p>
+              </div>
+            </section>
+              <MonocularCalibrationManager
+              calibration={monocularCalibration}
+              fileName={monocularCalibrationFileName}
+              cameraDeviceId={primaryActiveDeviceId}
+              cameraLabel={primaryCameraLabel}
+              cameraWidth={cameraImageWidth}
+              cameraHeight={Math.round(cameraImageWidth / cameraAspectRatio)}
+              onImport={handleMonocularCalibrationImport}
+              onClear={handleMonocularCalibrationClear}
+            />
+              <MonocularCalibrationCapture
+              videoRef={videoRef}
+              cameraActive={status === "running"}
+              cameraDeviceId={primaryActiveDeviceId}
+              cameraLabel={primaryCameraLabel}
+              onCalibrationComplete={handleMonocularCalibrationImport}
+            />
+            </SettingsGroup>
+            <SettingsGroup title="Dual-Camera Setup & Calibration" group>
+              <DualCameraPanel refreshCameraDevices={refreshCameraDevices}
               status={status} primaryCameraId={primaryCameraId} setPrimaryCameraId={setPrimaryCameraId}
               cameraDevices={cameraDevices}
               primaryCameraLabel={primaryCameraLabel} primaryReportedFps={primaryReportedFps}
@@ -2216,13 +2019,10 @@ function App() {
               stopSecondaryCamera={stopSecondaryCamera} secondaryMetrics={secondaryMetrics}
               secondaryHandDetected={secondaryHandDetected}
               secondaryDelegate={secondaryDelegate} />
-
-
-
-            <section className="calibration-panel stereo-calibration-panel">
+              <section className="calibration-panel stereo-calibration-panel">
               <div className="calibration-heading">
                 <div>
-                  <span className="eyebrow">STAGE 02C / STEREO CALIBRATION</span>
+                  <span className="eyebrow">STEREO CALIBRATION</span>
 
                   <h3>Capture Stereo Calibration Pairs</h3>
 
@@ -2370,8 +2170,24 @@ function App() {
                 {stereoCaptureMessage}
               </p>
             </section>
-
-            <StereoRuntimePanel
+              <StereoRuntimePanel
+              stereoCalibration={stereoCalibration}
+              stereoCalibrationFileInputRef={stereoCalibrationFileInputRef}
+              handleStereoCalibrationFile={handleStereoCalibrationFile}
+              stereoCalibrationFileName={stereoCalibrationFileName}
+              stereoCalibrationError={stereoCalibrationError}
+              spatialInputMode={spatialInputMode}
+              setSpatialInputMode={setSpatialInputMode}
+              stereoFilterRef={stereoFilterRef}
+              spatialFilterRef={spatialFilterRef}
+              lastStereoPairKeyRef={lastStereoPairKeyRef}
+              setStereoSpatialPoint={setStereoSpatialPoint}
+              stereoSpatialPoint={stereoSpatialPoint}
+              stereoDiagnostics={stereoDiagnostics}
+            />
+            </SettingsGroup>
+            <SettingsGroup title="Experimental Features">
+              <StereoRuntimePanel
               stereoCalibration={stereoCalibration}
               stereoCalibrationFileInputRef={stereoCalibrationFileInputRef}
               handleStereoCalibrationFile={handleStereoCalibrationFile}
@@ -2677,6 +2493,7 @@ function App() {
                 Reset experimental preferences
               </button>
             </section>
+            </SettingsGroup>
 
           </div>
         </aside>

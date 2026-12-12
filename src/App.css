@@ -2580,3 +2580,23 @@ body {
   opacity: 0 !important;
   visibility: hidden !important;
 }
+
+/* Collapsible settings */
+.studio-settings-column .settings-drop { flex-shrink: 0; margin-bottom: 8px; border: 1px solid #253348; border-radius: 10px; background: #101827; }
+.settings-drop > summary { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 12px; cursor: pointer; font-size: 13px; font-weight: 700; color: #f1f5f9; list-style: none; }
+.settings-drop > summary::-webkit-details-marker { display: none; }
+.settings-drop > summary::after { content: "▸"; color: #7dd3fc; }
+.settings-drop[open] > summary::after { content: "▾"; }
+.settings-drop-body { padding: 0 8px 8px; min-width: 0; }
+.studio-settings-column .settings-drop-group > summary { background: #13243a; border-radius: 10px; }
+.settings-drop-group > .settings-drop-body { padding-top: 8px; }
+.settings-drop:not(.settings-drop-group) .calibration-heading h3, .settings-drop:not(.settings-drop-group) .panel-heading h3, .settings-drop .calibration-heading .eyebrow, .settings-drop .panel-heading .eyebrow { display: none; }
+.settings-drop .calibration-panel, .settings-drop .scene-manager-panel { margin-top: 0; }
+
+/* Help popup */
+.help-dialog { width: min(560px, 92vw); max-height: 85vh; padding: 0; border: 1px solid #34465e; border-radius: 14px; background: #101827; color: #e2e8f0; text-align: left; }
+.help-dialog::backdrop { background: rgba(0, 0, 0, 0.6); }
+.help-dialog-body { padding: 20px; font-size: 13px; line-height: 1.6; }
+.help-dialog h2 { margin: 0 0 8px; font-size: 18px; }
+.help-dialog h3 { margin: 14px 0 4px; font-size: 13px; color: #7dd3fc; }
+.help-dialog ul { margin: 0 0 8px; padding-left: 18px; }

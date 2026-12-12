@@ -352,3 +352,13 @@ export function findSpatialObjectAtImagePoint({
         hit.score < best.score ? hit : best
     );
 }
+/** True when the hand is close enough in depth to touch the object.
+ *  Without a hand depth (no palm calibration) depth cannot be checked. */
+export function isWithinDepthReach(
+    object: { position: { z: number }; dimensions?: { z: number }; scale: number },
+    hand: { z: number } | null
+): boolean {
+    if (!hand) return true;
+    const halfDepth = 0.5 * (object.dimensions?.z ?? 0.12) * object.scale;
+    return Math.abs(hand.z - object.position.z) <= 0.08 + halfDepth;
+}

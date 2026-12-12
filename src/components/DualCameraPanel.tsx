@@ -30,7 +30,7 @@ export function DualCameraPanel({ refreshCameraDevices, status, primaryCameraId,
               <div className="dual-camera-heading">
                 <div>
                   <span className="eyebrow">
-                    STAGE 02A / DUAL CAMERA INPUT
+                    DUAL CAMERA INPUT
                   </span>
 
                   <h3>Camera Configuration</h3>

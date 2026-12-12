@@ -27,7 +27,7 @@ export function StereoRuntimePanel({ stereoCalibration, stereoCalibrationFileInp
               <div className="stereo-runtime-heading">
                 <div>
                   <span className="eyebrow">
-                    STAGE 02D / STEREO RECONSTRUCTION
+                    STEREO RECONSTRUCTION
                   </span>
 
                   <h3>3D Spatial Input</h3>

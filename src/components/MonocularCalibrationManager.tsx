@@ -81,7 +81,7 @@ export function MonocularCalibrationManager({
             <div className="calibration-heading">
                 <div>
                     <span className="eyebrow">
-                        MONOCULAR CALIBRATION · STEP 02
+                        SINGLE CAMERA
                     </span>
                     <h3>Camera Calibration Manager</h3>
                     <p>

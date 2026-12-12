@@ -22,7 +22,7 @@ import {
   OneEuroFilter3D,
   type SpatialPoint,
 } from "../vision/spatialMapping";
-import { findSpatialObjectAtImagePoint } from "../vision/spatialHitTest";
+import { findSpatialObjectAtImagePoint, isWithinDepthReach } from "../vision/spatialHitTest";
 import type { PixelObservation, StereoCalibration } from "../vision/stereoReconstruction";
 import type { SpatialSceneObject } from "../vision/spatialScene";
 import type { SpatialHandPosition } from "../vision/SpatialPreview";
@@ -582,34 +582,6 @@ export function usePrimaryCamera({
           const cameraMatrix =
             stereo?.camera1.matrix ?? null;
 
-          const handHoverTargets: [string | null, string | null] = [
-            null,
-            null,
-          ];
-
-          detectedHands.forEach((hand, index) => {
-            const hit = findSpatialObjectAtImagePoint({
-              objects: sceneObjectsRef.current,
-
-              normalizedX: hand[8].x,
-              normalizedY: hand[8].y,
-
-              imageWidth: video.videoWidth,
-              imageHeight: video.videoHeight,
-
-              focalLengthPx: focalLengthPxRef.current,
-              horizontalFovDeg,
-
-              cameraMatrix,
-              cameraIntrinsics: activeIntrinsics,
-            });
-
-            handHoverTargets[index] =
-              hit?.object.id ?? null;
-          });
-
-          // Updates both hands even if only one hand is detected.
-          updateHandHoverTargets(handHoverTargets);
 
           const imageHand = detectedHands[0] ?? null;
 
@@ -632,6 +604,36 @@ export function usePrimaryCamera({
                 detectedWorldHands[index]
               )
             );
+
+          const handHoverTargets: [string | null, string | null] = [
+            null,
+            null,
+          ];
+
+          detectedHands.forEach((hand, index) => {
+            const hit = findSpatialObjectAtImagePoint({
+              objects: sceneObjectsRef.current.filter((o) =>
+                isWithinDepthReach(o, handSpatialPoints[index] ?? null)),
+
+              normalizedX: hand[8].x,
+              normalizedY: hand[8].y,
+
+              imageWidth: video.videoWidth,
+              imageHeight: video.videoHeight,
+
+              focalLengthPx: focalLengthPxRef.current,
+              horizontalFovDeg,
+
+              cameraMatrix,
+              cameraIntrinsics: activeIntrinsics,
+            });
+
+            handHoverTargets[index] =
+              hit?.object.id ?? null;
+          });
+
+          // Updates both hands even if only one hand is detected.
+          updateHandHoverTargets(handHoverTargets);
 
           // Full hand skeletons, written every frame (no React re-render).
           if (handSkeletonsRef) {

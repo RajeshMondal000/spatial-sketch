@@ -17,6 +17,7 @@ export const DRAWING_TOOLS = [
 
 // Ready-made meshes shown in the same palette; picking one adds it to the scene.
 export const MESH_TOOLS = [
+    { id: "mesh-cube", label: "Cube", icon: "■" },
     { id: "sphere", label: "Sphere", icon: "●" },
     { id: "cylinder", label: "Cylinder", icon: "▤" },
     { id: "cone", label: "Cone", icon: "▲" },
@@ -95,7 +96,7 @@ export const DRAWING_UI_LAYOUT = {
     // Tool palette expands towards the left.
     menu: {
         x: 490,
-        y: 110,
+        y: 90,
         cellWidth: 84,
         cellHeight: 80,
         gapX: 8,
@@ -113,15 +114,22 @@ export function getDrawingToolBounds(
 ): DrawingRect {
     const menu = DRAWING_UI_LAYOUT.menu;
 
-    const column = index % menu.columns;
-    const row = Math.floor(index / menu.columns);
+    // Ready-made meshes start on their own row, below a section heading.
+    const isMesh = index >= DRAWING_TOOLS.length;
+    const slot = isMesh ? index - DRAWING_TOOLS.length : index;
+    const sectionOffset = isMesh
+        ? Math.ceil(DRAWING_TOOLS.length / menu.columns) * (menu.cellHeight + menu.gapY) + 24
+        : 0;
+
+    const column = slot % menu.columns;
+    const row = Math.floor(slot / menu.columns);
 
     return {
         x: menu.x + column * (
             menu.cellWidth + menu.gapX
         ),
 
-        y: menu.y + row * (
+        y: menu.y + sectionOffset + row * (
             menu.cellHeight + menu.gapY
         ),
 

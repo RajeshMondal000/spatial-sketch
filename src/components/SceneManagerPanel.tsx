@@ -31,7 +31,7 @@ type SceneManagerPanelProps = {
   twoHandStatus: string;
 };
 
-export function SceneManagerPanel({ sceneObjects, modelFileInputRef, handleModelImport, modelImportBusy, modelImportMessage, clearSceneObjects, selectedSceneObject, selectedSceneObjectIdRef, setSelectedSceneObjectId, updateSceneObject, spatialPoint, setInteractionMessage, duplicateSceneObject, deleteSelectedSceneObject, interactionMessage, gestureDepthMode, setGestureDepthMode, objectGestureRef, twoHandActive, twoHandStatus, groupDrawingObjects, canUndo, drawingModeActive, undoSceneChange }: SceneManagerPanelProps) {
+export function SceneManagerPanel({ part, sceneObjects, modelFileInputRef, handleModelImport, modelImportBusy, modelImportMessage, clearSceneObjects, selectedSceneObject, selectedSceneObjectIdRef, setSelectedSceneObjectId, updateSceneObject, spatialPoint, setInteractionMessage, duplicateSceneObject, deleteSelectedSceneObject, interactionMessage, gestureDepthMode, setGestureDepthMode, objectGestureRef, twoHandActive, twoHandStatus, groupDrawingObjects, canUndo, drawingModeActive, undoSceneChange }: SceneManagerPanelProps & { part: "import" | "objects" }) {
 
   const [groupSelection, setGroupSelection] =
     useState<string[]>([]);
@@ -55,6 +55,7 @@ export function SceneManagerPanel({ sceneObjects, modelFileInputRef, handleModel
         borderRadius: 12,
       }}
     >
+      {part === "import" && (<>
       <div
         style={{
           display: "flex",
@@ -65,24 +66,9 @@ export function SceneManagerPanel({ sceneObjects, modelFileInputRef, handleModel
         }}
       >
         <div>
-          <span className="eyebrow">
-            STAGE 03B / OBJECT CREATION
-          </span>
-
           <h3 style={{ margin: "5px 0", fontSize: 16 }}>
             3D Scene Manager
           </h3>
-
-          <p
-            style={{
-              color: "#91a1b6",
-              fontSize: 10,
-              lineHeight: 1.5,
-              margin: 0,
-            }}
-          >
-            Create and manipulate objects in your live camera space.
-          </p>
         </div>
 
         <span className="detection-pill active">
@@ -142,8 +128,9 @@ export function SceneManagerPanel({ sceneObjects, modelFileInputRef, handleModel
         GLB recommended. Self-contained GLTF supported.
         Imported models are normalized to 20 cm at scale 1.
       </small>
+      </>)}
 
-
+      {part === "objects" && (<>
       {/* Object list */}
       <div style={{ marginTop: 17 }}>
         <div
@@ -917,147 +904,22 @@ export function SceneManagerPanel({ sceneObjects, modelFileInputRef, handleModel
             }}
           >
             <option value="locked">
-              Lock depth · Recommended
+              Lock depth
             </option>
 
             <option value="tracked">
-              Follow estimated hand depth
+              Follow hand depth · Default
             </option>
           </select>
 
-          <small style={{ color: "#91a1b6", fontSize: 9, lineHeight: 1.6 }}>
-            Locked mode moves objects horizontally and vertically
-            while preserving their Z position. Tracked mode also
-            follows the approximate monocular hand-depth estimate.
-          </small>
         </div>
 
 
-        {/* Two-hand manipulation instructions */}
-        <div
-          style={{
-            marginTop: 12,
-            padding: 12,
-            background: "#13243a",
-            border: "1px solid #28506b",
-            borderRadius: 9,
-          }}
-        >
-          <div
-            style={{
-              display: "flex",
-              justifyContent: "space-between",
-              alignItems: "center",
-              gap: 8,
-            }}
-          >
-            <strong
-              style={{
-                fontSize: 11,
-                color: "#7dd3fc",
-              }}
-            >
-              Two-Hand Transform
-            </strong>
-
-            <span
-              className={`detection-pill ${twoHandActive ? "active" : ""
-                }`}
-            >
-              {twoHandActive
-                ? "ACTIVE"
-                : "READY"}
-            </span>
-          </div>
-
-          <p
-            style={{
-              color: "#e2e8f0",
-              fontSize: 10,
-              lineHeight: 1.6,
-              margin: "9px 0 5px",
-            }}
-          >
-            {twoHandStatus}
-          </p>
-
-          <div
-            style={{
-              display: "grid",
-              gridTemplateColumns: "1fr 1fr",
-              gap: 7,
-              marginTop: 9,
-            }}
-          >
-            {[
-              ["↻", "Rotate hand line", "Z axis"],
-              ["↔", "Tilt palms left/right", "Y axis"],
-              ["↕", "Tilt palms forward/back", "X axis"],
-              ["◎", "Move both hands", "Translate / scale"],
-            ].map(([symbol, label, description]) => (
-              <div
-                key={label}
-                style={{
-                  padding: 9,
-                  background: "#101827",
-                  border: "1px solid #293a50",
-                  borderRadius: 7,
-                }}
-              >
-                <strong
-                  style={{
-                    display: "block",
-                    color: "#7dd3fc",
-                    fontSize: 16,
-                  }}
-                >
-                  {symbol}
-                </strong>
-
-                <span
-                  style={{
-                    display: "block",
-                    marginTop: 4,
-                    fontSize: 10,
-                    color: "#e2e8f0",
-                  }}
-                >
-                  {label}
-                </span>
-
-                <small
-                  style={{
-                    display: "block",
-                    marginTop: 3,
-                    fontSize: 9,
-                    color: "#8498b2",
-                  }}
-                >
-                  {description}
-                </small>
-              </div>
-            ))}
-          </div>
-
-          <small
-            style={{
-              display: "block",
-              color: "#91a1b6",
-              fontSize: 9,
-              lineHeight: 1.6,
-              marginTop: 10,
-            }}
-          >
-            Select an object in the Scene Manager before starting.
-            Two-hand translation preserves its original Z depth.
-            Z rotation follows the image-plane hand angle.
-            X/Y rotations use the estimated 3D direction between both hands.
-            These estimates are less reliable than manual axis controls.
-          </small>
-        </div>
-
-
+        <p style={{ fontSize: 10, color: "#91a1b6", margin: "10px 0 0" }}>
+          Two-hand transform{twoHandActive ? " (active)" : ""}: {twoHandStatus}
+        </p>
       </div>
+      </>)}
 
     </section>
   );
