@@ -7,6 +7,7 @@ import {
     type HandRing,
     type SpatialDrawingTool,
 } from "../vision/spatialDrawing";
+import { activateSceneControl, isSceneRotated, useSceneControls, type SceneControlId } from "../state/sceneControls";
 
 interface DrawingControlsOverlayProps {
     cameraActive: boolean;
@@ -33,7 +34,14 @@ export default function DrawingControlsOverlay({
     pointer,
     handRings,
 }: DrawingControlsOverlayProps) {
+    const sc = useSceneControls();
     if (!cameraActive) return null;
+    const glow = (on: boolean) => (on ? { filter: "drop-shadow(0 0 7px #22c55e) drop-shadow(0 0 14px #22c55e88)" } : undefined);
+    const sceneButtons: { id: SceneControlId; rect: { x: number; y: number; width: number; height: number }; title: string; note: string; on: boolean }[] = [
+        { id: "sc-lock", rect: DRAWING_UI_LAYOUT.lockButton, title: "LOCK", note: sc.lockMode ? "ON · PICK OBJECT" : "PINCH TO ENABLE", on: sc.lockMode },
+        { id: "sc-rotate", rect: DRAWING_UI_LAYOUT.rotateButton, title: "ROTATE", note: sc.rotateMode ? "ON · PINCH & DRAG" : "SCENE ROTATION", on: sc.rotateMode },
+        ...(isSceneRotated() ? [{ id: "sc-reset" as SceneControlId, rect: DRAWING_UI_LAYOUT.resetButton, title: "FRONT VIEW", note: "PINCH TO RESET", on: false }] : []),
+    ];
 
     const ungrouping = groupMode && Boolean(pointer?.ungroup);
     const banner = isDrawing
@@ -72,8 +80,9 @@ export default function DrawingControlsOverlay({
                 width={mode.width}
                 height={mode.height}
                 rx={11}
-                fill={drawingMode ? "#123d32" : "#172b43"}
-                fillOpacity={0.97}
+                fill={drawingMode ? "#123d32" : "#0b1220"}
+                fillOpacity={0.4}
+                style={glow(drawingMode)}
                 stroke={drawingMode ? "#22c55e" : "#47708f"}
                 strokeWidth={drawingMode ? 3 : 1.5}
             />
@@ -135,8 +144,9 @@ export default function DrawingControlsOverlay({
                         width={tools.width}
                         height={tools.height}
                         rx={10}
-                        fill="#172d43"
-                        fillOpacity={0.97}
+                        fill="#0b1220"
+                        fillOpacity={0.4}
+                        style={glow(paletteOpen)}
                         stroke={paletteOpen ? "#38bdf8" : "#47708f"}
                         strokeWidth={paletteOpen ? 2.5 : 1.5}
                     />
@@ -177,8 +187,9 @@ export default function DrawingControlsOverlay({
                         width={guided.width}
                         height={guided.height}
                         rx={9}
-                        fill={guidedSnap ? "#123d32" : "#172438"}
-                        fillOpacity={0.97}
+                        fill={guidedSnap ? "#123d32" : "#0b1220"}
+                        fillOpacity={0.4}
+                        style={glow(guidedSnap)}
                         stroke={guidedSnap ? "#22c55e" : "#47708f"}
                         strokeWidth={guidedSnap ? 2.5 : 1.5}
                     />
@@ -230,8 +241,9 @@ export default function DrawingControlsOverlay({
                 ] : []),
             ].map(({ rect, title, note, on }) => (
                 <g key={rect.y} textAnchor="middle">
-                    <rect {...rect} rx={9} fillOpacity={0.97}
-                        fill={on ? "#123d32" : "#172438"}
+                    <rect {...rect} rx={9} fillOpacity={0.4}
+                        style={glow(on)}
+                        fill={on ? "#123d32" : "#0b1220"}
                         stroke={on ? "#22c55e" : "#47708f"}
                         strokeWidth={on ? 2.5 : 1.5} />
                     <text x={rect.x + rect.width / 2} y={rect.y + 23}
@@ -251,12 +263,21 @@ export default function DrawingControlsOverlay({
                 { rect: DRAWING_UI_LAYOUT.redoButton, icon: "↷", label: "REDO" },
             ].map(({ rect, icon, label }) => (
                 <g key={label} textAnchor="middle">
-                    <rect {...rect} rx={9} fillOpacity={0.97}
-                        fill="#172438" stroke="#47708f" strokeWidth={1.5} />
+                    <rect {...rect} rx={9} fillOpacity={0.4}
+                        fill="#0b1220" stroke="#47708f" strokeWidth={1.5} />
                     <text x={rect.x + rect.width / 2} y={rect.y + 26}
                         fill="#bae6fd" fontSize={20} fontWeight="900">{icon}</text>
                     <text x={rect.x + rect.width / 2} y={rect.y + 43}
                         fill="#94a3b8" fontSize={9}>{label}</text>
+                </g>
+            ))}
+
+            {sceneButtons.map(({ id, rect, title, note, on }) => (
+                <g key={id} textAnchor="middle" style={{ pointerEvents: "auto", cursor: "pointer" }} onClick={() => activateSceneControl(id)}>
+                    <rect id={id} {...rect} rx={9} fill={on ? "#123d32" : "#0b1220"} fillOpacity={0.4}
+                        stroke={on ? "#22c55e" : "#47708f"} strokeWidth={on ? 2.5 : 1.5} style={glow(on)} />
+                    <text x={rect.x + rect.width / 2} y={rect.y + 23} fill={on ? "#bbf7d0" : "#bae6fd"} fontSize={13} fontWeight="900">{title}</text>
+                    <text x={rect.x + rect.width / 2} y={rect.y + 40} fill="#94a3b8" fontSize={8}>{note}</text>
                 </g>
             ))}
 
@@ -287,8 +308,9 @@ export default function DrawingControlsOverlay({
                                 width={rect.width}
                                 height={rect.height}
                                 rx={9}
-                                fill={selected ? "#14532d" : "#132840"}
-                                fillOpacity={0.98}
+                                fill={selected ? "#14532d" : "#0b1220"}
+                                fillOpacity={0.45}
+                                style={glow(selected)}
                                 stroke={selected ? "#22c55e" : "#42627f"}
                                 strokeWidth={selected ? 2.5 : 1.5}
                             />

@@ -7,6 +7,7 @@ type Options = {
   setSceneObjects: Dispatch<SetStateAction<SpatialSceneObject[]>>;
   selectedSceneObjectId: string | null;
   setInteractionMessage: (message: string) => void;
+  recordUndoSnapshot?: (key?: string) => void;
 };
 
 /** Lock mode: the next object picked (pinch or list click) is locked/unlocked. */
@@ -15,12 +16,14 @@ export function useObjectLock({
   setSceneObjects,
   selectedSceneObjectId,
   setInteractionMessage,
+  recordUndoSnapshot,
 }: Options) {
   const toggleLock = useCallback(
     (id: string) => {
       const target = sceneObjectsRef.current.find((o) => o.id === id);
       if (!target) return;
       const locked = !target.locked;
+      recordUndoSnapshot?.();
       const groupId = target.groupId;
       const next = sceneObjectsRef.current.map((o) =>
         o.id === id || (groupId && o.groupId === groupId) ? { ...o, locked } : o
@@ -30,7 +33,7 @@ export function useObjectLock({
       setSceneControls({ lockMode: false });
       setInteractionMessage(`${target.name} ${locked ? "locked" : "unlocked"}.`);
     },
-    [sceneObjectsRef, setSceneObjects, setInteractionMessage]
+    [sceneObjectsRef, setSceneObjects, setInteractionMessage, recordUndoSnapshot]
   );
 
   useEffect(() => {

@@ -26,6 +26,7 @@ import type { MutableRefObject } from "react";
 import type { WorkspaceMode } from "../types/app.types";
 import { createHandSkeletons, createVirtualRoom, disposeObject3D } from "./virtualSpace";
 import { getSceneControls } from "../state/sceneControls";
+import { sceneToCamera } from "./sceneTransform";
 import { createRotationAxisIndicator } from "./rotationAxisIndicator";
 import type {
     DepthFrame,
@@ -1342,7 +1343,11 @@ export default function SpatialAROverlay({
         const virtualRoom = createVirtualRoom();
         virtualRoom.visible = false;
         behindPersonGroup.add(virtualRoom);
-        const handSkeletons = createHandSkeletons(frontPersonGroup);
+        // Hand skeleton is camera-tracked, so it lives in an unrotated group.
+        const handGroup = new THREE.Group();
+        handGroup.name = "HandSkeletons";
+        cameraSpace.add(handGroup);
+        const handSkeletons = createHandSkeletons(handGroup);
 
         const syncVirtualSpace = () => {
             const virtual = workspaceModeRef.current === "virtual";
@@ -1676,7 +1681,7 @@ export default function SpatialAROverlay({
                             nearDepth +
                             estimate.relativeDepth * (farDepth - nearDepth);
 
-                        const objectDepth = object.position.z;
+                        const objectDepth = sceneToCamera(object.position).z;
                         const hysteresis = 0.06;
 
                         if (objectDepth < estimatedPersonDepth - hysteresis) {
@@ -1995,6 +2000,7 @@ export default function SpatialAROverlay({
             ) => {
                 behindPersonGroup.visible = layer === "behind";
                 frontPersonGroup.visible = layer === "front";
+                handGroup.visible = layer === "front";
 
                 updateOutlinePass(layer);
                 axisIndicator.setLayer(layer);
@@ -2076,6 +2082,7 @@ export default function SpatialAROverlay({
 
             behindPersonGroup.visible = true;
             frontPersonGroup.visible = true;
+            handGroup.visible = true;
         };
 
         animationId = requestAnimationFrame(animate);

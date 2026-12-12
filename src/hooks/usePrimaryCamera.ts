@@ -29,7 +29,8 @@ import type { SpatialHandPosition } from "../vision/SpatialPreview";
 import type { TwoHandGestureState } from "./useSpatialInteraction";
 
 import type { MonocularCalibration } from "../vision/monocularCalibration";
-import { updateSceneControlsFrame } from "../vision/sceneRotation";
+import { updateSceneControlsFrame, isSceneControlCaptured } from "../vision/sceneRotation";
+import { cameraToScene, sceneToCamera } from "../vision/sceneTransform";
 
 import {
   scaleCameraIntrinsics,
@@ -729,7 +730,7 @@ export function usePrimaryCamera({
           // Use the midpoint between thumb and index fingertip.
           // This matches the pinch interaction anchor.
 
-          const drawingPoint = drawingHand
+          const cameraDrawingPoint = drawingHand
             ? projectToCameraSpace({
               normalizedX:
                 (drawingHand[4].x + drawingHand[8].x) / 2,
@@ -756,6 +757,15 @@ export function usePrimaryCamera({
             })
             : null;
 
+          // Scene controls run first so a pinch on Lock / Rotate is not also
+          // processed by the drawing handler. Drawing geometry is created in
+          // scene-local coordinates (inverse of the renderer's yaw transform).
+          const sceneControlsBusy = updateSceneControlsFrame(detectedHands, video);
+          const uiCaptured = isSceneControlCaptured();
+          const drawingPoint = cameraDrawingPoint && !uiCaptured
+            ? cameraToScene(cameraDrawingPoint)
+            : null;
+
           // Projects workspace points onto the mirrored display.
           const viewWidth = video.videoWidth;
           const viewHeight = video.videoHeight;
@@ -763,11 +773,14 @@ export function usePrimaryCamera({
             viewWidth / (2 * Math.tan((horizontalFovDeg * Math.PI) / 360));
           const view = {
             aspect: viewWidth / viewHeight,
-            project: (p: SpatialPoint) => p.z <= 0.001 ? null : {
+            project: (scenePoint: SpatialPoint) => {
+              const p = sceneToCamera(scenePoint);
+              return p.z <= 0.001 ? null : {
               x: 1 - ((activeIntrinsics?.cx ?? viewWidth / 2) -
                 viewFx * p.x / p.z) / viewWidth,
               y: ((activeIntrinsics?.cy ?? viewHeight / 2) -
                 (activeIntrinsics?.fy ?? viewFx) * p.y / p.z) / viewHeight,
+              };
             },
           };
 
@@ -798,7 +811,7 @@ export function usePrimaryCamera({
           const drawingModeActive =
             spatialInputModeRef.current === "monocular"
               ? handleDrawingFrame(
-                drawingHand,
+                uiCaptured ? null : drawingHand,
                 drawingPoint,
                 now,
                 view
@@ -814,10 +827,6 @@ export function usePrimaryCamera({
 
           // Lock / scene-rotation buttons and the scene yaw drag. While the
           // scene is rotated or being rotated, object gestures pause.
-          const sceneControlsBusy = updateSceneControlsFrame(
-            detectedHands,
-            video
-          );
           const objectInteractionBlocked =
             drawingModeActive || sceneControlsBusy;
 

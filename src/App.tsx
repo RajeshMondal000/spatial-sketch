@@ -76,7 +76,6 @@ import type {
 import { createObjectGestureState, type WorkspaceMode } from "./types/app.types";
 import { constrainObjectsToRoom } from "./vision/virtualSpace";
 import { useObjectLock } from "./hooks/useObjectLock";
-import SceneControlsBar from "./components/SceneControlsBar";
 import {
   STORAGE_KEY,
   PALM_SPAN_STORAGE_KEY,
@@ -668,6 +667,7 @@ function App() {
     setSceneObjects,
     selectedSceneObjectId,
     setInteractionMessage,
+    recordUndoSnapshot,
   });
 
   const { handleSceneGesture, handleTwoHandGesture } = useSpatialInteraction({
@@ -1297,6 +1297,27 @@ function App() {
           </div>
         </div>
 
+        <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, flex: "1 1 auto", justifyContent: "center" }}>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 8, padding: "6px 10px", borderRadius: 9, background: "#111c2e", border: "1px solid #1d2a3d", whiteSpace: "nowrap" }}>
+            <span className="eyebrow">CAM 01</span>
+            <strong style={{ fontSize: 12 }}>Laptop camera</strong>
+            <span style={{ color: "#8ea2bb", fontSize: 10 }}>{cameraImageWidth} × {Math.round(cameraImageWidth / cameraAspectRatio)}</span>
+          </span>
+          <span className={`detection-pill ${status === "running" ? "active" : ""}`}>
+            {status === "running" ? (debug.detected ? "HAND DETECTED" : "TRACKING") : status === "starting" ? "CONNECTING" : status === "error" ? "ERROR" : "OFFLINE"}
+          </span>
+          <button type="button" className="secondary-button" aria-pressed={workspaceMode === "virtual"} title="Switch between the webcam view and a virtual room"
+            onClick={() => setWorkspaceMode(workspaceMode === "virtual" ? "camera" : "virtual")} style={{ padding: "8px 10px", fontSize: 11, whiteSpace: "nowrap" }}>
+            {workspaceMode === "virtual" ? "Camera Mode" : "Virtual Space"}
+          </button>
+          <button type="button" className="primary-button" onClick={() => void startCamera()} disabled={status === "starting" || status === "running"} style={{ padding: "8px 10px", fontSize: 11, whiteSpace: "nowrap" }}>
+            {status === "starting" ? "Connecting..." : "Start camera"}
+          </button>
+          <button type="button" className="secondary-button" onClick={() => stopCamera()} disabled={status !== "running" && status !== "starting"} style={{ padding: "8px 10px", fontSize: 11, whiteSpace: "nowrap" }}>
+            Stop
+          </button>
+        </div>
+
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
           <span
             style={{
@@ -1320,16 +1341,6 @@ function App() {
             />
             {status === "running" ? "CAMERA ACTIVE" : status === "starting" ? "CONNECTING" : "CAMERA OFFLINE"}
           </span>
-
-          <button
-            type="button"
-            className="secondary-button"
-            aria-pressed={showSecondaryWindow}
-            onClick={() => setShowSecondaryWindow((value) => !value)}
-            style={{ padding: "8px 10px", fontSize: 11, whiteSpace: "nowrap" }}
-          >
-            {showSecondaryWindow ? "Hide phone" : "Phone view"}
-          </button>
 
           <button
             type="button"
@@ -1501,7 +1512,6 @@ function App() {
         </FloatingWindow>
 
         {/* Optional draggable 3D viewport. Hidden without unmounting, so its trail is retained. */}
-        <SceneControlsBar />
 
         <FloatingWindow
           title="3D spatial workspace"
@@ -1629,187 +1639,9 @@ function App() {
               canUndo={canUndoScene}
               drawingModeActive={drawingModeActive} />
 
-            <DualCameraPanel refreshCameraDevices={refreshCameraDevices}
-              status={status} primaryCameraId={primaryCameraId} setPrimaryCameraId={setPrimaryCameraId}
-              cameraDevices={cameraDevices}
-              primaryCameraLabel={primaryCameraLabel} primaryReportedFps={primaryReportedFps}
-              secondaryStatus={secondaryStatus} secondaryCameraId={secondaryCameraId}
-              setSecondaryCameraId={setSecondaryCameraId}
-              secondaryPreviewMirrored={secondaryPreviewMirrored}
-              setSecondaryPreviewMirrored={setSecondaryPreviewMirrored}
-              secondaryCameraLabel={secondaryCameraLabel}
-              startSecondaryCamera={startSecondaryCamera}
-              primaryActiveDeviceId={primaryActiveDeviceId}
-              stopSecondaryCamera={stopSecondaryCamera} secondaryMetrics={secondaryMetrics}
-              secondaryHandDetected={secondaryHandDetected}
-              secondaryDelegate={secondaryDelegate} />
-
-
             <div className="settings-group-heading">
-              <span className="eyebrow">
-                MONOCULAR TRACKING
-              </span>
-              <h3>Single Camera Configuration</h3>
-            </div>
-
-            <div className="diagnostics-panel">
-              <div className="panel-heading">
-                <div>
-                  <span className="eyebrow">TRACKING OUTPUT</span>
-                  <h3>Depth Diagnostics</h3>
-                </div>
-
-                <span className={`detection-pill ${debug.detected ? "active" : ""}`}>
-                  {debug.detected ? "HAND DETECTED" : "NO HAND"}
-                </span>
-              </div>
-
-              <div className="metrics-grid">
-                <Metric
-                  label="Inference FPS"
-                  value={format(debug.fps, 1)}
-                  description="Hand detection frequency"
-                />
-
-                <Metric
-                  label="Palm Width"
-                  value={format(debug.palmWidth)}
-                  description="Pixels between palm landmarks"
-                />
-
-                <Metric
-                  label="Index X"
-                  value={format(debug.x, 3)}
-                  description="Normalized image coordinate"
-                />
-
-                <Metric
-                  label="Index Y"
-                  value={format(debug.y, 3)}
-                  description="Normalized image coordinate"
-                />
-
-                <Metric
-                  label="Raw Depth"
-                  value={
-                    debug.rawDepth === null
-                      ? "--"
-                      : `${format(debug.rawDepth, 1)} cm`
-                  }
-                  description="Unfiltered estimate"
-                />
-
-                <Metric
-                  label="Filtered Depth"
-                  value={
-                    debug.filteredDepth === null
-                      ? "--"
-                      : `${format(debug.filteredDepth, 1)} cm`
-                  }
-                  description="Smoothed camera-relative estimate"
-                />
-
-                <Metric
-                  label="Image Z"
-                  value={format(debug.imageZ, 3)}
-                  description="Relative landmark depth"
-                />
-
-                <Metric
-                  label="Hand-relative Z"
-                  value={format(debug.worldZ, 3)}
-                  description="Hand-centred depth in metres"
-                />
-
-                <Metric
-                  label="Background Difference"
-                  value={
-                    debug.backgroundDifference === null
-                      ? "--"
-                      : `${format(debug.backgroundDifference, 1)}%`
-                  }
-                  description="Changed pixels vs. empty scene"
-                />
-
-                <Metric
-                  label="Calibration Error"
-                  value={
-                    calibration
-                      ? `${format(calibration.meanAbsolutePercentError, 1)}%`
-                      : "--"
-                  }
-                  description={`Quality: ${qualityLabel}`}
-                />
-
-
-                <Metric
-                  label="Palm Pose Confidence"
-                  value={
-                    debug.palmPoseConfidence === null
-                      ? "--"
-                      : `${(debug.palmPoseConfidence * 100).toFixed(0)}%`
-                  }
-                  description="Similarity to calibrated palm orientation"
-                />
-
-                <Metric
-                  label="Depth Model"
-                  value={
-                    calibration?.scaleAreaPxCm !== undefined
-                      ? "Width + Length"
-                      : "Width Only"
-                  }
-                  description="Active monocular depth algorithm"
-                />
-
-                <Metric
-                  label="Fingertip Depth"
-                  value={
-                    debug.tipDepthCm === null
-                      ? "--"
-                      : `${format(debug.tipDepthCm, 1)} cm`
-                  }
-                  description="Camera-relative palm depth used for projection"
-                />
-              </div>
-
-              <div className="technical-note">
-                <strong>
-                  {backgroundBoundaryWarning
-                    ? "Depth boundary warning"
-                    : "Depth measurement status"}
-                </strong>
-
-                <p>
-                  {backgroundBoundaryWarning
-                    ? "The estimated hand distance is approaching the configured background plane. Check the calibration and physical workspace."
-                    : calibration
-                      ? "Camera-relative depth estimation is active. Keep your palm facing the camera for consistent measurements."
-                      : "Complete all three calibration positions to enable camera-relative depth estimation."}
-                </p>
-              </div>
-
-              <div className="pipeline-card">
-                <span className="eyebrow">LIVE MEASUREMENTS</span>
-
-                <div className="pipeline-step">
-                  <span className={`pipeline-indicator ${debug.detected ? "active" : ""}`} />
-                  Hand detection
-                  <span>{debug.detected ? "Active" : "Waiting"}</span>
-                </div>
-
-                <div className="pipeline-step">
-                  <span className={`pipeline-indicator ${backgroundCaptured ? "active" : ""}`} />
-                  Background reference
-                  <span>{backgroundCaptured ? "Captured" : "Not captured"}</span>
-                </div>
-
-                <div className="pipeline-step">
-                  <span className={`pipeline-indicator ${calibration ? "active" : ""}`} />
-                  Monocular depth
-                  <span>{calibration ? "Calibrated" : "Pending"}</span>
-                </div>
-              </div>
+              <span className="eyebrow">BACKGROUND</span>
+              <h3>Background Calibration</h3>
             </div>
 
             <section className="calibration-panel">
@@ -1999,6 +1831,174 @@ function App() {
               </div>
             </section>
 
+
+            <div className="settings-group-heading">
+              <span className="eyebrow">
+                PALM DEPTH
+              </span>
+              <h3>Palm Distance &amp; Depth Settings</h3>
+            </div>
+
+            <div className="diagnostics-panel">
+              <div className="panel-heading">
+                <div>
+                  <span className="eyebrow">TRACKING OUTPUT</span>
+                  <h3>Depth Diagnostics</h3>
+                </div>
+
+                <span className={`detection-pill ${debug.detected ? "active" : ""}`}>
+                  {debug.detected ? "HAND DETECTED" : "NO HAND"}
+                </span>
+              </div>
+
+              <div className="metrics-grid">
+                <Metric
+                  label="Inference FPS"
+                  value={format(debug.fps, 1)}
+                  description="Hand detection frequency"
+                />
+
+                <Metric
+                  label="Palm Width"
+                  value={format(debug.palmWidth)}
+                  description="Pixels between palm landmarks"
+                />
+
+                <Metric
+                  label="Index X"
+                  value={format(debug.x, 3)}
+                  description="Normalized image coordinate"
+                />
+
+                <Metric
+                  label="Index Y"
+                  value={format(debug.y, 3)}
+                  description="Normalized image coordinate"
+                />
+
+                <Metric
+                  label="Raw Depth"
+                  value={
+                    debug.rawDepth === null
+                      ? "--"
+                      : `${format(debug.rawDepth, 1)} cm`
+                  }
+                  description="Unfiltered estimate"
+                />
+
+                <Metric
+                  label="Filtered Depth"
+                  value={
+                    debug.filteredDepth === null
+                      ? "--"
+                      : `${format(debug.filteredDepth, 1)} cm`
+                  }
+                  description="Smoothed camera-relative estimate"
+                />
+
+                <Metric
+                  label="Image Z"
+                  value={format(debug.imageZ, 3)}
+                  description="Relative landmark depth"
+                />
+
+                <Metric
+                  label="Hand-relative Z"
+                  value={format(debug.worldZ, 3)}
+                  description="Hand-centred depth in metres"
+                />
+
+                <Metric
+                  label="Background Difference"
+                  value={
+                    debug.backgroundDifference === null
+                      ? "--"
+                      : `${format(debug.backgroundDifference, 1)}%`
+                  }
+                  description="Changed pixels vs. empty scene"
+                />
+
+                <Metric
+                  label="Calibration Error"
+                  value={
+                    calibration
+                      ? `${format(calibration.meanAbsolutePercentError, 1)}%`
+                      : "--"
+                  }
+                  description={`Quality: ${qualityLabel}`}
+                />
+
+
+                <Metric
+                  label="Palm Pose Confidence"
+                  value={
+                    debug.palmPoseConfidence === null
+                      ? "--"
+                      : `${(debug.palmPoseConfidence * 100).toFixed(0)}%`
+                  }
+                  description="Similarity to calibrated palm orientation"
+                />
+
+                <Metric
+                  label="Depth Model"
+                  value={
+                    calibration?.scaleAreaPxCm !== undefined
+                      ? "Width + Length"
+                      : "Width Only"
+                  }
+                  description="Active monocular depth algorithm"
+                />
+
+                <Metric
+                  label="Fingertip Depth"
+                  value={
+                    debug.tipDepthCm === null
+                      ? "--"
+                      : `${format(debug.tipDepthCm, 1)} cm`
+                  }
+                  description="Camera-relative palm depth used for projection"
+                />
+              </div>
+
+              <div className="technical-note">
+                <strong>
+                  {backgroundBoundaryWarning
+                    ? "Depth boundary warning"
+                    : "Depth measurement status"}
+                </strong>
+
+                <p>
+                  {backgroundBoundaryWarning
+                    ? "The estimated hand distance is approaching the configured background plane. Check the calibration and physical workspace."
+                    : calibration
+                      ? "Camera-relative depth estimation is active. Keep your palm facing the camera for consistent measurements."
+                      : "Complete all three calibration positions to enable camera-relative depth estimation."}
+                </p>
+              </div>
+
+              <div className="pipeline-card">
+                <span className="eyebrow">LIVE MEASUREMENTS</span>
+
+                <div className="pipeline-step">
+                  <span className={`pipeline-indicator ${debug.detected ? "active" : ""}`} />
+                  Hand detection
+                  <span>{debug.detected ? "Active" : "Waiting"}</span>
+                </div>
+
+                <div className="pipeline-step">
+                  <span className={`pipeline-indicator ${backgroundCaptured ? "active" : ""}`} />
+                  Background reference
+                  <span>{backgroundCaptured ? "Captured" : "Not captured"}</span>
+                </div>
+
+                <div className="pipeline-step">
+                  <span className={`pipeline-indicator ${calibration ? "active" : ""}`} />
+                  Monocular depth
+                  <span>{calibration ? "Calibrated" : "Pending"}</span>
+                </div>
+              </div>
+            </div>
+
             <PalmCalibrationWizard
               cameraActive={status === "running"}
               handDetected={debug.detected}
@@ -2007,6 +2007,202 @@ function App() {
               initialPalmSpanCm={physicalPalmSpanCm}
               onComplete={handleAutomaticCalibrationComplete}
               onReset={resetCalibration}
+            />
+
+
+            <div className="settings-group-heading">
+              <span className="eyebrow">
+                STEREO VISION
+              </span>
+              <h3>Dual Camera Configuration</h3>
+              <p>
+                Stereo calibration and dual-camera reconstruction settings.
+              </p>
+            </div>
+
+            <DualCameraPanel refreshCameraDevices={refreshCameraDevices}
+              status={status} primaryCameraId={primaryCameraId} setPrimaryCameraId={setPrimaryCameraId}
+              cameraDevices={cameraDevices}
+              primaryCameraLabel={primaryCameraLabel} primaryReportedFps={primaryReportedFps}
+              secondaryStatus={secondaryStatus} secondaryCameraId={secondaryCameraId}
+              setSecondaryCameraId={setSecondaryCameraId}
+              secondaryPreviewMirrored={secondaryPreviewMirrored}
+              setSecondaryPreviewMirrored={setSecondaryPreviewMirrored}
+              secondaryCameraLabel={secondaryCameraLabel}
+              startSecondaryCamera={startSecondaryCamera}
+              primaryActiveDeviceId={primaryActiveDeviceId}
+              stopSecondaryCamera={stopSecondaryCamera} secondaryMetrics={secondaryMetrics}
+              secondaryHandDetected={secondaryHandDetected}
+              secondaryDelegate={secondaryDelegate} />
+
+
+
+            <section className="calibration-panel stereo-calibration-panel">
+              <div className="calibration-heading">
+                <div>
+                  <span className="eyebrow">STAGE 02C / STEREO CALIBRATION</span>
+
+                  <h3>Capture Stereo Calibration Pairs</h3>
+
+                  <p>
+                    Capture the same stationary checkerboard position
+                    through both cameras. Images are saved locally as
+                    unmirrored PNG files.
+                  </p>
+                </div>
+
+                <span className={`detection-pill ${stereoFolderName ? "active" : ""
+                  }`}>
+                  {stereoFolderName ? "FOLDER READY" : "NOT CONFIGURED"}
+                </span>
+              </div>
+
+              <div className="stereo-board-settings">
+                <div className="calibration-field">
+                  <label htmlFor="board-columns">
+                    Inner corner columns
+                  </label>
+
+                  <input
+                    id="board-columns"
+                    type="number"
+                    min="3"
+                    max="20"
+                    value={stereoBoardColumns}
+                    disabled={stereoPairCount > 0}
+                    onChange={(event) =>
+                      setStereoBoardColumns(
+                        Math.max(3, Math.min(20, Number(event.target.value) || 9))
+                      )
+                    }
+                  />
+                </div>
+
+                <div className="calibration-field">
+                  <label htmlFor="board-rows">
+                    Inner corner rows
+                  </label>
+
+                  <input
+                    id="board-rows"
+                    type="number"
+                    min="3"
+                    max="20"
+                    value={stereoBoardRows}
+                    disabled={stereoPairCount > 0}
+                    onChange={(event) =>
+                      setStereoBoardRows(
+                        Math.max(3, Math.min(20, Number(event.target.value) || 6))
+                      )
+                    }
+                  />
+                </div>
+
+                <div className="calibration-field">
+                  <label htmlFor="board-square-size">
+                    Square size (mm)
+                  </label>
+
+                  <input
+                    id="board-square-size"
+                    type="number"
+                    min="5"
+                    max="100"
+                    step="0.5"
+                    value={stereoSquareSizeMm}
+                    disabled={stereoPairCount > 0}
+                    onChange={(event) =>
+                      setStereoSquareSizeMm(
+                        Math.max(5, Math.min(100, Number(event.target.value) || 25))
+                      )
+                    }
+                  />
+                </div>
+              </div>
+
+              <div className="stereo-capture-actions">
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={downloadStereoCheckerboard}
+                >
+                  Download checkerboard
+                </button>
+
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={() => void selectStereoCaptureFolder()}
+                >
+                  Choose output folder
+                </button>
+              </div>
+
+              <div className="stereo-pair-status">
+                <div>
+                  <span className="eyebrow">CAPTURED IMAGE PAIRS</span>
+                  <strong className="metric-value">
+                    {stereoPairCount}
+                  </strong>
+                  <small className="calibration-status-message">
+                    Recommended: 15–25 diverse pairs
+                  </small>
+                </div>
+
+                <button
+                  type="button"
+                  className="primary-button"
+                  onClick={() => void captureStereoCalibrationPair()}
+                  disabled={
+                    stereoCaptureBusy ||
+                    status !== "running" ||
+                    secondaryStatus !== "running" ||
+                    !stereoFolderName
+                  }
+                >
+                  {stereoCaptureBusy
+                    ? "Saving pair..."
+                    : "Capture stereo pair"}
+                </button>
+              </div>
+
+              <div className="technical-note">
+                <strong>Capture instructions</strong>
+
+                <p>
+                  Hold the checkerboard stationary and make sure all
+                  internal corners are clearly visible in both camera
+                  feeds. Capture one pair, then move and rotate the
+                  board before capturing another. Use different depths,
+                  tilts and positions across the workspace.
+                </p>
+              </div>
+
+              <p className="calibration-status-message">
+                {stereoFolderName
+                  ? `Saving to: ${stereoFolderName}`
+                  : "Choose an empty output folder first."}
+              </p>
+
+              <p className="calibration-status-message">
+                {stereoCaptureMessage}
+              </p>
+            </section>
+
+            <StereoRuntimePanel
+              stereoCalibration={stereoCalibration}
+              stereoCalibrationFileInputRef={stereoCalibrationFileInputRef}
+              handleStereoCalibrationFile={handleStereoCalibrationFile}
+              stereoCalibrationFileName={stereoCalibrationFileName}
+              stereoCalibrationError={stereoCalibrationError}
+              spatialInputMode={spatialInputMode}
+              setSpatialInputMode={setSpatialInputMode}
+              stereoFilterRef={stereoFilterRef}
+              spatialFilterRef={spatialFilterRef}
+              lastStereoPairKeyRef={lastStereoPairKeyRef}
+              setStereoSpatialPoint={setStereoSpatialPoint}
+              stereoSpatialPoint={stereoSpatialPoint}
+              stereoDiagnostics={stereoDiagnostics}
             />
 
             <section
@@ -2300,183 +2496,6 @@ function App() {
               </button>
             </section>
 
-            <div className="settings-group-heading">
-              <span className="eyebrow">
-                STEREO VISION
-              </span>
-              <h3>Dual Camera Configuration</h3>
-              <p>
-                Stereo calibration and dual-camera reconstruction settings.
-              </p>
-            </div>
-
-            <section className="calibration-panel stereo-calibration-panel">
-              <div className="calibration-heading">
-                <div>
-                  <span className="eyebrow">STAGE 02C / STEREO CALIBRATION</span>
-
-                  <h3>Capture Stereo Calibration Pairs</h3>
-
-                  <p>
-                    Capture the same stationary checkerboard position
-                    through both cameras. Images are saved locally as
-                    unmirrored PNG files.
-                  </p>
-                </div>
-
-                <span className={`detection-pill ${stereoFolderName ? "active" : ""
-                  }`}>
-                  {stereoFolderName ? "FOLDER READY" : "NOT CONFIGURED"}
-                </span>
-              </div>
-
-              <div className="stereo-board-settings">
-                <div className="calibration-field">
-                  <label htmlFor="board-columns">
-                    Inner corner columns
-                  </label>
-
-                  <input
-                    id="board-columns"
-                    type="number"
-                    min="3"
-                    max="20"
-                    value={stereoBoardColumns}
-                    disabled={stereoPairCount > 0}
-                    onChange={(event) =>
-                      setStereoBoardColumns(
-                        Math.max(3, Math.min(20, Number(event.target.value) || 9))
-                      )
-                    }
-                  />
-                </div>
-
-                <div className="calibration-field">
-                  <label htmlFor="board-rows">
-                    Inner corner rows
-                  </label>
-
-                  <input
-                    id="board-rows"
-                    type="number"
-                    min="3"
-                    max="20"
-                    value={stereoBoardRows}
-                    disabled={stereoPairCount > 0}
-                    onChange={(event) =>
-                      setStereoBoardRows(
-                        Math.max(3, Math.min(20, Number(event.target.value) || 6))
-                      )
-                    }
-                  />
-                </div>
-
-                <div className="calibration-field">
-                  <label htmlFor="board-square-size">
-                    Square size (mm)
-                  </label>
-
-                  <input
-                    id="board-square-size"
-                    type="number"
-                    min="5"
-                    max="100"
-                    step="0.5"
-                    value={stereoSquareSizeMm}
-                    disabled={stereoPairCount > 0}
-                    onChange={(event) =>
-                      setStereoSquareSizeMm(
-                        Math.max(5, Math.min(100, Number(event.target.value) || 25))
-                      )
-                    }
-                  />
-                </div>
-              </div>
-
-              <div className="stereo-capture-actions">
-                <button
-                  type="button"
-                  className="secondary-button"
-                  onClick={downloadStereoCheckerboard}
-                >
-                  Download checkerboard
-                </button>
-
-                <button
-                  type="button"
-                  className="secondary-button"
-                  onClick={() => void selectStereoCaptureFolder()}
-                >
-                  Choose output folder
-                </button>
-              </div>
-
-              <div className="stereo-pair-status">
-                <div>
-                  <span className="eyebrow">CAPTURED IMAGE PAIRS</span>
-                  <strong className="metric-value">
-                    {stereoPairCount}
-                  </strong>
-                  <small className="calibration-status-message">
-                    Recommended: 15–25 diverse pairs
-                  </small>
-                </div>
-
-                <button
-                  type="button"
-                  className="primary-button"
-                  onClick={() => void captureStereoCalibrationPair()}
-                  disabled={
-                    stereoCaptureBusy ||
-                    status !== "running" ||
-                    secondaryStatus !== "running" ||
-                    !stereoFolderName
-                  }
-                >
-                  {stereoCaptureBusy
-                    ? "Saving pair..."
-                    : "Capture stereo pair"}
-                </button>
-              </div>
-
-              <div className="technical-note">
-                <strong>Capture instructions</strong>
-
-                <p>
-                  Hold the checkerboard stationary and make sure all
-                  internal corners are clearly visible in both camera
-                  feeds. Capture one pair, then move and rotate the
-                  board before capturing another. Use different depths,
-                  tilts and positions across the workspace.
-                </p>
-              </div>
-
-              <p className="calibration-status-message">
-                {stereoFolderName
-                  ? `Saving to: ${stereoFolderName}`
-                  : "Choose an empty output folder first."}
-              </p>
-
-              <p className="calibration-status-message">
-                {stereoCaptureMessage}
-              </p>
-            </section>
-
-            <StereoRuntimePanel
-              stereoCalibration={stereoCalibration}
-              stereoCalibrationFileInputRef={stereoCalibrationFileInputRef}
-              handleStereoCalibrationFile={handleStereoCalibrationFile}
-              stereoCalibrationFileName={stereoCalibrationFileName}
-              stereoCalibrationError={stereoCalibrationError}
-              spatialInputMode={spatialInputMode}
-              setSpatialInputMode={setSpatialInputMode}
-              stereoFilterRef={stereoFilterRef}
-              spatialFilterRef={spatialFilterRef}
-              lastStereoPairKeyRef={lastStereoPairKeyRef}
-              setStereoSpatialPoint={setStereoSpatialPoint}
-              stereoSpatialPoint={stereoSpatialPoint}
-              stereoDiagnostics={stereoDiagnostics}
-            />
           </div>
         </aside>
       </section>

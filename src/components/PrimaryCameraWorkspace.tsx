@@ -63,11 +63,11 @@ type PrimaryCameraWorkspaceProps = {
   handSkeletonsRef: import("react").MutableRefObject<Array<SpatialPoint[] | null>>;
 };
 
-export function PrimaryCameraWorkspace({ cameraImageWidth, cameraAspectRatio, status, debug, grabbedObjectInfo, hoveredSceneObjects, startCamera, stopCamera, settingsOpen, setSettingsOpen, videoRef, depthFrameRef, personDepthRef, landmarkCanvasRef, activeSpatialPoint, calibratedFocalLengthPx, stereoCalibration, sceneObjects, selectedSceneObject, hoveredObjectIds, experimentalFeatures, monocularCalibration, primaryActiveDeviceId, drawingRuntimeRef, guidedSnap,
+export function PrimaryCameraWorkspace({ cameraImageWidth, cameraAspectRatio, status, grabbedObjectInfo, hoveredSceneObjects, startCamera, settingsOpen, setSettingsOpen, videoRef, depthFrameRef, personDepthRef, landmarkCanvasRef, activeSpatialPoint, calibratedFocalLengthPx, stereoCalibration, sceneObjects, selectedSceneObject, hoveredObjectIds, experimentalFeatures, monocularCalibration, primaryActiveDeviceId, drawingRuntimeRef, guidedSnap,
   drawingTool,
   drawingPaletteOpen,
   drawingActive,
-  drawingPointer, handRings, drawingMode, groupMode, groupSelection, error, workspaceMode, setWorkspaceMode, handSkeletonsRef }: PrimaryCameraWorkspaceProps) {
+  drawingPointer, handRings, drawingMode, groupMode, groupSelection, error, workspaceMode, handSkeletonsRef }: PrimaryCameraWorkspaceProps) {
   const isVirtual = workspaceMode === "virtual";
 
   const monocularCalibrationMatches =
@@ -151,32 +151,10 @@ export function PrimaryCameraWorkspace({ cameraImageWidth, cameraAspectRatio, st
           pointerEvents: "none",
         }}
       >
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 10,
-            padding: "8px 11px",
-            borderRadius: 10,
-            background: "rgba(5, 12, 22, 0.72)",
-            border: "1px solid rgba(100, 130, 160, 0.24)",
-            backdropFilter: "blur(10px)",
-          }}
-        >
-          <span className="eyebrow">CAM 01</span>
-          <strong style={{ fontSize: 12 }}>Laptop camera</strong>
-          <span style={{ color: "#8ea2bb", fontSize: 10 }}>
-            {cameraImageWidth} × {Math.round(cameraImageWidth / cameraAspectRatio)}
-          </span>
-        </div>
-
+        <div />
         <div
           style={{ display: "flex", alignItems: "center", gap: 8, pointerEvents: "auto" }}
         >
-          <span className={`detection-pill ${status === "running" ? "active" : ""}`}>
-            {status === "running" ? (debug.detected ? "HAND DETECTED" : "TRACKING") : status === "starting" ? "CONNECTING" : status === "error" ? "ERROR" : "OFFLINE"}
-          </span>
-
           {!grabbedObjectInfo &&
             hoveredSceneObjects.map((object, index) =>
               object ? (
@@ -253,44 +231,6 @@ export function PrimaryCameraWorkspace({ cameraImageWidth, cameraAspectRatio, st
             </div>
           )}
 
-          {/* Workspace mode: the camera keeps running in both; Virtual only hides the image. */}
-          <button
-            type="button"
-            className="secondary-button"
-            aria-pressed={isVirtual}
-            title="Switch between the webcam view and a virtual room"
-            onClick={(event) => {
-              event.stopPropagation();
-              setWorkspaceMode(isVirtual ? "camera" : "virtual");
-            }}
-            style={{ padding: "9px 13px" }}
-          >
-            {isVirtual ? "Camera Mode" : "Virtual Space"}
-          </button>
-          <button
-            type="button"
-            className="primary-button"
-            onClick={(event) => {
-              event.stopPropagation();
-              void startCamera();
-            }}
-            disabled={status === "starting" || status === "running"}
-            style={{ padding: "9px 13px" }}
-          >
-            {status === "starting" ? "Connecting..." : "Start camera"}
-          </button>
-          <button
-            type="button"
-            className="secondary-button"
-            onClick={(event) => {
-              event.stopPropagation();
-              stopCamera();
-            }}
-            disabled={status !== "running" && status !== "starting"}
-            style={{ padding: "9px 13px" }}
-          >
-            Stop
-          </button>
         </div>
       </div>
 

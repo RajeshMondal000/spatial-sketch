@@ -8,6 +8,10 @@ import {
 } from "../state/sceneControls";
 
 const DEGREES_PER_IMAGE_WIDTH = 240;
+const DEAD_ZONE = 0.004; // normalized image width
+const MAX_JUMP = 0.08;
+let capturedNow = false;
+export const isSceneControlCaptured = () => capturedNow;
 const CONTROL_IDS: SceneControlId[] = ["sc-lock", "sc-rotate", "sc-reset"];
 
 type Hand = NormalizedLandmark[] | null | undefined;
@@ -52,6 +56,7 @@ export function updateSceneControlsFrame(
   video: HTMLVideoElement | null
 ): boolean {
   let dragX: number | null = null;
+  capturedNow = false;
 
   for (let i = 0; i < 2; i++) {
     const h = hands[i];
@@ -79,14 +84,16 @@ export function updateSceneControlsFrame(
     }
   }
 
+  capturedNow = capturedByUi[0] || capturedByUi[1];
   const { rotateMode, yaw } = getSceneControls();
 
   if (rotateMode && dragX !== null) {
     if (rotateAnchorX !== null) {
       const dx = dragX - rotateAnchorX;
       // Ignore tracking jumps (e.g. a hand re-detected elsewhere).
-      if (Math.abs(dx) < 0.2) {
-        setSceneControls({ yaw: yaw + dx * DEGREES_PER_IMAGE_WIDTH });
+      if (Math.abs(dx) < MAX_JUMP) {
+        if (Math.abs(dx) < DEAD_ZONE) return busy(); // jitter: keep anchor, no yaw change
+        setSceneControls({ yaw: yaw + (dx - Math.sign(dx) * DEAD_ZONE) * DEGREES_PER_IMAGE_WIDTH });
       }
     }
     rotateAnchorX = dragX;
@@ -94,5 +101,10 @@ export function updateSceneControlsFrame(
     rotateAnchorX = null;
   }
 
+  return busy();
+}
+
+function busy() {
+  const { rotateMode } = getSceneControls();
   return rotateMode || isSceneRotated() || capturedByUi[0] || capturedByUi[1];
 }

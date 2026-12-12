@@ -1,4 +1,6 @@
 
+import { getSceneControls } from "../state/sceneControls";
+import { sceneToCamera } from "./sceneTransform";
 import { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
@@ -342,11 +344,9 @@ function syncPreviewSceneObjects(
             scene.add(visual.outline);
         }
 
-        visual.root.position.set(
-            object.position.x,
-            object.position.y,
-            object.position.z
-        );
+        const sceneYaw = getSceneControls().yaw;
+        const placed = sceneToCamera(object.position, sceneYaw);
+        visual.root.position.set(placed.x, placed.y, placed.z);
 
         visual.root.rotation.set(
             THREE.MathUtils.degToRad(object.rotation.x),
@@ -361,6 +361,13 @@ function syncPreviewSceneObjects(
                 object.type === "drawing"
                     ? -object.rotation.z
                     : object.rotation.z
+            )
+        );
+        // Match the main overlay: the whole scene is yawed about the pivot.
+        visual.root.quaternion.premultiply(
+            new THREE.Quaternion().setFromAxisAngle(
+                new THREE.Vector3(0, 1, 0),
+                THREE.MathUtils.degToRad(sceneYaw)
             )
         );
 

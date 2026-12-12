@@ -648,7 +648,7 @@ export function useSceneObjects({
     recordUndoSnapshot();
     const groupId = createSpatialObjectId();
     const next = objectsRef.current.map(object =>
-      ids.includes(object.id) ? { ...object, groupId } : object
+      ids.includes(object.id) ? { ...object, groupId, ...(picked.some(o => o.locked) ? { locked: true } : {}) } : object
     );
     objectsRef.current = next;
     setObjects(next);
@@ -827,11 +827,13 @@ export function useSceneObjects({
   const deleteSelectedSceneObject = useCallback(() => {
     const selectedId = selectedIdRef.current;
     if (!selectedId) return;
-    if (objectsRef.current.find(object => object.id === selectedId)?.locked) return;
+    const selectedObj = objectsRef.current.find(object => object.id === selectedId);
+    const groupId = selectedObj?.groupId;
+    // Locked if the object, or any member of its group, is locked.
+    if (selectedObj?.locked || (groupId && objectsRef.current.some(o => o.groupId === groupId && o.locked))) return;
 
     recordUndoSnapshot();
     // A group is deleted as one object.
-    const groupId = objectsRef.current.find(object => object.id === selectedId)?.groupId;
     const next = objectsRef.current.filter(
       object => object.id !== selectedId && !(groupId && object.groupId === groupId)
     );

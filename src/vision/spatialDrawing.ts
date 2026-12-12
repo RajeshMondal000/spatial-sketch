@@ -74,6 +74,11 @@ export const DRAWING_UI_LAYOUT = {
     undoButton: { x: 866, y: 442, width: 53, height: 52 },
     redoButton: { x: 923, y: 442, width: 53, height: 52 },
 
+    // Scene controls: second column left of the main buttons.
+    lockButton: { x: 748, y: 24, width: 110, height: 52 },
+    rotateButton: { x: 748, y: 86, width: 110, height: 52 },
+    resetButton: { x: 748, y: 148, width: 110, height: 52 },
+
     // Tool palette expands towards the left.
     menu: {
         x: 458,

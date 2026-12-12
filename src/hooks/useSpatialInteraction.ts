@@ -837,16 +837,18 @@ export function useSpatialInteraction({
 
         const matrix = stereoCalibrationRef.current?.camera1.matrix;
 
+        // Active (monocular-calibrated) intrinsics win, same as hit-testing.
         const fx =
+          activeIntrinsics?.fx ??
           matrix?.[0]?.[0] ??
           focalLengthPxRef.current ??
           width / (
             2 * Math.tan(horizontalFovDeg * Math.PI / 360)
           );
 
-        const fy = matrix?.[1]?.[1] ?? fx;
-        const cx = matrix?.[0]?.[2] ?? width / 2;
-        const cy = matrix?.[1]?.[2] ?? height / 2;
+        const fy = activeIntrinsics?.fy ?? matrix?.[1]?.[1] ?? fx;
+        const cx = activeIntrinsics?.cx ?? matrix?.[0]?.[2] ?? width / 2;
+        const cy = activeIntrinsics?.cy ?? matrix?.[1]?.[2] ?? height / 2;
 
         return { width, height, fx, fy, cx, cy };
       };
@@ -864,7 +866,10 @@ export function useSpatialInteraction({
         const { width, height, fx, fy, cx, cy } =
           getProjectionParameters();
 
-        const tip = hand[8];
+        const rawTip = hand[8];
+        const tip = activeIntrinsics
+          ? undistortNormalizedPoint(rawTip.x, rawTip.y, width, height, activeIntrinsics)
+          : rawTip;
 
         const pointerX = (1 - tip.x) * width;
         const pointerY = tip.y * height;
