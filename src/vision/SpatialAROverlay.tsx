@@ -894,8 +894,6 @@ export default function SpatialAROverlay({
         experimentalFeatures.personOcclusion;
 
     const workspaceModeRef = useRef(workspaceMode);
-    workspaceModeRef.current = workspaceMode;
-
 
     const segmentationStatusRef = useRef<
         "loading" | "ready" | "unavailable"
@@ -906,6 +904,10 @@ export default function SpatialAROverlay({
     const hoveredObjectIdsRef = useRef(hoveredObjectIds);
     const grabbedObjectIdRef = useRef(grabbedObjectId);
     const pointRef = useRef(point);
+
+    useEffect(() => {
+        workspaceModeRef.current = workspaceMode;
+    }, [workspaceMode]);
 
     const smoothedPersonDepthRef =
         useRef<number | null>(null);

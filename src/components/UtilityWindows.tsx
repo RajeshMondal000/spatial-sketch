@@ -69,6 +69,7 @@ export function FloatingWindow({
   });
 
   const [zIndex, setZIndex] = useState(70);
+  const [pointerActionActive, setPointerActionActive] = useState(false);
   const pointerSessionRef = useRef<{
     mode: "drag" | "resize";
     pointerId: number;
@@ -92,6 +93,7 @@ export function FloatingWindow({
       startY: event.clientY,
       startRect: rect,
     };
+    setPointerActionActive(true);
   };
 
   const handlePointerMove = (event: ReactPointerEvent<HTMLElement>) => {
@@ -132,6 +134,7 @@ export function FloatingWindow({
   const finishPointerAction = (event: ReactPointerEvent<HTMLElement>) => {
     if (pointerSessionRef.current?.pointerId === event.pointerId) {
       pointerSessionRef.current = null;
+      setPointerActionActive(false);
     }
   };
 
@@ -151,7 +154,7 @@ export function FloatingWindow({
           : rect.left,
         top: rect.top,
         width: dockOpen ? `min(${rect.width}px, calc(100vw - var(--settings-width) - 16px))` : rect.width,
-        transition: pointerSessionRef.current ? "none" : "left 260ms ease, width 260ms ease",
+        transition: pointerActionActive ? "none" : "left 260ms ease, width 260ms ease",
         height: rect.height,
         minWidth: 300,
         minHeight: 220,

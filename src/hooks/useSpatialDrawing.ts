@@ -1,5 +1,6 @@
 import {
     useCallback,
+    useEffect,
     useRef,
     useState,
     type MutableRefObject,
@@ -68,7 +69,9 @@ export function useSpatialDrawing(
     }
 ) {
     const actionsRef = useRef(actions);
-    actionsRef.current = actions;
+    useEffect(() => {
+        actionsRef.current = actions;
+    }, [actions]);
 
     const [groupMode, setGroupMode] = useState(false);
     const groupModeRef = useRef(false);

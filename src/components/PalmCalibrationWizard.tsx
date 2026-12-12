@@ -119,13 +119,26 @@ export function PalmCalibrationWizard({
     const [message, setMessage] = useState(
         "Capture each distance with both palms visible. The camera records the left and right hand together."
     );
+    const [pairedHandsVisible, setPairedHandsVisible] = useState(false);
     const timerRef = useRef<number | null>(null);
 
     const collecting = collectingPosition !== null;
     const completeCount = POSITIONS.filter(position =>
         samples.some(sample => sample.id === position.id && hasPairedHands(sample))
     ).length;
-    const pairVisible = Boolean(newestHandReadings(recentWidthsRef.current));
+    const pairVisible = cameraActive && pairedHandsVisible;
+
+    useEffect(() => {
+        if (!cameraActive) return;
+
+        const visibilityTimer = window.setInterval(() => {
+            setPairedHandsVisible(
+                Boolean(newestHandReadings(recentWidthsRef.current))
+            );
+        }, 150);
+
+        return () => window.clearInterval(visibilityTimer);
+    }, [cameraActive, recentWidthsRef]);
 
     const stopTimer = () => {
         if (timerRef.current !== null) {

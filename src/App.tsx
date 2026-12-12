@@ -320,7 +320,9 @@ function App() {
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>("camera");
   const handSkeletonsRef = useRef<Array<SpatialPoint[] | null>>([null, null]);
   const workspaceModeRef = useRef(workspaceMode);
-  workspaceModeRef.current = workspaceMode;
+  useEffect(() => {
+    workspaceModeRef.current = workspaceMode;
+  }, [workspaceMode]);
 
   // Main studio overlays. Camera 2 keeps tracking when its preview is hidden.
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -856,13 +858,6 @@ function App() {
   );
   const [calibration, setCalibration] =
     useState<DepthCalibration | null>(savedCalibration.calibration);
-
-  useEffect(() => {
-    if (!calibration && gestureDepthMode === "tracked") {
-      gestureDepthModeRef.current = "locked";
-      setGestureDepthMode("locked");
-    }
-  }, [calibration, gestureDepthMode]);
 
   const palmSpanValue = Number(physicalPalmSpanCm);
 

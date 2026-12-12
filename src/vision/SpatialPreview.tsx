@@ -694,7 +694,6 @@ export default function SpatialPreview({
     active = true,
 }: SpatialPreviewProps) {
     const activeRef = useRef(active);
-    activeRef.current = active;
     const mountRef = useRef<HTMLDivElement>(null);
     const objectsRef = useRef<PreviewObjects | null>(null);
 
@@ -707,6 +706,7 @@ export default function SpatialPreview({
     const handPointsInputRef = useRef(handPoints);
 
     useEffect(() => {
+        activeRef.current = active;
         sceneObjectsInputRef.current = sceneObjects;
         selectedObjectIdInputRef.current = selectedObjectId;
         hoveredObjectIdsInputRef.current = hoveredObjectIds;
@@ -718,6 +718,7 @@ export default function SpatialPreview({
         hoveredObjectIds,
         grabbedObjectId,
         handPoints,
+        active,
         personDepthRef,
     ]);
 
